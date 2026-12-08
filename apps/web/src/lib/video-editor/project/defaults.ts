@@ -2,7 +2,7 @@
  * Project document defaults and normalization.
  *
  * Ported from FreeCut (MIT) - shared/projects/defaults.ts, adapted to
- * Gestión de RRSS's append-only project schema history.
+ * OpenPost's append-only project schema history.
  */
 
 import type {

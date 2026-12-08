@@ -9,7 +9,7 @@ import type {
 	NormalizedImageEditorRevisionPage
 } from '@openpost/query-catalog';
 import {
-	Gestión de RRSSQueryError,
+	OpenPostQueryError,
 	imageEditorBrandKitQueryOptions,
 	imageEditorConfigQueryOptions,
 	imageEditorDesignQueryOptions,
@@ -99,7 +99,7 @@ function requireImageEditorWorkspace<T extends { workspace_id: string }>(
 	workspaceId: string
 ): T {
 	if (data.workspace_id !== workspaceId) {
-		throw new Gestión de RRSSQueryError('This Image Editor resource is not in the selected workspace', {
+		throw new OpenPostQueryError('This Image Editor resource is not in the selected workspace', {
 			status: 404
 		});
 	}
@@ -173,7 +173,7 @@ function createImageEditorQueryAPI(
 				const mapped = imageEditorTemplate(template);
 				if (mapped.built_in && !mapped.workspace_id) return mapped;
 				if (mapped.workspace_id !== workspaceId) {
-					throw new Gestión de RRSSQueryError(
+					throw new OpenPostQueryError(
 						'This Image Editor resource is not in the selected workspace',
 						{
 							status: 404
