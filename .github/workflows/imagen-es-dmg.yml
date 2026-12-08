@@ -45,7 +45,7 @@ env:
   BUN_VERSION: "1.3.11" # coincide con `packageManager` en package.json
   NODE_VERSION: "24.19.0"
   # Minúsculas escritas a mano: es justamente lo que el CI del proyecto no hace.
-  IMAGE: ghcr.io/digital-media-group/openpost
+  IMAGE: ghcr.io/digital-media-group-org/openpost
 
 jobs:
   build:
