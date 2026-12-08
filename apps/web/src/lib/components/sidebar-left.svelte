@@ -426,7 +426,7 @@
 		     En la barra plegada no cabe, así que solo aparece desplegada. -->
 		{#if sidebar.state !== 'collapsed'}
 			<a
-				href="https://github.com/Digital-Media-Group/openpost"
+				href="https://github.com/Digital-Media-Group-Org/openpost"
 				target="_blank"
 				rel="noopener noreferrer"
 				title={m.sidebar_source_notice()}

@@ -9134,7 +9134,7 @@
 	"passkey_unsupported": "Este navegador no admite claves de acceso. Usa otro navegador u otro método de inicio de sesión.",
 	"passkey_register_cancelled": "Se canceló el registro de la clave de acceso. Inténtalo de nuevo cuando quieras.",
 	"passkey_verify_cancelled": "Se canceló la verificación con clave de acceso. Inténtalo de nuevo cuando quieras.",
-	"sidebar_source_notice": "Copyright 2026 OpenPost Contributors. Licencia AGPL-3.0-only, sin garantía. Esta es una VERSIÓN MODIFICADA de OpenPost, preparada por Digital Media Group el 9 de octubre de 2026 (traducción al español y marca propia). Código fuente de esta versión: https://github.com/Digital-Media-Group/openpost",
+	"sidebar_source_notice": "Copyright 2026 OpenPost Contributors. Licencia AGPL-3.0-only, sin garantía. Esta es una VERSIÓN MODIFICADA de OpenPost, preparada por Digital Media Group el 9 de octubre de 2026 (traducción al español y marca propia). Código fuente de esta versión: https://github.com/Digital-Media-Group-Org/openpost",
 	"sidebar_source_link": "© 2026 OpenPost Contributors · Versión modificada por Digital Media Group, 8 dic 2026 · AGPL-3.0-only",
 	"compose_notice_for_account": "{account}:",
 	"compose_posting_to": "Publicando en {name}",
