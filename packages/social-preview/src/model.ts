@@ -6,6 +6,7 @@ export const previewPlatforms = [
   "lemmy",
   "piefed",
   "bluesky",
+  "devnull",
   "linkedin",
   "threads",
   "instagram",
@@ -74,9 +75,13 @@ export interface PreviewPoll {
 
 export interface PreviewCard {
   kind: "link" | "quote";
+  /** The linked page, for loading its Open Graph metadata. */
+  url?: string;
   title: string;
   description?: string;
   domain?: string;
+  /** The page's own name (og:site_name), which some networks show instead of the domain. */
+  siteName?: string;
   imageUrl?: string;
   author?: PreviewIdentity;
 }
@@ -166,6 +171,12 @@ export const previewCapabilities: Record<PreviewPlatform, PreviewCapability> = {
     cards: ["link", "quote"],
     maxImages: 4,
   },
+  devnull: {
+    formats: ["post", "thread"],
+    media: ["image"],
+    cards: ["link"],
+    maxImages: 3,
+  },
   linkedin: {
     formats: ["post", "thread", "video", "document"],
     media: ["image", "video", "document"],
@@ -208,6 +219,7 @@ export const previewCapabilities: Record<PreviewPlatform, PreviewCapability> = {
   telegram: {
     formats: ["post", "video"],
     media: ["image", "video", "document"],
+    cards: ["link"],
     maxImages: 10,
   },
   pinterest: {
@@ -239,6 +251,7 @@ export const platformNames: Record<PreviewPlatformKey, string> = {
   lemmy: "Lemmy",
   piefed: "PieFed",
   bluesky: "Bluesky",
+  devnull: "dev/null",
   linkedin: "LinkedIn",
   threads: "Threads",
   instagram: "Instagram",

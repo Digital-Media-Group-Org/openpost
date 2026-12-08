@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { DitherFade } from '@openpost/ui/components/dither';
 	import { resolve } from '$app/paths';
 	import AsciiWordmark from './AsciiWordmark.svelte';
 	import HeroAccent from './HeroAccent.svelte';
@@ -9,8 +10,8 @@
 	import MessageCircle from '@lucide/svelte/icons/message-circle';
 	import Volume2 from '@lucide/svelte/icons/volume-2';
 	import VolumeX from '@lucide/svelte/icons/volume-x';
-	import PlatformIcon from '$lib/components/platform-icon.svelte';
-	import { soundPreferences } from '$lib/stores/sound-preferences.svelte';
+	import PlatformIcon from '#lib/components/platform-icon.svelte';
+	import { soundPreferences } from '#lib/stores/sound-preferences.svelte.ts';
 	import {
 		marketingNavigation,
 		platforms,
@@ -54,6 +55,8 @@
 		/>
 	</div>
 	<div class="footer-links">
+		<!-- The send-off section dissolves into the footer instead of meeting it at a hard edge. -->
+		<DitherFade side="top" size={88} color="--marketing-section" />
 		<div class="footer-wordmark marketing-shell"><AsciiWordmark /></div>
 		<div class="marketing-shell grid gap-12 py-14 lg:grid-cols-[1.15fr_1.85fr] lg:py-16">
 			<div>
@@ -78,6 +81,7 @@
 					Write posts, edit images and videos, and plan your week. More time for the business you’re
 					building.
 				</p>
+				<p class="mt-3 text-sm leading-6 text-muted-foreground">Operated by Rodrigo Martins Dias</p>
 				<div class="mt-5 flex flex-wrap gap-x-5">
 					<a
 						href={navigationLink('GitHub source')}
@@ -113,11 +117,17 @@
 				>
 					{#each platforms.filter( (platform) => getChannelStory(platform.slug) ) as platform (platform.slug)}
 						<a
-							href={resolve(`/platforms/${platform.slug}`)}
-							class="focus-ring inline-flex size-11 items-center justify-center rounded-md text-muted-foreground/75 transition-colors hover:text-primary"
+							href={resolve(`platforms/${platform.slug}`)}
+							class="focus-ring inline-flex min-h-11 items-center justify-center rounded-md text-muted-foreground/75 transition-colors hover:text-primary {platform.slug ===
+							'youtube'
+								? 'col-span-2 px-2 text-sm font-medium'
+								: 'size-11'}"
 							aria-label={`${platform.name} guide`}
 						>
-							<PlatformIcon platform={platform.short} class="size-4" />
+							{#if platform.slug === 'youtube'}YouTube{:else}<PlatformIcon
+									platform={platform.short}
+									class="size-4"
+								/>{/if}
 						</a>
 					{/each}
 				</div>
@@ -183,19 +193,19 @@
 				</button>
 				<a
 					class="focus-ring inline-flex min-h-11 items-center rounded-md transition-colors hover:text-foreground"
-					href={resolve('/privacy')}>Privacy</a
+					href={resolve('privacy')}>Privacy</a
 				>
 				<a
 					class="focus-ring inline-flex min-h-11 items-center rounded-md transition-colors hover:text-foreground"
-					href={resolve('/terms')}>Terms</a
+					href={resolve('terms')}>Terms</a
 				>
 				<a
 					class="focus-ring inline-flex min-h-11 items-center rounded-md transition-colors hover:text-foreground"
-					href={resolve('/refunds')}>Refunds</a
+					href={resolve('refunds')}>Refunds</a
 				>
 				<a
 					class="focus-ring inline-flex min-h-11 items-center rounded-md transition-colors hover:text-foreground"
-					href={resolve('/trust')}>Trust</a
+					href={resolve('trust')}>Trust</a
 				>
 			</span>
 		</div>
@@ -243,12 +253,12 @@
 		pointer-events: none;
 	}
 	.footer-links {
+		position: relative;
 		background: var(--marketing-mint);
 		color: var(--marketing-mint-ink);
-		border-top: 1px solid color-mix(in oklch, var(--marketing-mint-ink) 15%, transparent);
 	}
 	.footer-wordmark {
-		padding-top: 64px;
+		padding-top: 104px;
 	}
 	.footer-links :global(.text-muted-foreground),
 	.footer-links :global(.text-muted-foreground\/75) {

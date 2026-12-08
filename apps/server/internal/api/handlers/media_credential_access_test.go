@@ -78,6 +78,7 @@ func TestMediaBearerQueryAuthorizationAndCachePolicy(t *testing.T) {
 			ProviderIDs: `["` + providerID + `"]`, AssuranceMaxAgeSeconds: int((12 * time.Hour).Seconds()),
 			APITokenMode: models.OrganizationSSOTokensScoped, MaxTokenLifetimeSeconds: int((30 * 24 * time.Hour).Seconds()),
 		},
+		&models.UserSession{ID: "browser-session", UserID: userID, ExpiresAt: now.Add(12 * time.Hour)},
 		&models.SessionIdentityAssurance{
 			SessionID: "browser-session", ProviderID: providerID, UserID: userID,
 			AuthTime: now, ExpiresAt: now.Add(12 * time.Hour), CreatedAt: now,
@@ -219,12 +220,13 @@ func TestMediaBearerQueryAuthorizationAndCachePolicy(t *testing.T) {
 }
 
 func TestDeniedMediaRequestsDoNotReturnOriginalsOrPreviews(t *testing.T) {
+	t.Parallel()
 	storage := newFakeDirectUploadStorage()
 	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
-	for _, key := range []string{"original.bin", "small.jpg", "medium.jpg", "poster.jpg"} {
+	for _, key := range []string{"original.bin", "small.PNG", "medium.jpg", "poster.jpg"} {
 		storage.objects[key] = []byte("private media bytes")
 	}
-	_, err := srv.db.NewInsert().Model(&models.MediaAttachment{ID: "protected", WorkspaceID: "ws-1", FilePath: "original.bin", MimeType: "application/octet-stream", ThumbnailsJSON: `{"sm":"small.jpg","md":"medium.jpg"}`, ThumbnailObjectKey: "poster.jpg"}).Exec(t.Context())
+	_, err := srv.db.NewInsert().Model(&models.MediaAttachment{ID: "protected", WorkspaceID: "ws-1", FilePath: "original.bin", MimeType: "application/octet-stream", ThumbnailsJSON: `{"sm":"small.PNG","md":"medium.jpg"}`, ThumbnailObjectKey: "poster.jpg"}).Exec(t.Context())
 	require.NoError(t, err)
 	for _, suffix := range []string{"", "/thumb/sm", "/thumb/md", "/poster"} {
 		for _, query := range []string{"", "?sig=invalid&exp=9999999999", "?token=invalid"} {
@@ -240,5 +242,45 @@ func TestDeniedMediaRequestsDoNotReturnOriginalsOrPreviews(t *testing.T) {
 		srv.echo.ServeHTTP(response, req)
 		require.Equal(t, http.StatusOK, response.Code, suffix)
 		require.Equal(t, "private media bytes", response.Body.String(), suffix)
+		// Both thumbnail objects hold the same bytes, so only the thumbnail
+		// filename stored on the media row can explain the served type. The SM
+		// key is upper-case, so its type also covers case-insensitive extension
+		// matching on the way to the served header.
+		switch suffix {
+		case "/thumb/sm":
+			require.Equal(t, "image/png", response.Header().Get("Content-Type"), suffix)
+		case "/thumb/md":
+			require.Equal(t, "image/jpeg", response.Header().Get("Content-Type"), suffix)
+		}
 	}
+}
+
+func TestTrashedMediaPreviewsServeOnlyForTheTrashView(t *testing.T) {
+	t.Parallel()
+	storage := newFakeDirectUploadStorage()
+	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
+	for _, key := range []string{"original.bin", "medium.jpg", "poster.jpg"} {
+		storage.objects[key] = []byte("trashed media bytes")
+	}
+	_, err := srv.db.NewInsert().Model(&models.MediaAttachment{ID: "trashed", WorkspaceID: "ws-1", FilePath: "original.bin", MimeType: "video/mp4", ThumbnailsJSON: `{"md":"medium.jpg"}`, ThumbnailObjectKey: "poster.jpg", TrashedAt: time.Now()}).Exec(t.Context())
+	require.NoError(t, err)
+	request := func(path string, authorized bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		if authorized {
+			req.Header.Set("Authorization", "Bearer web-token")
+		}
+		response := httptest.NewRecorder()
+		srv.echo.ServeHTTP(response, req)
+		return response
+	}
+	for _, suffix := range []string{"/thumb/md", "/poster"} {
+		require.Equal(t, http.StatusGone, request("/media/trashed"+suffix, true).Code, suffix)
+		denied := request("/media/trashed"+suffix+"?trash=1", false)
+		require.Equal(t, http.StatusUnauthorized, denied.Code, suffix)
+		require.NotContains(t, denied.Body.String(), "trashed media bytes", suffix)
+		allowed := request("/media/trashed"+suffix+"?trash=1", true)
+		require.Equal(t, http.StatusOK, allowed.Code, suffix)
+		require.Equal(t, "trashed media bytes", allowed.Body.String(), suffix)
+	}
+	require.Equal(t, http.StatusGone, request("/media/trashed?trash=1", true).Code)
 }

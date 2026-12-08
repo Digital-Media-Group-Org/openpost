@@ -1,24 +1,28 @@
 <script lang="ts">
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { appBranding } from '#lib/app-branding.svelte.ts';
 	import { createQuery } from '@tanstack/svelte-query';
 	import { workflowConnectionsQueryOptions } from '@openpost/query-catalog';
-	import { workflowQueryAPI } from '$lib/query/workflows';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
+	import { workflowQueryAPI } from '#lib/query/workflows.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
 	import {
 		createConnection,
 		rotateConnection,
 		deleteConnection,
 		type Connection
-	} from '$lib/workflows/api';
-	import PageContainer from '$lib/components/page-container.svelte';
-	import DestructiveConfirmDialog from '$lib/components/destructive-confirm-dialog.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import Choice from '$lib/workflows/choice.svelte';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { Button } from '$lib/components/ui/button';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import { m } from '$lib/paraglide/messages';
+	} from '#lib/workflows/api.ts';
+	import PageContainer from '#lib/components/page-container.svelte';
+	import EmptyState from '#lib/components/empty-state.svelte';
+	import AutomationsNavigation from '#lib/workflows/automations-navigation.svelte';
+	import DestructiveConfirmDialog from '#lib/components/destructive-confirm-dialog.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import Choice from '#lib/workflows/choice.svelte';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	const workspaceID = $derived(workspaceCtx.currentWorkspace?.id ?? '');
 	const canAdmin = $derived(workspaceCtx.currentWorkspace?.role === 'admin');
 	const query = createQuery(() => workflowConnectionsQueryOptions(workflowQueryAPI, workspaceID));
@@ -65,11 +69,14 @@
 	}
 </script>
 
-<svelte:head><title>{m.workflows_connections()} · Gestión de RRSS</title></svelte:head>
+<svelte:head
+	><title
+		>{m.workflows_connections()} · {m.nav_automations()} · {appBranding.profile.display_name}</title
+	></svelte:head
+>
 <PageContainer
-	title={m.workflows_connections()}
-	description={m.workflows_connections_help()}
-	themeIconRole="link"
+	title={m.nav_automations()}
+	themeIconRole="repeat"
 	loading={query.isPending && !query.error}
 >
 	{#snippet actions()}<Button
@@ -82,55 +89,71 @@
 				token = '';
 			}}><ThemeIcon role="add" class="size-4" />{m.workflows_connection_add()}</Button
 		>{/snippet}
-	{#snippet navigation()}<div class="flex flex-wrap items-center gap-3 border-b pb-3">
-			<Button variant="ghost" size="sm" href="/workflows"
-				><ThemeIcon role="arrow-left" class="size-4" />{m.workflows_back()}</Button
-			><Input
-				class="ml-auto max-w-xs"
-				aria-label={m.settings_instance_search()}
-				placeholder={m.settings_instance_search()}
-				bind:value={search}
-			/>
-		</div>{/snippet}
+	{#snippet navigation()}<AutomationsNavigation active="connections" />{/snippet}
 	{#if (!adding && error) || query.error}<InlineNotice
 			tone="error"
 			message={error || String(query.error)}
 		/>{/if}
 
-	<div class="divide-y rounded-lg border">
-		{#each connections as connection}<div class="flex items-center gap-3 p-4">
-				<ThemeIcon role={connection.kind === 'github' ? 'github' : 'link'} class="size-5" />
-				<div class="min-w-0 flex-1">
-					<h2 class="truncate text-sm font-medium">{connection.name}</h2>
-					<p class="mt-1 text-xs text-muted-foreground">
-						{connection.kind} · {connection.host || 'api.github.com'}
-					</p>
-				</div>
-				<Button
-					size="sm"
-					variant="ghost"
-					disabled={!canAdmin}
-					onclick={() => {
-						rotating = connection;
-						error = '';
-						kind = connection.kind as typeof kind;
+	{#if query.data?.length}<Input
+			class="mb-4 max-w-xs"
+			aria-label={m.settings_instance_search()}
+			placeholder={m.settings_instance_search()}
+			bind:value={search}
+		/>{/if}
+	{#if query.isSuccess && !query.data.length}<EmptyState
+			themeIconRole="link"
+			title={m.workflows_no_connections()}
+			actionLabel={canAdmin ? m.workflows_connection_add() : undefined}
+			onAction={canAdmin
+				? () => {
+						rotating = null;
 						adding = true;
+						error = '';
 						token = '';
-					}}>{m.workflows_rotate_secret()}</Button
-				><Button
-					size="icon-sm"
-					variant="ghost"
-					disabled={!canAdmin}
-					aria-label={`${m.common_delete()}: ${connection.name}`}
-					onclick={() => {
-						deleting = connection;
-						deleteOpen = true;
-					}}><ThemeIcon role="delete" class="size-4" /></Button
+					}
+				: undefined}
+		/>{:else}<div class="divide-y rounded-lg border">
+			{#each connections as connection (connection.id)}<div class="flex items-center gap-3 p-4">
+					<ThemeIcon role={connection.kind === 'github' ? 'github' : 'link'} class="size-5" />
+					<div class="min-w-0 flex-1">
+						<h2 class="truncate text-sm font-medium">{connection.name}</h2>
+						<p class="mt-1 text-xs text-muted-foreground">
+							{connection.kind} · {connection.host || 'api.github.com'}
+						</p>
+					</div>
+					<Button
+						size="sm"
+						variant="ghost"
+						disabled={!canAdmin}
+						onclick={() => {
+							rotating = connection;
+							error = '';
+							kind = connection.kind as typeof kind;
+							adding = true;
+							token = '';
+						}}>{m.workflows_rotate_secret()}</Button
+					><Tip label={m.common_delete()}>
+						{#snippet trigger(tipProps)}
+							<Button
+								{...tipProps}
+								size="icon-sm"
+								variant="ghost"
+								disabled={!canAdmin}
+								aria-label={`${m.common_delete()}: ${connection.name}`}
+								onclick={() => {
+									deleting = connection;
+									deleteOpen = true;
+								}}><ThemeIcon role="delete" class="size-4" /></Button
+							>
+						{/snippet}
+					</Tip>
+				</div>{/each}{#if query.isSuccess && !connections.length}<p
+					class="p-6 text-sm text-muted-foreground"
 				>
-			</div>{/each}{#if !connections.length}<p class="p-6 text-sm text-muted-foreground">
-				{m.workflows_no_connections()}
-			</p>{/if}
-	</div>
+					{m.workflows_no_match()}
+				</p>{/if}
+		</div>{/if}
 </PageContainer>
 <Dialog.Root
 	bind:open={adding}
@@ -142,7 +165,8 @@
 	}}
 >
 	<Dialog.Content
-		class="max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:max-w-none max-sm:translate-x-0 max-sm:translate-y-0 max-sm:rounded-b-none sm:max-w-lg"
+		mobileLayout="sheet"
+		class="sm:max-w-lg"
 		onOpenAutoFocus={() => {
 			dialogOrigin = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		}}
@@ -154,7 +178,7 @@
 			)?.focus();
 		}}
 	>
-		<Dialog.Header class="pr-10 text-left">
+		<Dialog.Header class="pe-10 text-start">
 			<Dialog.Title
 				>{rotating
 					? `${m.workflows_rotate_secret()}: ${rotating.name}`
@@ -215,7 +239,6 @@
 						bind:value={host}
 						placeholder="api.example.com"
 					/>
-					<p class="text-xs text-muted-foreground">{m.workflows_connection_host_help()}</p>
 				</div>{/if}
 			{#if kind === 'header'}<div class="space-y-2">
 					<Label for="connection-header">{m.workflows_connection_header()}</Label><Input
@@ -226,7 +249,11 @@
 				</div>{/if}
 		{/if}
 		<div class="space-y-2">
-			<Label for="connection-secret">{m.workflows_connection_secret()}</Label><Input
+			<Label for="connection-secret"
+				>{kind === 'github'
+					? m.workflows_connection_github_token()
+					: m.workflows_connection_secret()}</Label
+			><Input
 				id="connection-secret"
 				type="password"
 				autocomplete="new-password"
@@ -236,14 +263,15 @@
 					{m.workflows_connection_basic_help()}
 				</p>{/if}
 		</div>
-		<div class="flex gap-2">
-			<Button type="submit" disabled={busy}>{m.workflows_save_connection()}</Button><Button
-				variant="ghost"
+		<Dialog.Footer>
+			<Button
+				variant="outline"
 				onclick={() => {
 					adding = false;
 					token = '';
 				}}>{m.common_cancel()}</Button
 			>
-		</div>
+			<Button type="submit" disabled={busy}>{m.workflows_save_connection()}</Button>
+		</Dialog.Footer>
 	</form>
 {/snippet}

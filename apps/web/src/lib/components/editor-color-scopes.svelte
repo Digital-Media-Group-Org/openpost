@@ -1,22 +1,29 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { drawCpuScope, type ColorScope } from '$lib/video-editor/effects/scope-cpu-renderer';
-	import { ScopeRenderer } from '$lib/video-editor/effects/gpu-scopes';
-	import { readScopeImage, type ScopeSample } from '$lib/editor-color-grade/scopes';
+	import SegmentedControl from '#lib/components/editor-density/segmented-control.svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import {
+		drawCpuScope,
+		type ColorScope,
+		type ScopeChannel
+	} from '#lib/video-editor/effects/scope-cpu-renderer.ts';
+	import { ScopeRenderer } from '#lib/video-editor/effects/gpu-scopes/scope-renderer.ts';
+	import { createDelayedVisibility } from '#lib/query/presentation.svelte.ts';
+	import { readScopeImage, type ScopeSample } from '#lib/editor-color-grade/scopes.ts';
 	import {
 		SCOPE_CAPTURE_INTERVAL_PAUSED_MS,
 		SCOPE_SETUP_TIMEOUT_MS
-	} from '$lib/editor-color-grade/scopes';
-	import ColorScopeOverlay from '$lib/video-editor/components/color-scope-overlay.svelte';
+	} from '#lib/editor-color-grade/scopes.ts';
+	import ColorScopeOverlay from '#lib/video-editor/components/color-scope-overlay.svelte';
 	import {
 		EDITOR_COLOR_SCOPE_OPTIONS,
 		type EditorColorScope
-	} from '$lib/editor-color-grade/controls';
+	} from '#lib/editor-color-grade/controls.ts';
 
-	type ScopeViewMode = 'rgb' | 'r' | 'g' | 'b' | 'luma';
+	type ScopeViewMode = ScopeChannel;
 	type ScopeLayout = 'single' | 'grid';
+	/** One switch for the scope and the four-up layout. */
+	type ScopeChoice = ColorScope | 'all';
 
 	const VIEW_MODE_NUMBER = {
 		rgb: 0,
@@ -47,8 +54,15 @@
 	let {
 		itemId,
 		sample = null,
-		embedded = false
-	}: { itemId: string | null; sample?: ScopeSample | null; embedded?: boolean } = $props();
+		embedded = false,
+		ongpureadychange
+	}: {
+		itemId: string | null;
+		sample?: ScopeSample | null;
+		embedded?: boolean;
+		/** Tells the sample producer whether WebGPU renders the samples (no CPU readback needed). */
+		ongpureadychange?: (ready: boolean) => void;
+	} = $props();
 	let gpuCanvas = $state<HTMLCanvasElement | null>(null);
 	let cpuCanvas = $state<HTMLCanvasElement | null>(null);
 	let gridCanvases = $state<Array<HTMLCanvasElement | null>>(SCOPE_OPTIONS.map(() => null));
@@ -71,9 +85,42 @@
 		}
 	}
 	const active = $derived(sample?.itemId === itemId ? sample : null);
-	const showViewModes = $derived(gpuReady && (scope === 'histogram' || scope === 'waveform'));
+	// Say why the scopes are empty instead of showing a blank trace.
+	const waiting = createDelayedVisibility(() => !active, 1500);
+	const emptyReason = $derived(
+		active || !waiting.current
+			? null
+			: itemId
+				? m.video_editor_scope_waiting()
+				: m.video_editor_scope_select_clip()
+	);
+	const showViewModes = $derived(
+		layout === 'single' && (scope === 'histogram' || scope === 'waveform')
+	);
+	const choice = $derived<ScopeChoice>(layout === 'grid' ? 'all' : scope);
+	const scopeChoices = $derived([
+		{ value: 'waveform' as const, label: m.video_editor_scope_short_waveform() },
+		{ value: 'parade' as const, label: m.video_editor_scope_short_parade() },
+		{ value: 'vectorscope' as const, label: m.video_editor_scope_short_vectorscope() },
+		{ value: 'histogram' as const, label: m.video_editor_scope_histogram() },
+		{ value: 'all' as const, label: m.video_editor_scope_short_all() }
+	]);
+
+	function choose(next: ScopeChoice): void {
+		if (next === 'all') {
+			layout = 'grid';
+			return;
+		}
+		layout = 'single';
+		scope = next;
+	}
 	function isColorScope(value: string | null): value is ColorScope {
 		return value !== null && SCOPE_OPTIONS.some((candidate) => candidate === value);
+	}
+
+	function setGpuReady(ready: boolean): void {
+		gpuReady = ready;
+		ongpureadychange?.(ready);
 	}
 
 	onMount(() => {
@@ -100,7 +147,7 @@
 			gpuFailure = message;
 			lostRenderer.destroy();
 			renderer = null;
-			gpuReady = false;
+			setGpuReady(false);
 		}).then((nextRenderer) => {
 			clearTimeout(setupTimer);
 			if (setupTimedOut) {
@@ -118,7 +165,7 @@
 				return;
 			}
 			renderer = nextRenderer;
-			gpuReady = nextRenderer?.available === true;
+			setGpuReady(nextRenderer?.available === true);
 		});
 		return () => {
 			disposed = true;
@@ -126,6 +173,7 @@
 			clearCpuRenderTimer();
 			created?.destroy();
 			renderer = null;
+			ongpureadychange?.(false);
 		};
 	});
 
@@ -179,7 +227,9 @@
 		void cpuRenderRevision;
 		if (!active) {
 			clearCpuCanvas(cpuCanvas);
-			for (const canvas of gridCanvases) clearCpuCanvas(canvas);
+			if (!gpuReady) {
+				for (const canvas of gridCanvases) clearCpuCanvas(canvas);
+			}
 			clearCpuRenderTimer();
 			return;
 		}
@@ -245,7 +295,7 @@
 				gpuFailure = error instanceof Error ? error.message : 'WebGPU scope rendering failed';
 				renderer.destroy();
 				renderer = null;
-				gpuReady = false;
+				setGpuReady(false);
 			}
 		}
 		const image = readScopeImage(sample);
@@ -254,7 +304,8 @@
 		const context = cpuCanvas.getContext('2d');
 		if (!context) return;
 		drawCpuScope(context, image, selectedScope, cpuCanvas.width, cpuCanvas.height, {
-			guideOwner: 'external'
+			guideOwner: 'external',
+			channel: selectedViewMode
 		});
 	}
 
@@ -303,7 +354,7 @@
 				gpuFailure = error instanceof Error ? error.message : 'WebGPU scope rendering failed';
 				renderer.destroy();
 				renderer = null;
-				gpuReady = false;
+				setGpuReady(false);
 			}
 		}
 		const image = readScopeImage(sample);
@@ -375,61 +426,18 @@
 	data-scope-error={gpuFailure || undefined}
 	data-scope-sample-ready={active ? 'true' : 'false'}
 >
-	<div class="mb-1 flex items-center justify-between gap-2">
-		<div class="flex min-w-0 items-center gap-1.5">
-			<h3
-				class="text-[10px] font-semibold tracking-wider text-[var(--video-editor-muted)] uppercase"
-			>
-				{m.video_editor_scopes()}
-			</h3>
-			<span
-				class="rounded bg-[var(--video-editor-control)] px-1 py-0.5 font-mono text-[8px] text-[var(--video-editor-muted)]"
-				aria-hidden="true"
-			>
-				{gpuReady ? 'GPU' : 'CPU'}
-			</span>
-		</div>
-		<div class="flex items-center gap-1">
-			<button
-				type="button"
-				class="scope-layout {layout === 'single' ? 'scope-layout-active' : ''}"
-				aria-label={m.video_editor_scopes_single()}
-				aria-pressed={layout === 'single'}
-				title={m.video_editor_scopes_single()}
-				onclick={() => (layout = 'single')}
-				><span class="scope-single-icon" aria-hidden="true"></span></button
-			>
-			<button
-				type="button"
-				class="scope-layout {layout === 'grid' ? 'scope-layout-active' : ''}"
-				aria-label={m.video_editor_scopes_grid()}
-				aria-pressed={layout === 'grid'}
-				title={m.video_editor_scopes_grid()}
-				onclick={() => (layout = 'grid')}
-			>
-				<span class="scope-grid-icon" aria-hidden="true">
-					<span></span><span></span><span></span><span></span>
-				</span></button
-			>
-			{#if layout === 'single'}
-				<AppSelect
-					bind:value={scope}
-					ariaLabel={m.video_editor_scope_live()}
-					class="h-7 w-28 text-[10px]"
-					options={[
-						{ value: 'histogram', label: m.video_editor_scope_histogram() },
-						{ value: 'waveform', label: m.video_editor_scope_waveform() },
-						{ value: 'parade', label: m.video_editor_scope_parade() },
-						{ value: 'vectorscope', label: m.video_editor_scope_vectorscope() }
-					]}
-				/>
-			{/if}
-		</div>
+	<div class="mb-1.5 flex items-center gap-2">
+		<SegmentedControl
+			label={m.video_editor_scope_live()}
+			value={choice}
+			options={scopeChoices}
+			onchange={choose}
+		/>
 	</div>
 
-	{#if layout === 'single' && showViewModes}
+	{#snippet viewModes()}
 		<div
-			class="mb-1 flex items-center justify-end gap-0.5"
+			class="mt-1.5 flex items-center justify-end gap-0.5"
 			role="group"
 			aria-label={m.video_editor_scope_live()}
 		>
@@ -445,21 +453,31 @@
 				</button>
 			{/each}
 		</div>
-	{/if}
+	{/snippet}
 
 	{#if layout === 'grid'}
-		<div class="grid min-h-0 flex-1 grid-cols-2 gap-1" data-editor-protected="scopes">
-			{#each SCOPE_OPTIONS as gridScope, index (gridScope)}
-				<div class="relative min-h-24 overflow-hidden rounded border border-white/10 bg-black/80">
-					<canvas
-						use:registerGridCanvas={index}
-						data-color-scope-canvas={gridScope}
-						class="size-full object-contain"
-						aria-label={`${m.video_editor_scope_live()}: ${scopeLabel(gridScope)}`}
-					></canvas>
-					<ColorScopeOverlay scope={gridScope} />
-				</div>
-			{/each}
+		<div class="relative grid min-h-0 flex-1 grid-cols-2 gap-1" data-editor-protected="scopes">
+			{#key gpuReady}
+				{#each SCOPE_OPTIONS as gridScope, index (gridScope)}
+					<div class="relative min-h-24 overflow-hidden rounded border border-white/10 bg-black/80">
+						<canvas
+							use:registerGridCanvas={index}
+							data-color-scope-canvas={gridScope}
+							class="size-full object-contain"
+							aria-label={`${m.video_editor_scope_live()}: ${scopeLabel(gridScope)}`}
+						></canvas>
+						<ColorScopeOverlay scope={gridScope} />
+					</div>
+				{/each}
+			{/key}
+			{#if emptyReason}
+				<p
+					class="absolute inset-0 grid place-items-center p-3 text-center text-xs text-white/70"
+					data-scope-empty
+				>
+					{emptyReason}
+				</p>
+			{/if}
 		</div>
 	{:else}
 		<div
@@ -484,7 +502,16 @@
 				></canvas>
 			{/if}
 			<ColorScopeOverlay {scope} />
+			{#if emptyReason}
+				<p
+					class="absolute inset-0 grid place-items-center p-3 text-center text-xs text-white/70"
+					data-scope-empty
+				>
+					{emptyReason}
+				</p>
+			{/if}
 		</div>
+		{#if showViewModes}{@render viewModes()}{/if}
 	{/if}
 </section>
 
@@ -494,9 +521,8 @@
 		min-width: 1.5rem;
 		border-radius: 0.25rem;
 		padding-inline: 0.25rem;
-		font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-		font-size: 0.5625rem;
-		font-weight: 650;
+		font-size: 12px;
+		font-weight: 600;
 		color: var(--video-editor-muted);
 	}
 
@@ -517,61 +543,9 @@
 		color: var(--video-editor-text);
 	}
 
-	.scope-layout {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		flex-shrink: 0;
-		height: 1.75rem;
-		width: 1.75rem;
-		padding: 0;
-		border-radius: 0.25rem;
-		font-size: 0.625rem;
-		font-weight: 650;
-		color: var(--video-editor-muted);
-	}
-
-	.scope-layout:hover,
-	.scope-layout:focus-visible,
-	.scope-layout-active {
-		background: var(--video-editor-control-hover);
-		color: var(--video-editor-text);
-	}
-
-	.scope-layout:focus-visible {
-		outline: 2px solid var(--video-editor-focus);
-		outline-offset: 1px;
-	}
-
-	.scope-single-icon {
-		display: block;
-		width: 0.75rem;
-		height: 0.625rem;
-		border: 1px solid currentColor;
-		border-radius: 0.125rem;
-	}
-
-	.scope-grid-icon {
-		display: grid;
-		grid-template-columns: repeat(2, 0.3125rem);
-		gap: 0.125rem;
-	}
-
-	.scope-grid-icon span {
-		width: 0.3125rem;
-		height: 0.25rem;
-		border: 1px solid currentColor;
-		border-radius: 0.0625rem;
-	}
-
 	@media (pointer: coarse) {
 		.scope-mode {
 			min-width: 2.75rem;
-			height: 2.75rem;
-		}
-
-		.scope-layout {
-			width: 2.75rem;
 			height: 2.75rem;
 		}
 	}

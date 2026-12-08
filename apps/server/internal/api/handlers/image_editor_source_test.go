@@ -5,12 +5,12 @@ import (
 	"testing"
 
 	"github.com/openpost/backend/internal/api/middleware"
-
 	"github.com/openpost/backend/internal/models"
 	"github.com/stretchr/testify/require"
 )
 
 func TestImageEditorReopensSourceDesignUntilTrashed(t *testing.T) {
+	t.Parallel()
 	handler, ctx := newImageEditorHandlerTest(t)
 	_, err := handler.db.NewInsert().Model(&models.MediaAttachment{
 		ID: "source-image", WorkspaceID: "workspace-1", FilePath: "source.png", MimeType: "image/png", ProcessingStatus: mediaReadyStatus, OriginalFilename: "source.png", FileHash: "source-hash", Source: "upload", AssetKind: "library",
@@ -37,6 +37,7 @@ func TestImageEditorReopensSourceDesignUntilTrashed(t *testing.T) {
 }
 
 func TestImageEditorRestorePreservesIndependentContentAndSourceOwner(t *testing.T) {
+	t.Parallel()
 	handler, ctx := newImageEditorHandlerTest(t)
 	_, err := handler.db.NewInsert().Model(&models.MediaAttachment{ID: "restore-source", WorkspaceID: "workspace-1", FilePath: "source.png", MimeType: "image/png", ProcessingStatus: mediaReadyStatus, OriginalFilename: "source.png", FileHash: "restore-hash", Source: "upload", AssetKind: "library"}).Exec(ctx)
 	require.NoError(t, err)
@@ -66,7 +67,7 @@ func TestImageEditorRestorePreservesIndependentContentAndSourceOwner(t *testing.
 	require.Empty(t, record.SourceMediaID)
 	references, err := handler.db.NewSelect().Model((*models.DesignMediaReference)(nil)).Where("design_document_id = ? AND media_id = ?", original.Body.ID, "restore-source").Count(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 1, references)
+	require.EqualValues(t, 1, references)
 	reopened, err := handler.createDesign(ctx, input)
 	require.NoError(t, err)
 	require.Equal(t, replacement.Body.ID, reopened.Body.ID)

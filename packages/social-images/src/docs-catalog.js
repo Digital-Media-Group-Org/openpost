@@ -21,7 +21,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "automate/api/index.mdx",
     "title": "HTTP API",
-    "description": "Authenticate and make your first OpenPost API request.",
+    "description": "Create an API token, send your first authenticated request, and learn how tokens expire.",
     "route": "/automate/api",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -37,7 +37,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "automate/api/media.mdx",
     "title": "Media uploads",
-    "description": "Upload bytes through OpenPost's storage-safe HTTP flow.",
+    "description": "Upload an image or video in three requests, then attach it to a post.",
     "route": "/automate/api/media",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -53,7 +53,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "automate/api/publications.mdx",
     "title": "Create and publish posts over HTTP",
-    "description": "Create a draft, choose destination variants, and inspect delivery over HTTP.",
+    "description": "Create a draft, choose each account's version, then validate, publish, and read the result over HTTP.",
     "route": "/automate/api/publications",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -69,7 +69,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "automate/api/reliability.mdx",
     "title": "Handle API revisions, retries, and jobs",
-    "description": "Prevent duplicate writes and verify background publishing outcomes.",
+    "description": "Prevent duplicate writes, follow background jobs, and read the outcome for every account.",
     "route": "/automate/api/reliability",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -85,7 +85,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "automate/cli/index.mdx",
     "title": "Command-line interface",
-    "description": "Install the CLI, sign in, and choose a workspace.",
+    "description": "Install the openpost CLI, sign in to your instance, and choose a workspace so you can script posting.",
     "route": "/automate/cli",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -101,7 +101,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "automate/cli/inspect-and-recover.mdx",
     "title": "Inspect and recover",
-    "description": "Check publishing state, diagnose an instance, and retry failed destinations.",
+    "description": "Read a post's real outcome, retry only the failed accounts, and diagnose your instance.",
     "route": "/automate/cli/inspect-and-recover",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -116,9 +116,25 @@ export const docsPageCatalog = Object.freeze([
   },
   {
     "page": "automate/cli/publishing.mdx",
-    "title": "Create and publish content",
-    "description": "Create text, threads, media posts, and format-specific Publications from the CLI.",
+    "title": "Create and publish posts with the CLI",
+    "description": "Create text posts, threads, and media posts from the CLI, then validate and schedule them.",
     "route": "/automate/cli/publishing",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "automate"
+    }
+  },
+  {
+    "page": "automate/cli/reference.mdx",
+    "title": "CLI command reference",
+    "description": "Every openpost command and flag, generated from the CLI source.",
+    "route": "/automate/cli/reference",
     "agentRepresentation": {
       "membership": "ordinary"
     },
@@ -133,7 +149,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "automate/cli/scripts-and-ci.mdx",
     "title": "Scripts and CI",
-    "description": "Use stable JSON output, explicit profiles, and secret-safe authentication.",
+    "description": "Run the CLI unattended with JSON output, a workspace-bound token, and no duplicate posts on rerun.",
     "route": "/automate/cli/scripts-and-ci",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -148,8 +164,8 @@ export const docsPageCatalog = Object.freeze([
   },
   {
     "page": "automate/index.mdx",
-    "title": "Automate",
-    "description": "Choose the SDK, HTTP API, CLI, or n8n for an integration.",
+    "title": "Developers",
+    "description": "Create drafts, schedule posts, and check results from your own code, scripts, or n8n.",
     "route": "/automate",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -166,7 +182,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "automate/n8n/build-a-workflow.mdx",
     "title": "Build a publishing workflow",
-    "description": "Create a draft from n8n input, validate it, and inspect delivery.",
+    "description": "Create a draft from n8n input, validate it, schedule it, and check each account's result.",
     "route": "/automate/n8n/build-a-workflow",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -182,7 +198,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "automate/n8n/index.mdx",
     "title": "n8n workflows",
-    "description": "Install the OpenPost node and test its credentials.",
+    "description": "Install the OpenPost node in n8n, add a credential, and run a read-only test against your workspace.",
     "route": "/automate/n8n",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -198,7 +214,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "automate/n8n/reliability.mdx",
     "title": "Handle n8n retries and failures",
-    "description": "Make n8n workflows safe to rerun and keep errors tied to their input items.",
+    "description": "Make n8n workflows safe to rerun, and trace every error back to its input item.",
     "route": "/automate/n8n/reliability",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -214,7 +230,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "automate/sdk/index.mdx",
     "title": "TypeScript SDK",
-    "description": "Install the SDK and make your first authenticated request.",
+    "description": "Install @getopenpost/sdk, authenticate with a developer token, and list your workspaces from Node.js, Bun, or Workers.",
     "route": "/automate/sdk",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -228,10 +244,10 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
-    "page": "automate/sdk/publications.mdx",
+    "page": "automate/sdk/posts.mdx",
     "title": "Create and publish posts with the SDK",
-    "description": "Create a draft, attach media, customize variants, and inspect delivery.",
-    "route": "/automate/sdk/publications",
+    "description": "Create a draft, attach media, customize each account's variant, then publish and read the result.",
+    "route": "/automate/sdk/posts",
     "agentRepresentation": {
       "membership": "ordinary"
     },
@@ -246,8 +262,24 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "automate/sdk/reliability.mdx",
     "title": "Handle SDK jobs, conflicts, and errors",
-    "description": "Use jobs, revisions, and typed errors to rerun SDK automation safely.",
+    "description": "Use jobs, revisions, and typed errors so a rerun never posts twice.",
     "route": "/automate/sdk/reliability",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "automate"
+    }
+  },
+  {
+    "page": "automate/sdk/resources.mdx",
+    "title": "SDK resources",
+    "description": "Look up every resource, method, parameter, and return type in the TypeScript SDK.",
+    "route": "/automate/sdk/resources",
     "agentRepresentation": {
       "membership": "ordinary"
     },
@@ -262,7 +294,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "guides/accounts.mdx",
     "title": "Connect accounts",
-    "description": "Add and manage social accounts in a workspace.",
+    "description": "Add the networks you post to, choose what OpenPost may do with each one, and keep them connected.",
     "route": "/guides/accounts",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -279,7 +311,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "guides/analytics.mdx",
     "title": "Analytics",
-    "description": "Understand account growth and content performance using the data your providers return.",
+    "description": "See which posts and networks work, compare accounts, export the numbers, and repurpose a winner.",
     "route": "/guides/analytics",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -293,9 +325,41 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
+    "page": "guides/find-people.mdx",
+    "title": "Find people to follow",
+    "description": "Get ranked suggestions of people worth following on Bluesky and Mastodon, and follow them without leaving OpenPost.",
+    "route": "/guides/find-people",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "user-guide"
+    }
+  },
+  {
+    "page": "guides/ideas.mdx",
+    "title": "Turn ideas into drafts",
+    "description": "Turn a rough idea, a link, or a changelog into four ready-to-edit post options, or plan a short series.",
+    "route": "/guides/ideas",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "user-guide"
+    }
+  },
+  {
     "page": "guides/inbox.mdx",
-    "title": "Inbox and notifications",
-    "description": "Read comments, reply to conversations, and choose the alerts you receive.",
+    "title": "Inbox",
+    "description": "Read and answer comments, mentions, and Google reviews from every connected account in one place.",
     "route": "/guides/inbox",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -309,9 +373,26 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
+    "page": "guides/index.mdx",
+    "title": "Guides",
+    "description": "Write, schedule, and publish posts for every network, then answer replies and see what worked.",
+    "route": "/guides",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "primary",
+      "section": "user-guide"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "user-guide"
+    }
+  },
+  {
     "page": "guides/media-library.mdx",
     "title": "Media library",
-    "description": "Upload, organize, reuse, and clean up your workspace media.",
+    "description": "Upload images, video and audio once, find them fast, and reuse them in any post or design.",
     "route": "/guides/media-library",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -341,9 +422,73 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
+    "page": "guides/messages.mdx",
+    "title": "Reply to direct messages",
+    "description": "Read and answer direct messages from your connected accounts without opening each network's app.",
+    "route": "/guides/messages",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "user-guide"
+    }
+  },
+  {
+    "page": "guides/mobile-app.mdx",
+    "title": "Use the mobile app",
+    "description": "Capture a post idea, check your queue, answer comments and messages, and record video from your phone.",
+    "route": "/guides/mobile-app",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "user-guide"
+    }
+  },
+  {
+    "page": "guides/notifications.mdx",
+    "title": "Choose your notifications",
+    "description": "Choose which events reach you by email, set a daily digest, and mute for a while.",
+    "route": "/guides/notifications",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "user-guide"
+    }
+  },
+  {
+    "page": "guides/posts.mdx",
+    "title": "Find and manage posts",
+    "description": "Find any post, check whether each account published it, and retry the ones that failed.",
+    "route": "/guides/posts",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "user-guide"
+    }
+  },
+  {
     "page": "guides/publishing.mdx",
-    "title": "Create and publish",
-    "description": "Write, review, and publish destination-specific versions of a post.",
+    "title": "Write a post",
+    "description": "Write one post for several accounts, then tune each account's version, add media, threads, polls and mentions.",
     "route": "/guides/publishing",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -358,8 +503,8 @@ export const docsPageCatalog = Object.freeze([
   },
   {
     "page": "guides/quickstart.mdx",
-    "title": "Publish your first post",
-    "description": "Connect an account and publish your first OpenPost post.",
+    "title": "Schedule your first post",
+    "description": "Connect one account, write a post, and queue it for the next open time, in about five minutes.",
     "route": "/guides/quickstart",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -374,10 +519,58 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
+    "page": "guides/scheduling.mdx",
+    "title": "Schedule posts",
+    "description": "Queue posts into your posting times, pick an exact time when it matters, and plan the week in Calendar.",
+    "route": "/guides/scheduling",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "user-guide"
+    }
+  },
+  {
     "page": "guides/screenshot-templates.mdx",
-    "title": "Create a screenshot template",
-    "description": "Make a conversation, receipt, or status image and add it to a post.",
+    "title": "Make a screenshot image",
+    "description": "Make a realistic chat, receipt, or status page image from editable fields, then add it to a post.",
     "route": "/guides/screenshot-templates",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "user-guide"
+    }
+  },
+  {
+    "page": "guides/settings.mdx",
+    "title": "Settings",
+    "description": "Where to find each setting, from your profile and security to workspace timezone, theme, brand, and plan.",
+    "route": "/guides/settings",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "user-guide"
+    }
+  },
+  {
+    "page": "guides/studio.mdx",
+    "title": "Studio",
+    "description": "Open the editors and recorder, and manage templates, voice profiles, prompts, and your brand kit.",
+    "route": "/guides/studio",
     "agentRepresentation": {
       "membership": "ordinary"
     },
@@ -392,7 +585,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "guides/troubleshooting.mdx",
     "title": "Troubleshooting",
-    "description": "Fix common connection, media, scheduling, and delivery problems.",
+    "description": "Fix the problems people hit most, from accounts that will not connect to posts that did not publish.",
     "route": "/guides/troubleshooting",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -406,9 +599,25 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
+    "page": "guides/visuals.mdx",
+    "title": "Make text cards and memes",
+    "description": "Turn text into an image card for Instagram and Pixelfed, and make a captioned meme.",
+    "route": "/guides/visuals",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "user-guide"
+    }
+  },
+  {
     "page": "guides/workspaces.mdx",
-    "title": "Workspaces and settings",
-    "description": "Keep accounts, content, media, and access separated by workspace.",
+    "title": "Workspaces and team",
+    "description": "Create workspaces, invite people with a role, and have clients approve posts before they go out.",
     "route": "/guides/workspaces",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -422,9 +631,41 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
+    "page": "image-editor/ai-images.mdx",
+    "title": "AI images and Assistant",
+    "description": "Generate an image, change an image layer or fill a selected area with AI, and ask the Assistant to edit the design for you.",
+    "route": "/image-editor/ai-images",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "image-editor"
+    }
+  },
+  {
+    "page": "image-editor/animated-gifs.mdx",
+    "title": "Animated GIFs",
+    "description": "Add an animated GIF to a design, edit its frames and timing, and export the page as a GIF.",
+    "route": "/image-editor/animated-gifs",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "image-editor"
+    }
+  },
+  {
     "page": "image-editor/color-and-effects.mdx",
     "title": "Color and effects",
-    "description": "Crop images, adjust a layer or page, add effects, and remove backgrounds.",
+    "description": "Crop photos, grade a layer or a whole page, add shadows, borders, masks and lens effects, and remove backgrounds.",
     "route": "/image-editor/color-and-effects",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -440,7 +681,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "image-editor/create-a-design.mdx",
     "title": "Create a design",
-    "description": "Start from a social format, template, workspace file, or post.",
+    "description": "Start a design from a social format, a custom size, a template or an image, and find your way around the editor.",
     "route": "/image-editor/create-a-design",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -456,7 +697,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "image-editor/export-and-publish.mdx",
     "title": "Export and publish",
-    "description": "Download images, save them to Media, or attach them to a post.",
+    "description": "Download your design, save it to Media, attach it to a post, or start a new post with the exported pages.",
     "route": "/image-editor/export-and-publish",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -472,7 +713,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "image-editor/index.mdx",
     "title": "Image Editor",
-    "description": "Create still images and ordered carousel pages for your posts.",
+    "description": "Design post images, carousels, thumbnails and GIFs, then download them, save them to Media or attach them to a post.",
     "route": "/image-editor",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -489,7 +730,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "image-editor/layers.mdx",
     "title": "Layers",
-    "description": "Add, select, arrange, group, hide, and lock design elements.",
+    "description": "Add photos, logos, text and shapes, then select, move, stack, group, align, lock and hide them.",
     "route": "/image-editor/layers",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -505,8 +746,40 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "image-editor/pages-and-carousels.mdx",
     "title": "Pages and carousels",
-    "description": "Create, duplicate, reorder, and export multi-page designs.",
+    "description": "Build a multi-page carousel, set each page's background, and keep the pages in posting order.",
     "route": "/image-editor/pages-and-carousels",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "image-editor"
+    }
+  },
+  {
+    "page": "image-editor/paint-and-select.mdx",
+    "title": "Select and paint pixels",
+    "description": "Select part of an image, then erase, fill, paint, move or copy just those pixels, and merge layers into one image.",
+    "route": "/image-editor/paint-and-select",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "image-editor"
+    }
+  },
+  {
+    "page": "image-editor/resize.mdx",
+    "title": "Resize for other formats",
+    "description": "Turn one design into other sizes, such as a 4:5 post into a Story, by resizing it, adding resized pages or making copies.",
+    "route": "/image-editor/resize",
     "agentRepresentation": {
       "membership": "ordinary"
     },
@@ -521,7 +794,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "image-editor/saving-and-recovery.mdx",
     "title": "Saving and recovery",
-    "description": "Understand browser saves, workspace autosave, conflicts, and version history.",
+    "description": "Know where a design is saved, go back to an earlier version, and recover work after a conflict, a crash or a lost connection.",
     "route": "/image-editor/saving-and-recovery",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -536,8 +809,8 @@ export const docsPageCatalog = Object.freeze([
   },
   {
     "page": "image-editor/templates-and-brand.mdx",
-    "title": "Templates and brand items",
-    "description": "Reuse layouts, workspace colors, and custom fonts.",
+    "title": "Templates and brand",
+    "description": "Save designs as reusable templates, set up your brand kit, and restyle any design in your brand colors and fonts.",
     "route": "/image-editor/templates-and-brand",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -551,9 +824,41 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
+    "page": "image-editor/text.mdx",
+    "title": "Text",
+    "description": "Add text to a design, format words inside it, and curve, highlight or outline it.",
+    "route": "/image-editor/text",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "image-editor"
+    }
+  },
+  {
+    "page": "image-editor/tools-and-shortcuts.mdx",
+    "title": "Menus and shortcuts",
+    "description": "Look up every menu command, tool, canvas gesture and keyboard shortcut in Image Editor.",
+    "route": "/image-editor/tools-and-shortcuts",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "image-editor"
+    }
+  },
+  {
     "page": "index.mdx",
-    "title": "OpenPost documentation",
-    "description": "Connect social accounts, write and schedule posts, and check delivery in OpenPost.",
+    "title": "Learn OpenPost",
+    "description": "Write a post once, shape it for every network, and let the queue publish it on time.",
     "route": "/",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -584,25 +889,9 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
-    "page": "mcp/chat-assistants.mdx",
-    "title": "Chat assistants",
-    "description": "Connect your assistant to OpenPost through MCP.",
-    "route": "/mcp/chat-assistants",
-    "agentRepresentation": {
-      "membership": "ordinary"
-    },
-    "agentDiscovery": {
-      "membership": "unlisted"
-    },
-    "agentCorpus": {
-      "membership": "included",
-      "section": "mcp"
-    }
-  },
-  {
     "page": "mcp/chatgpt.mdx",
     "title": "Connect ChatGPT",
-    "description": "Connect OpenPost's MCP server to ChatGPT for schedule reviews and drafts.",
+    "description": "Connect OpenPost's MCP server to ChatGPT.",
     "route": "/mcp/chatgpt",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -634,7 +923,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "mcp/claude-desktop.mdx",
     "title": "Connect Claude Desktop",
-    "description": "Connect through Claude account settings or a local OpenPost bridge.",
+    "description": "Connect through Claude account settings or a local bridge.",
     "route": "/mcp/claude-desktop",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -668,22 +957,6 @@ export const docsPageCatalog = Object.freeze([
     "title": "Connect Codex",
     "description": "Add OpenPost to Codex with remote MCP and browser sign-in.",
     "route": "/mcp/codex",
-    "agentRepresentation": {
-      "membership": "ordinary"
-    },
-    "agentDiscovery": {
-      "membership": "unlisted"
-    },
-    "agentCorpus": {
-      "membership": "included",
-      "section": "mcp"
-    }
-  },
-  {
-    "page": "mcp/coding-assistants.mdx",
-    "title": "Coding assistants",
-    "description": "Connect your assistant to OpenPost through MCP.",
-    "route": "/mcp/coding-assistants",
     "agentRepresentation": {
       "membership": "ordinary"
     },
@@ -761,8 +1034,8 @@ export const docsPageCatalog = Object.freeze([
   },
   {
     "page": "mcp/grok-bot.mdx",
-    "title": "Create a Grok Bot for OpenPost",
-    "description": "Save an OpenPost Bot profile, API skill, and read-only review routine in Grok Bot.",
+    "title": "Create a Grok Bot",
+    "description": "Build a Grok Bot that reviews your OpenPost schedule and prepares drafts.",
     "route": "/mcp/grok-bot",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -810,7 +1083,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "mcp/index.mdx",
     "title": "AI assistants",
-    "description": "Choose how an assistant connects to your OpenPost account.",
+    "description": "Let ChatGPT, Claude, Codex, or another assistant work in your OpenPost workspace.",
     "route": "/mcp",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -825,9 +1098,25 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
+    "page": "mcp/mcp-guide/image-editing.mdx",
+    "title": "Edit images with an agent",
+    "description": "Let an assistant edit an open Image Editor design and export it.",
+    "route": "/mcp/mcp-guide/image-editing",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "mcp"
+    }
+  },
+  {
     "page": "mcp/mcp-guide/index.mdx",
     "title": "Connect with MCP",
-    "description": "Choose an endpoint, sign in, and verify assistant access.",
+    "description": "Pick an endpoint and scope, sign in, and verify read access.",
     "route": "/mcp/mcp-guide",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -843,8 +1132,24 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "mcp/mcp-guide/media.mdx",
     "title": "Upload media",
-    "description": "Reuse workspace media or upload a public URL or local file.",
+    "description": "Reuse workspace media, import a URL, upload a file, or fit an image to a destination.",
     "route": "/mcp/mcp-guide/media",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "mcp"
+    }
+  },
+  {
+    "page": "mcp/mcp-guide/tool-reference.mdx",
+    "title": "MCP tool reference",
+    "description": "Every OpenPost MCP tool, what it does, and the access it needs.",
+    "route": "/mcp/mcp-guide/tool-reference",
     "agentRepresentation": {
       "membership": "ordinary"
     },
@@ -859,8 +1164,24 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "mcp/mcp-guide/use-cases.mdx",
     "title": "Tasks and troubleshooting",
-    "description": "Review schedules, create drafts, and diagnose connection or delivery failures.",
+    "description": "Prompts to copy for common tasks, and fixes by symptom.",
     "route": "/mcp/mcp-guide/use-cases",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "mcp"
+    }
+  },
+  {
+    "page": "mcp/mcp-guide/video-editing.mdx",
+    "title": "Edit videos with an agent",
+    "description": "Let an assistant edit an open Video Editor project, one or many, and export to a post.",
+    "route": "/mcp/mcp-guide/video-editing",
     "agentRepresentation": {
       "membership": "ordinary"
     },
@@ -907,7 +1228,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "mcp/perplexity.mdx",
     "title": "Connect Perplexity",
-    "description": "Use OpenPost through a custom remote Perplexity connector.",
+    "description": "Connect OpenPost through a custom remote connector.",
     "route": "/mcp/perplexity",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -923,7 +1244,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "mcp/skills/index.mdx",
     "title": "Install and use the OpenPost skill",
-    "description": "Give a coding assistant instructions for the OpenPost CLI.",
+    "description": "Teach a coding assistant to operate OpenPost through the CLI.",
     "route": "/mcp/skills",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -955,7 +1276,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/ai.mdx",
     "title": "AI providers",
-    "description": "Configure OpenRouter for post generation and media captions.",
+    "description": "Connect OpenRouter or your own OpenAI-compatible gateway for post drafts and alt text, and fal for image generation.",
     "route": "/self-hosting/ai",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -971,7 +1292,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/binary.mdx",
     "title": "Install from a binary",
-    "description": "Run OpenPost as a single Go binary with systemd, without Docker.",
+    "description": "Run OpenPost from a release binary that serves the app and processes background jobs, with a systemd service on Linux and no Docker.",
     "route": "/self-hosting/binary",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -987,7 +1308,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/casaos.mdx",
     "title": "Install on CasaOS",
-    "description": "Import OpenPost as a CasaOS customized app from a ready-to-use Compose file.",
+    "description": "Import OpenPost as a CasaOS customized app, set your device address, and check that it is ready before you connect social accounts.",
     "route": "/self-hosting/casaos",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1003,7 +1324,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/configuration.mdx",
     "title": "Configuration",
-    "description": "Configure URLs, storage, provider apps, and optional self-hosted services.",
+    "description": "Learn which settings live in your environment and which you can change in the app, and what every deployment variable does.",
     "route": "/self-hosting/configuration",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1019,7 +1340,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/coolify.mdx",
     "title": "Install on Coolify",
-    "description": "Deploy OpenPost on Coolify with the Git-repository Docker Compose build pack.",
+    "description": "Deploy OpenPost from Git with Coolify's Docker Compose build pack, then check that it is ready behind your domain.",
     "route": "/self-hosting/coolify",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1035,7 +1356,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/dockge.mdx",
     "title": "Install on Dockge",
-    "description": "Manage OpenPost as a Dockge stack from the canonical Compose file.",
+    "description": "Manage OpenPost as a Dockge stack from the canonical Compose file, then check that it is ready.",
     "route": "/self-hosting/dockge",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1051,7 +1372,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/dokploy.mdx",
     "title": "Install on Dokploy",
-    "description": "Deploy OpenPost on Dokploy as a Docker Compose service.",
+    "description": "Deploy OpenPost as a Dokploy Compose service, route your domain to it, and check that it is ready.",
     "route": "/self-hosting/dokploy",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1067,7 +1388,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/email.mdx",
     "title": "Email delivery",
-    "description": "Configure authentication and notification email for self-hosted instances.",
+    "description": "Connect SMTP, Resend or Cloudflare so your instance can send password resets, workspace invitations and verification codes.",
     "route": "/self-hosting/email",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1083,7 +1404,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/index.mdx",
     "title": "Self-host OpenPost",
-    "description": "Run OpenPost on your own server with Docker Compose.",
+    "description": "Install OpenPost on your own server, confirm it is ready, and keep the two secrets that protect your data.",
     "route": "/self-hosting",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1100,8 +1421,24 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/bluesky.mdx",
     "title": "Bluesky",
-    "description": "Connect a Bluesky account with its handle and an app password.",
+    "description": "Connect a Bluesky account with its handle and an app password, with no developer app to register.",
     "route": "/self-hosting/integrations/bluesky",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "self-hosting"
+    }
+  },
+  {
+    "page": "self-hosting/integrations/devnull.mdx",
+    "title": "dev/null",
+    "description": "Publish commits and replies to dev/null by signing them with the SSH key on your GitHub account.",
+    "route": "/self-hosting/integrations/devnull",
     "agentRepresentation": {
       "membership": "ordinary"
     },
@@ -1116,7 +1453,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/discord.mdx",
     "title": "Discord",
-    "description": "Connect a channel webhook or an instance-owned Discord bot.",
+    "description": "Connect a Discord channel with a webhook, or install an instance-owned bot that lets a workspace pick channels.",
     "route": "/self-hosting/integrations/discord",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1132,8 +1469,24 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/facebook.mdx",
     "title": "Facebook",
-    "description": "Configure Meta OAuth and connect a Facebook Page to OpenPost.",
+    "description": "Configure a Meta app and connect a Facebook Page so a workspace can publish to it.",
     "route": "/self-hosting/integrations/facebook",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "self-hosting"
+    }
+  },
+  {
+    "page": "self-hosting/integrations/google-business.mdx",
+    "title": "Google Business Profile",
+    "description": "Set up Google Business Profile so a workspace can publish updates and answer reviews.",
+    "route": "/self-hosting/integrations/google-business",
     "agentRepresentation": {
       "membership": "ordinary"
     },
@@ -1164,7 +1517,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/instagram.mdx",
     "title": "Instagram",
-    "description": "Connect a Page-linked Instagram professional account through Meta OAuth.",
+    "description": "Configure a Meta app and connect Instagram Business or Creator accounts, directly, through Unified Login, or through a linked Facebook Page.",
     "route": "/self-hosting/integrations/instagram",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1180,7 +1533,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/lemmy.mdx",
     "title": "Lemmy",
-    "description": "Post discussions and links to Lemmy communities, then follow the conversation.",
+    "description": "Connect a Lemmy account with its instance login, then post discussions and links to communities.",
     "route": "/self-hosting/integrations/lemmy",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1196,7 +1549,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/linkedin.mdx",
     "title": "LinkedIn",
-    "description": "Connect LinkedIn member profiles and, with approved access, Organization Pages.",
+    "description": "Create a LinkedIn app, choose its authentication mode, and connect member profiles and, with approved access, Organization Pages.",
     "route": "/self-hosting/integrations/linkedin",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1212,7 +1565,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/mastodon.mdx",
     "title": "Mastodon",
-    "description": "Connect an account on a Mastodon server, with optional fixed app credentials.",
+    "description": "Connect an account on any Mastodon server, with optional fixed app credentials for a server your team uses.",
     "route": "/self-hosting/integrations/mastodon",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1228,7 +1581,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/peertube.mdx",
     "title": "PeerTube",
-    "description": "Publish videos to a PeerTube channel with upload and transcoding state.",
+    "description": "Connect a PeerTube channel with its instance login and publish videos with upload and transcoding state.",
     "route": "/self-hosting/integrations/peertube",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1244,7 +1597,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/piefed.mdx",
     "title": "PieFed",
-    "description": "Post discussions and links to PieFed communities through its native API.",
+    "description": "Connect a PieFed account with its instance login, then post discussions and links to communities.",
     "route": "/self-hosting/integrations/piefed",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1260,7 +1613,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/pinterest.mdx",
     "title": "Pinterest",
-    "description": "Configure a Pinterest app and understand the approval needed to connect and publish.",
+    "description": "Configure a Pinterest app and see the approval and evidence needed before a workspace can publish Pins.",
     "route": "/self-hosting/integrations/pinterest",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1276,7 +1629,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/pixelfed.mdx",
     "title": "Pixelfed",
-    "description": "Connect a Pixelfed instance for photo and album publishing.",
+    "description": "Connect a Pixelfed instance and publish photos and albums, with optional fixed app credentials.",
     "route": "/self-hosting/integrations/pixelfed",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1291,8 +1644,8 @@ export const docsPageCatalog = Object.freeze([
   },
   {
     "page": "self-hosting/integrations/telegram.mdx",
-    "title": "Telegram bot",
-    "description": "Connect a Telegram channel or group to your self-hosted instance.",
+    "title": "Telegram",
+    "description": "Connect a Telegram channel or group to your self-hosted instance through one instance-owned bot.",
     "route": "/self-hosting/integrations/telegram",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1308,7 +1661,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/threads.mdx",
     "title": "Threads",
-    "description": "Create a Threads API app and connect a Threads account to OpenPost.",
+    "description": "Create a Threads API app and connect a Threads account so a workspace can publish to it.",
     "route": "/self-hosting/integrations/threads",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1324,7 +1677,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/tiktok.mdx",
     "title": "TikTok",
-    "description": "Configure TikTok Login Kit and Content Posting API for video and photo posts.",
+    "description": "Configure TikTok Login Kit and the Content Posting API so a workspace can post videos and photos.",
     "route": "/self-hosting/integrations/tiktok",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1340,7 +1693,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/troubleshooting.mdx",
     "title": "Fix a connection",
-    "description": "Fix configuration, callback, account access, and media errors.",
+    "description": "Find the symptom you see while connecting a social network, then fix the callback, credentials, account access or media cause.",
     "route": "/self-hosting/integrations/troubleshooting",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1356,7 +1709,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/x.mdx",
     "title": "X",
-    "description": "Set up X OAuth 1.0a user authentication for a self-hosted instance.",
+    "description": "Set up X OAuth 2.0 user authentication so a workspace can publish to X from your instance.",
     "route": "/self-hosting/integrations/x",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1372,7 +1725,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/integrations/youtube.mdx",
     "title": "YouTube",
-    "description": "Create a Google OAuth client and connect a YouTube channel for video uploads.",
+    "description": "Create a Google OAuth client and connect a YouTube channel so a workspace can upload videos.",
     "route": "/self-hosting/integrations/youtube",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1388,7 +1741,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/maintenance.mdx",
     "title": "Maintenance",
-    "description": "Back up, upgrade, monitor, and recover a self-hosted instance.",
+    "description": "Back up, upgrade, restore and troubleshoot a self-hosted instance, and check that it is healthy.",
     "route": "/self-hosting/maintenance",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1404,7 +1757,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/nixos.mdx",
     "title": "Install on NixOS",
-    "description": "Run OpenPost on NixOS through the maintained module with sops secrets.",
+    "description": "Run OpenPost on NixOS as a Podman service from the maintained module, with secrets kept in sops-nix.",
     "route": "/self-hosting/nixos",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1420,7 +1773,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/portainer.mdx",
     "title": "Install on Portainer",
-    "description": "Deploy OpenPost as a Portainer stack with environment variables entered in the UI.",
+    "description": "Deploy OpenPost as a Portainer stack with its settings entered in the UI, then check that it is ready.",
     "route": "/self-hosting/portainer",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1436,7 +1789,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "self-hosting/reverse-proxy.mdx",
     "title": "Reverse proxy and public access",
-    "description": "Put OpenPost behind HTTPS so sign-in, callbacks, and media fetching work.",
+    "description": "Put OpenPost behind HTTPS on its own subdomain so sign-in, provider callbacks and media downloads work.",
     "route": "/self-hosting/reverse-proxy",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1450,9 +1803,73 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
+    "page": "self-hosting/settings-reference.mdx",
+    "title": "Instance settings reference",
+    "description": "Every setting you can change from an environment variable or from Settings, with its default.",
+    "route": "/self-hosting/settings-reference",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "self-hosting"
+    }
+  },
+  {
+    "page": "self-hosting/sso.mdx",
+    "title": "Set up single sign-on",
+    "description": "Let people sign in with OIDC, Google, or a trusted proxy, and keep a recovery account.",
+    "route": "/self-hosting/sso",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "self-hosting"
+    }
+  },
+  {
+    "page": "self-hosting/umbrelos.mdx",
+    "title": "Install on umbrelOS",
+    "description": "Run OpenPost on umbrelOS through Portainer, check it locally, and set up public HTTPS before you connect social accounts.",
+    "route": "/self-hosting/umbrelos",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "self-hosting"
+    }
+  },
+  {
+    "page": "self-hosting/upgrade-to-v8.mdx",
+    "title": "Upgrade to v8",
+    "description": "Move a v7 instance to OpenPost v8, which runs on PostgreSQL, and keep your SQLite data, secrets and a way back.",
+    "route": "/self-hosting/upgrade-to-v8",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "self-hosting"
+    }
+  },
+  {
     "page": "self-hosting/zimaos.mdx",
-    "title": "Install OpenPost on ZimaOS with Docker Compose",
-    "description": "Import OpenPost as a ZimaOS custom app, set your device IP and secrets, then check readiness before connecting social accounts.",
+    "title": "Install on ZimaOS",
+    "description": "Import OpenPost as a ZimaOS custom app, set your device address, and check that it is ready before you connect social accounts.",
     "route": "/self-hosting/zimaos",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1466,9 +1883,57 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
+    "page": "video-editor/ai-tools.mdx",
+    "title": "Use AI tools",
+    "description": "Edit with the built-in Assistant, generate voiceovers and music, search scenes, clean audio, and manage local models.",
+    "route": "/video-editor/ai-tools",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "video-editor"
+    }
+  },
+  {
+    "page": "video-editor/animation.mdx",
+    "title": "Animate with keyframes",
+    "description": "Animate text, graphics, clips, and effects with motion presets, keyframes, easing curves, and reusable scenes.",
+    "route": "/video-editor/animation",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "video-editor"
+    }
+  },
+  {
+    "page": "video-editor/audio.mdx",
+    "title": "Mix audio",
+    "description": "Clean up voice in one switch, duck music under speech, record voiceovers, sync cuts to beats, and balance tracks in the mixer.",
+    "route": "/video-editor/audio",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "video-editor"
+    }
+  },
+  {
     "page": "video-editor/browser-and-recovery.mdx",
     "title": "Browser support and recovery",
-    "description": "Understand device limits and recover projects, sources, or exports.",
+    "description": "Know which browsers work best and recover missing sources, local folders, cloud conflicts, exports, and recordings.",
     "route": "/video-editor/browser-and-recovery",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1482,10 +1947,26 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
-    "page": "video-editor/color-motion-and-effects.mdx",
-    "title": "Color, motion, and effects",
-    "description": "Change the look of a clip and animate visual layers.",
-    "route": "/video-editor/color-motion-and-effects",
+    "page": "video-editor/color.mdx",
+    "title": "Color grading",
+    "description": "Apply looks, balance exposure and white balance, grade with wheels and curves, and check scopes on the Color page.",
+    "route": "/video-editor/color",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "video-editor"
+    }
+  },
+  {
+    "page": "video-editor/effects-and-transitions.mdx",
+    "title": "Effects and transitions",
+    "description": "Stack visual effects on clips or adjustment layers, and add smooth transitions between touching clips.",
+    "route": "/video-editor/effects-and-transitions",
     "agentRepresentation": {
       "membership": "ordinary"
     },
@@ -1500,7 +1981,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "video-editor/export-and-publish.mdx",
     "title": "Export and publish",
-    "description": "Check the render, save the file, and attach it to a post.",
+    "description": "Export instantly without re-encoding or render with presets, captions, and chapters, then attach straight to a post.",
     "route": "/video-editor/export-and-publish",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1516,7 +1997,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "video-editor/index.mdx",
     "title": "Video Editor",
-    "description": "Turn recordings and source clips into finished social videos.",
+    "description": "Cut, caption, grade and export videos in your browser, then attach them to a post.",
     "route": "/video-editor",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1531,10 +2012,106 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
-    "page": "video-editor/quick-cut-and-recorder.mdx",
-    "title": "Quick Cut and Recorder",
-    "description": "Trim without a full edit, or capture new source files.",
-    "route": "/video-editor/quick-cut-and-recorder",
+    "page": "video-editor/inspector.mdx",
+    "title": "Adjust clips in the inspector",
+    "description": "Reframe, transform, crop, fade, blend, and change speed for one or many selected clips.",
+    "route": "/video-editor/inspector",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "video-editor"
+    }
+  },
+  {
+    "page": "video-editor/interface.mdx",
+    "title": "Find your way around",
+    "description": "Learn the header, menus, panels, preview, inspector and timeline, and arrange them your way.",
+    "route": "/video-editor/interface",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "video-editor"
+    }
+  },
+  {
+    "page": "video-editor/media.mdx",
+    "title": "Import and organize media",
+    "description": "Bring in files, find the right moment inside long footage, and fix missing or slow media.",
+    "route": "/video-editor/media",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "video-editor"
+    }
+  },
+  {
+    "page": "video-editor/quick-trim.mdx",
+    "title": "Trim with Quick trim",
+    "description": "Cut a recording into kept or removed ranges and export in under a second without re-encoding.",
+    "route": "/video-editor/quick-trim",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "video-editor"
+    }
+  },
+  {
+    "page": "video-editor/recorder.mdx",
+    "title": "Record your screen and camera",
+    "description": "Capture screen, camera, and microphone as separate synchronized tracks straight into your timeline or as standalone files.",
+    "route": "/video-editor/recorder",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "video-editor"
+    }
+  },
+  {
+    "page": "video-editor/shortcuts.mdx",
+    "title": "Keyboard shortcuts",
+    "description": "Every default Video Editor keyboard shortcut and how to customize bindings.",
+    "route": "/video-editor/shortcuts",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "video-editor"
+    }
+  },
+  {
+    "page": "video-editor/speech.mdx",
+    "title": "Speech and captions",
+    "description": "Transcribe speech on your device, cut video by deleting words, remove fillers and pauses, and style captions.",
+    "route": "/video-editor/speech",
     "agentRepresentation": {
       "membership": "ordinary"
     },
@@ -1549,8 +2126,24 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "video-editor/start.mdx",
     "title": "Start a project",
-    "description": "Pick a format, storage mode, and first source files.",
+    "description": "Create a project in the right shape, choose where it lives and bring in your footage.",
     "route": "/video-editor/start",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "video-editor"
+    }
+  },
+  {
+    "page": "video-editor/text-and-graphics.mdx",
+    "title": "Add text and graphics",
+    "description": "Add titles, lower thirds, shapes, backgrounds, stickers, Lottie animations, and timers, then save reusable styles.",
+    "route": "/video-editor/text-and-graphics",
     "agentRepresentation": {
       "membership": "ordinary"
     },
@@ -1565,7 +2158,7 @@ export const docsPageCatalog = Object.freeze([
   {
     "page": "video-editor/timeline.mdx",
     "title": "Edit on the timeline",
-    "description": "Arrange, trim, split, and review clips without changing the originals.",
+    "description": "Arrange, trim, split, and sequence clips without changing the originals.",
     "route": "/video-editor/timeline",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1579,24 +2172,8 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
-    "page": "video-editor/transcript-and-audio.mdx",
-    "title": "Transcript, captions, and audio",
-    "description": "Edit spoken sections, add captions, and keep speech clear.",
-    "route": "/video-editor/transcript-and-audio",
-    "agentRepresentation": {
-      "membership": "ordinary"
-    },
-    "agentDiscovery": {
-      "membership": "unlisted"
-    },
-    "agentCorpus": {
-      "membership": "included",
-      "section": "video-editor"
-    }
-  },
-  {
     "page": "workflows/ai.mdx",
-    "title": "Generate text and decide branches with AI",
+    "title": "Use AI in a workflow",
     "description": "Generate text, choose a branch with AI, and inspect recorded usage.",
     "route": "/workflows/ai",
     "agentRepresentation": {
@@ -1659,6 +2236,22 @@ export const docsPageCatalog = Object.freeze([
     }
   },
   {
+    "page": "workflows/examples/comment-playbook.mdx",
+    "title": "Send a playbook from Reel comments",
+    "description": "Send a saved Instagram message when someone requests a resource on a selected post or Reel.",
+    "route": "/workflows/examples/comment-playbook",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "workflows"
+    }
+  },
+  {
     "page": "workflows/examples/feed-digest.mdx",
     "title": "Prepare a weekly feed digest",
     "description": "Collect several feed articles into one draft for review.",
@@ -1708,8 +2301,8 @@ export const docsPageCatalog = Object.freeze([
   },
   {
     "page": "workflows/index.mdx",
-    "title": "Workflows",
-    "description": "Turn releases, feed items, and recurring tasks into posts with built-in workflows.",
+    "title": "Automations",
+    "description": "Turn releases, feed items, and recurring tasks into posts that wait for your review.",
     "route": "/workflows",
     "agentRepresentation": {
       "membership": "ordinary"
@@ -1717,6 +2310,22 @@ export const docsPageCatalog = Object.freeze([
     "agentDiscovery": {
       "membership": "primary",
       "section": "workflows"
+    },
+    "agentCorpus": {
+      "membership": "included",
+      "section": "workflows"
+    }
+  },
+  {
+    "page": "workflows/reposts.mdx",
+    "title": "Repost automatically",
+    "description": "Repost published posts after a delay or when they reach an engagement goal.",
+    "route": "/workflows/reposts",
+    "agentRepresentation": {
+      "membership": "ordinary"
+    },
+    "agentDiscovery": {
+      "membership": "unlisted"
     },
     "agentCorpus": {
       "membership": "included",

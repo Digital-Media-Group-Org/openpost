@@ -10,12 +10,14 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/openpost/backend/internal/api/middleware"
+	"github.com/openpost/backend/internal/database"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/publicprofiles"
 	"github.com/openpost/backend/internal/services/auth"
@@ -30,6 +32,7 @@ import (
 	"github.com/openpost/backend/internal/services/ratelimit"
 	"github.com/openpost/backend/internal/services/sessions"
 	"github.com/openpost/backend/internal/services/waitlist"
+	"github.com/openpost/backend/internal/services/workspaceteam"
 	"github.com/openpost/backend/internal/telemetry"
 	"github.com/openpost/backend/internal/usernames"
 	"github.com/uptrace/bun"
@@ -156,6 +159,7 @@ type RegisterInput struct {
 		Password            string `json:"password" minLength:"12" maxLength:"1024" doc:"User password (min 12 characters)"`
 		AcceptedLegal       *bool  `json:"accepted_legal,omitempty" doc:"Whether the user accepted the current terms and privacy policy"`
 		PurchaseChoiceToken string `json:"purchase_choice_token,omitempty" doc:"Integrity-protected hosted plan and billing-period choice; required for hosted registration"`
+		InvitationToken     string `json:"invitation_token,omitempty" maxLength:"256" doc:"Pending workspace invitation token for this email; lets the invitee register while public registration is closed"`
 	}
 }
 
@@ -423,9 +427,11 @@ type recoveryCodeChallengePayload struct {
 }
 
 type passkeyChallengePayload struct {
-	SessionData string `json:"session_data"`
-	SessionID   string `json:"session_id,omitempty"`
-	Action      string `json:"action,omitempty"`
+	ParentChallengeID string          `json:"parent_challenge_id,omitempty"`
+	Options           json.RawMessage `json:"options,omitempty"`
+	SessionData       string          `json:"session_data"`
+	SessionID         string          `json:"session_id,omitempty"`
+	Action            string          `json:"action,omitempty"`
 }
 
 func (h *AuthHandler) Register(api huma.API) {
@@ -451,6 +457,7 @@ func (h *AuthHandler) handleRegister(ctx context.Context, input *RegisterInput) 
 		input.Body.Username,
 		input.Body.Password,
 		acceptedLegal,
+		input.Body.InvitationToken,
 	)
 	if err != nil {
 		return nil, registrationHTTPError(err)
@@ -505,11 +512,11 @@ func (h *AuthHandler) validateRegistrationRequest(ctx context.Context, input *Re
 		return false, huma.Error400BadRequest("accept the Terms of Service and Privacy Policy to continue")
 	}
 	if !h.allowAuthAttempt(clientIP(ctx), "register:ip", 10, time.Hour) {
-		return false, huma.Error429TooManyRequests("too many registration attempts")
+		return false, authRateLimited("account creation", time.Hour)
 	}
 	normalizedEmail := strings.TrimSpace(strings.ToLower(input.Body.Email))
 	if !h.allowAuthAttempt(normalizedEmail, "register:email", 5, time.Hour) {
-		return false, huma.Error429TooManyRequests("too many registration attempts")
+		return false, authRateLimited("account creation", time.Hour)
 	}
 	return acceptedLegal, nil
 }
@@ -541,7 +548,7 @@ func registrationHTTPError(err error) error {
 	}
 }
 
-func (h *AuthHandler) registerUserWithPolicy(ctx context.Context, email, username, password string, acceptedLegal bool) (*models.User, error) {
+func (h *AuthHandler) registerUserWithPolicy(ctx context.Context, email, username, password string, acceptedLegal bool, invitationToken string) (*models.User, error) {
 	normalizedEmail := strings.TrimSpace(strings.ToLower(email))
 	normalizedUsername := usernames.Normalize(username)
 	userID := uuid.New().String()
@@ -574,7 +581,7 @@ func (h *AuthHandler) registerUserWithPolicy(ctx context.Context, email, usernam
 	}
 
 	err = h.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
-		return h.insertRegistrationUser(txCtx, tx, user)
+		return h.insertRegistrationUser(txCtx, tx, user, invitationToken)
 	})
 	if err != nil {
 		return nil, err
@@ -583,7 +590,7 @@ func (h *AuthHandler) registerUserWithPolicy(ctx context.Context, email, usernam
 	return user, nil
 }
 
-func (h *AuthHandler) insertRegistrationUser(ctx context.Context, tx bun.Tx, user *models.User) error {
+func (h *AuthHandler) insertRegistrationUser(ctx context.Context, tx bun.Tx, user *models.User, invitationToken string) error {
 	if h.waitlist != nil {
 		return errRegistrationsDisabled
 	}
@@ -595,7 +602,15 @@ func (h *AuthHandler) insertRegistrationUser(ctx context.Context, tx bun.Tx, use
 		return err
 	}
 	if h.registrationsDisabled && userCount > 0 {
-		return errRegistrationsDisabled
+		invited := false
+		if strings.TrimSpace(invitationToken) != "" {
+			if invited, err = workspaceteam.InvitationAdmitsRegistration(ctx, tx, user.Email, invitationToken, user.CreatedAt); err != nil {
+				return err
+			}
+		}
+		if !invited {
+			return errRegistrationsDisabled
+		}
 	}
 	if err := ensureRegistrationIdentityAvailable(ctx, tx, user.Email, user.Username); err != nil {
 		return err
@@ -616,7 +631,7 @@ func ensureRegistrationIdentityAvailable(ctx context.Context, tx bun.Tx, email, 
 		return errEmailAlreadyRegistered
 	}
 	usernameExists, err := tx.NewSelect().Model((*models.User)(nil)).
-		Where("LOWER(username) = ?", username).
+		Where("username = ?", username).
 		Exists(ctx)
 	if err != nil {
 		return err
@@ -635,14 +650,14 @@ func (h *AuthHandler) Login(api huma.API) {
 		Summary:     "Login with email and password",
 		Tags:        []string{tagAuth},
 		Middlewares: huma.Middlewares{middleware.RequestMetadataMiddleware()},
-		Errors:      []int{401},
+		Errors:      []int{401, 429},
 	}, func(ctx context.Context, input *LoginInput) (*AuthOutput, error) {
 		normalizedEmail := strings.TrimSpace(strings.ToLower(input.Body.Email))
 		if !h.allowAuthAttempt(clientIP(ctx), "login:ip", 20, 15*time.Minute) {
-			return nil, huma.Error429TooManyRequests("too many login attempts")
+			return nil, authRateLimited("sign-in", 15*time.Minute)
 		}
 		if !h.allowAuthAttempt(normalizedEmail, "login:email", 10, 15*time.Minute) {
-			return nil, huma.Error429TooManyRequests("too many login attempts")
+			return nil, authRateLimited("sign-in", 15*time.Minute)
 		}
 
 		user := new(models.User)
@@ -650,7 +665,10 @@ func (h *AuthHandler) Login(api huma.API) {
 			Where("email = ?", normalizedEmail).
 			Scan(ctx)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("invalid credentials")
+			if errors.Is(err, sql.ErrNoRows) {
+				_ = h.auth.CheckPassword(input.Body.Password, "")
+			}
+			return nil, huma.Error401Unauthorized("Email or password is incorrect.")
 		}
 		if h.identity != nil {
 			allowed, policyErr := h.identity.PasswordCredentialAllowed(ctx, user.ID)
@@ -658,12 +676,13 @@ func (h *AuthHandler) Login(api huma.API) {
 				return nil, huma.Error500InternalServerError("failed to evaluate sign-in policy")
 			}
 			if !allowed {
-				return nil, huma.Error401Unauthorized("invalid credentials")
+				_ = h.auth.CheckPassword(input.Body.Password, "")
+				return nil, huma.Error401Unauthorized("Email or password is incorrect.")
 			}
 		}
 
 		if !h.auth.CheckPassword(input.Body.Password, user.PasswordHash) {
-			return nil, huma.Error401Unauthorized("invalid credentials")
+			return nil, huma.Error401Unauthorized("Email or password is incorrect.")
 		}
 		if h.emailVerificationRequired && user.EmailVerifiedAt.IsZero() {
 			return h.beginEmailVerification(ctx, user, false)
@@ -724,17 +743,17 @@ func (h *AuthHandler) VerifyTOTPLogin(api huma.API) {
 		Summary:     "Complete MFA login with a TOTP code",
 		Tags:        []string{tagAuth},
 		Middlewares: huma.Middlewares{middleware.RequestMetadataMiddleware()},
-		Errors:      []int{400, 401},
+		Errors:      []int{400, 401, 429},
 	}, func(ctx context.Context, input *VerifyTOTPLoginInput) (*AuthOutput, error) {
 		challenge, err := h.getChallenge(ctx, input.Body.MFAToken, authChallengeLoginMFA)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("invalid or expired MFA token")
+			return nil, huma.Error401Unauthorized("This sign-in step expired. Sign in again.")
 		}
 		if !h.allowAuthAttempt(clientIP(ctx), "mfa:ip", 20, 15*time.Minute) {
-			return nil, huma.Error429TooManyRequests("too many MFA attempts")
+			return nil, authRateLimited("verification", 15*time.Minute)
 		}
 		if !h.allowAuthAttempt(challenge.UserID, "mfa:user", 10, 15*time.Minute) {
-			return nil, huma.Error429TooManyRequests("too many MFA attempts")
+			return nil, authRateLimited("verification", 15*time.Minute)
 		}
 
 		user, err := h.getUserByID(ctx, challenge.UserID)
@@ -752,11 +771,11 @@ func (h *AuthHandler) VerifyTOTPLogin(api huma.API) {
 
 		secret, err := h.encryptor.Decrypt(user.TOTPSecretEnc)
 		if err != nil || !h.mfa.ValidateTOTP(secret, input.Body.Code) {
-			return nil, huma.Error401Unauthorized("invalid authenticator code")
+			return nil, huma.Error401Unauthorized("That authenticator code didn't work.")
 		}
 
-		if err := h.deleteChallenge(ctx, challenge.ID); err != nil {
-			return nil, huma.Error500InternalServerError("failed to finish MFA login")
+		if err := consumeChallengeWithDB(ctx, h.db, challenge.ID, challenge.UserID, authChallengeLoginMFA); err != nil {
+			return nil, huma.Error401Unauthorized("This sign-in step expired. Sign in again.")
 		}
 
 		return h.issueAuthResponse(ctx, user)
@@ -775,13 +794,13 @@ func (h *AuthHandler) VerifyRecoveryCodeLogin(api huma.API) {
 	}, func(ctx context.Context, input *VerifyRecoveryCodeLoginInput) (*AuthOutput, error) {
 		challenge, err := h.getChallenge(ctx, input.Body.MFAToken, authChallengeLoginMFA)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("invalid or expired MFA token")
+			return nil, huma.Error401Unauthorized("This sign-in step expired. Sign in again.")
 		}
 		if !h.allowAuthAttempt(clientIP(ctx), "mfa:ip", 20, 15*time.Minute) {
-			return nil, huma.Error429TooManyRequests("too many MFA attempts")
+			return nil, authRateLimited("verification", 15*time.Minute)
 		}
 		if !h.allowAuthAttempt(challenge.UserID, "mfa:user", 10, 15*time.Minute) {
-			return nil, huma.Error429TooManyRequests("too many MFA attempts")
+			return nil, authRateLimited("verification", 15*time.Minute)
 		}
 
 		var challengePayload loginChallengePayload
@@ -792,7 +811,7 @@ func (h *AuthHandler) VerifyRecoveryCodeLogin(api huma.API) {
 
 		user, err := h.getUserByID(ctx, challenge.UserID)
 		if err != nil || len(user.TOTPSecretEnc) == 0 {
-			return nil, huma.Error401Unauthorized("invalid recovery code")
+			return nil, huma.Error401Unauthorized("That recovery code didn't work.")
 		}
 
 		now := time.Now().UTC()
@@ -813,7 +832,7 @@ func (h *AuthHandler) VerifyRecoveryCodeLogin(api huma.API) {
 			return consumeChallengeWithDB(txCtx, tx, challenge.ID, challenge.UserID, authChallengeLoginMFA)
 		})
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, huma.Error401Unauthorized("invalid recovery code")
+			return nil, huma.Error401Unauthorized("That recovery code didn't work.")
 		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to finish MFA login")
@@ -821,6 +840,16 @@ func (h *AuthHandler) VerifyRecoveryCodeLogin(api huma.API) {
 
 		return h.issueAuthResponse(ctx, user)
 	})
+}
+
+// authRateLimited tells the person what was limited and how long to wait.
+// Retry-After carries the window so clients can show the wait in their language.
+func authRateLimited(action string, window time.Duration) error {
+	minutes := int(window.Minutes())
+	return huma.ErrorWithHeaders(
+		huma.Error429TooManyRequests(fmt.Sprintf("Too many %s attempts. Try again in %d minutes.", action, minutes)),
+		http.Header{"Retry-After": []string{strconv.Itoa(int(window.Seconds()))}},
+	)
 }
 
 func (h *AuthHandler) allowAuthAttempt(identifier, prefix string, limit int, window time.Duration) bool {
@@ -844,11 +873,16 @@ func (h *AuthHandler) BeginPasskeyLogin(api huma.API) {
 		Path:        "/auth/login/passkey/options",
 		Summary:     "Begin MFA login with a passkey",
 		Tags:        []string{tagAuth},
-		Errors:      []int{400, 401},
+		Middlewares: huma.Middlewares{middleware.RequestMetadataMiddleware()},
+		Errors:      []int{400, 401, 429},
 	}, func(ctx context.Context, input *BeginPasskeyLoginInput) (*PasskeyCeremonyOutput, error) {
 		challenge, err := h.getChallenge(ctx, input.Body.MFAToken, authChallengeLoginMFA)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("invalid or expired MFA token")
+			return nil, huma.Error401Unauthorized("This sign-in step expired. Sign in again.")
+		}
+
+		if !h.allowAuthAttempt(clientIP(ctx), "mfa:ip", 20, 15*time.Minute) || !h.allowAuthAttempt(challenge.UserID, "mfa:user", 10, 15*time.Minute) {
+			return nil, authRateLimited("verification", 15*time.Minute)
 		}
 
 		user, err := h.getUserByID(ctx, challenge.UserID)
@@ -879,16 +913,22 @@ func (h *AuthHandler) BeginPasskeyLogin(api huma.API) {
 			return nil, huma.Error500InternalServerError("failed to persist passkey challenge")
 		}
 
-		passkeyChallengeID, err := h.createChallenge(ctx, user.ID, authChallengePasskeyLogin, passkeyChallengePayload{
-			SessionData: sessionData,
+		optionData, err := json.Marshal(options)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to persist passkey options")
+		}
+		passkeyChallengeID, storedOptions, err := h.createLoginPasskeyChallenge(ctx, challenge, passkeyChallengePayload{
+			Options:           optionData,
+			ParentChallengeID: challenge.ID,
+			SessionData:       sessionData,
 		})
 		if err != nil {
-			return nil, huma.Error500InternalServerError("failed to create passkey challenge")
+			return nil, huma.Error429TooManyRequests("A passkey sign-in is already in progress. Finish it or wait a moment.")
 		}
 
 		resp := &PasskeyCeremonyOutput{}
 		resp.Body.ChallengeID = passkeyChallengeID
-		resp.Body.Options = options
+		resp.Body.Options = storedOptions
 		return resp, nil
 	})
 }
@@ -901,11 +941,15 @@ func (h *AuthHandler) FinishPasskeyLogin(api huma.API) {
 		Summary:     "Complete MFA login with a passkey",
 		Tags:        []string{tagAuth},
 		Middlewares: huma.Middlewares{middleware.RequestMetadataMiddleware()},
-		Errors:      []int{400, 401},
+		Errors:      []int{400, 401, 429},
 	}, func(ctx context.Context, input *FinishPasskeyLoginInput) (*AuthOutput, error) {
 		challenge, err := h.getChallenge(ctx, input.Body.ChallengeID, authChallengePasskeyLogin)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("invalid or expired passkey challenge")
+			return nil, huma.Error401Unauthorized("This passkey request expired. Try again.")
+		}
+
+		if !h.allowAuthAttempt(clientIP(ctx), "mfa:ip", 20, 15*time.Minute) || !h.allowAuthAttempt(challenge.UserID, "mfa:user", 10, 15*time.Minute) {
+			return nil, authRateLimited("verification", 15*time.Minute)
 		}
 
 		user, err := h.getUserByID(ctx, challenge.UserID)
@@ -941,8 +985,17 @@ func (h *AuthHandler) FinishPasskeyLogin(api huma.API) {
 		if err := h.markPasskeyUsed(ctx, user.ID, credential.ID); err != nil {
 			return nil, huma.Error500InternalServerError("failed to update passkey state")
 		}
-		if err := h.deleteChallenge(ctx, challenge.ID); err != nil {
-			return nil, huma.Error500InternalServerError("failed to finish passkey login")
+		err = h.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
+			if payload.ParentChallengeID == "" {
+				return sql.ErrNoRows
+			}
+			if err := consumeChallengeWithDB(txCtx, tx, payload.ParentChallengeID, user.ID, authChallengeLoginMFA); err != nil {
+				return err
+			}
+			return consumeChallengeWithDB(txCtx, tx, challenge.ID, user.ID, authChallengePasskeyLogin)
+		})
+		if err != nil {
+			return nil, huma.Error401Unauthorized("This sign-in step expired. Sign in again.")
 		}
 
 		return h.issueAuthResponse(ctx, user)
@@ -1039,7 +1092,7 @@ func (h *AuthHandler) consumePasskeyReauthChallenge(
 ) (string, string, string, error) {
 	challenge, err := h.getChallenge(ctx, input.Body.ChallengeID, authChallengePasskeyReauth)
 	if err != nil || challenge.UserID != middleware.GetUserID(ctx) {
-		return "", "", "", huma.Error401Unauthorized("invalid or expired passkey challenge")
+		return "", "", "", huma.Error401Unauthorized("This passkey request expired. Try again.")
 	}
 	var payload passkeyChallengePayload
 	if err := json.Unmarshal([]byte(challenge.Payload), &payload); err != nil ||
@@ -1193,11 +1246,10 @@ func registrationInsertError(err error) error {
 	if err == nil {
 		return nil
 	}
-	lower := strings.ToLower(err.Error())
-	if (strings.Contains(lower, "unique") || strings.Contains(lower, "duplicate")) && strings.Contains(lower, "username") {
+	switch {
+	case database.IsUniqueViolation(err, "users_username_key"):
 		return errUsernameAlreadyRegistered
-	}
-	if (strings.Contains(lower, "unique") || strings.Contains(lower, "duplicate")) && strings.Contains(lower, "email") {
+	case database.IsUniqueViolation(err, "users_email_key"):
 		return errEmailAlreadyRegistered
 	}
 	return err
@@ -1221,7 +1273,7 @@ func (h *AuthHandler) applyUsernameUpdate(
 		return false, huma.Error400BadRequest(err.Error())
 	}
 	exists, err := h.db.NewSelect().Model((*models.User)(nil)).
-		Where("LOWER(username) = ? AND id <> ?", username, userID).
+		Where("username = ? AND id <> ?", username, userID).
 		Exists(ctx)
 	if err != nil {
 		return false, huma.Error500InternalServerError("failed to validate username")
@@ -1868,7 +1920,7 @@ func (h *AuthHandler) FinishPasskeyRegistration(api huma.API) {
 	}, func(ctx context.Context, input *FinishPasskeyRegistrationInput) (*SecurityStatusOutput, error) {
 		challenge, err := h.getChallenge(ctx, input.Body.ChallengeID, authChallengePasskeySetup)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("invalid or expired passkey challenge")
+			return nil, huma.Error401Unauthorized("This passkey request expired. Try again.")
 		}
 		if challenge.UserID != middleware.GetUserID(ctx) {
 			return nil, huma.Error401Unauthorized("invalid passkey challenge")
@@ -2009,7 +2061,9 @@ func (h *AuthHandler) issueAuthResponse(ctx context.Context, user *models.User) 
 	}
 
 	resp := &AuthOutput{}
-	resp.Body.Token = token
+	if !middleware.HasBrowserOrigin(ctx) {
+		resp.Body.Token = token
+	}
 	resp.Body.User = h.profileForUser(ctx, user)
 	resp.SetCookie = sessionCookie(token, expiresAt, middleware.IsSecureRequest(ctx)).String()
 	return resp, nil
@@ -2268,7 +2322,7 @@ func (h *AuthHandler) authorizeSensitiveAction(
 ) error {
 	if strings.TrimSpace(grant) == "" && currentPassword != "" &&
 		!h.allowAuthAttempt(user.ID, "reauth:user", 20, 15*time.Minute) {
-		return huma.Error429TooManyRequests("too many reauthentication attempts")
+		return authRateLimited("confirmation", 15*time.Minute)
 	}
 	if h.identity != nil && strings.TrimSpace(grant) != "" {
 		if err := h.identity.ConsumeReauthGrant(
@@ -2373,4 +2427,37 @@ func deviceName(ua string) string {
 		device = "Linux"
 	}
 	return device
+}
+
+func (h *AuthHandler) SetRateLimiter(limiter *ratelimit.Limiter) { h.limiter = limiter }
+
+func (h *AuthHandler) createLoginPasskeyChallenge(ctx context.Context, parent *models.AuthChallenge, payload passkeyChallengePayload) (string, json.RawMessage, error) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return "", nil, err
+	}
+	record := &models.AuthChallenge{ID: "passkey_" + parent.ID, UserID: parent.UserID, Type: authChallengePasskeyLogin, Payload: string(data), ExpiresAt: parent.ExpiresAt, CreatedAt: time.Now().UTC()}
+	result, err := h.db.NewInsert().Model(record).On("CONFLICT (id) DO NOTHING").Exec(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return "", nil, err
+	}
+	if count == 1 {
+		return record.ID, payload.Options, nil
+	}
+	existing, err := h.getChallenge(ctx, record.ID, authChallengePasskeyLogin)
+	if err != nil {
+		return "", nil, err
+	}
+	var stored passkeyChallengePayload
+	if err = json.Unmarshal([]byte(existing.Payload), &stored); err != nil {
+		return "", nil, err
+	}
+	if stored.ParentChallengeID != parent.ID || len(stored.Options) == 0 {
+		return "", nil, sql.ErrNoRows
+	}
+	return existing.ID, stored.Options, nil
 }

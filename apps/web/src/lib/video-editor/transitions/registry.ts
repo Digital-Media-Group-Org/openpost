@@ -13,7 +13,7 @@
  */
 
 import type { TransitionDefinition, WipeDirection, SlideDirection, FlipDirection } from './types';
-import { createLogger } from '$lib/video-editor/workspace-fs/logger';
+import { createLogger } from '@openpost/editor-shared/workspace';
 
 const log = createLogger('TransitionRegistry');
 
@@ -44,6 +44,9 @@ export interface TransitionRenderer {
 
 	/** GPU transition ID for WebGPU-accelerated rendering via TransitionPipeline */
 	gpuTransitionId?: string;
+
+	/** Whether the GPU transition can render these properties; otherwise the canvas renderer runs. */
+	usesGpu?(properties?: Record<string, unknown>): boolean;
 }
 
 /**
@@ -72,13 +75,6 @@ export class TransitionRegistry {
 	}
 
 	/**
-	 * Unregister a transition by ID.
-	 */
-	unregister(id: string): boolean {
-		return this.entries.delete(id);
-	}
-
-	/**
 	 * Get just the renderer for a transition ID.
 	 */
 	getRenderer(id: string): TransitionRenderer | undefined {
@@ -104,20 +100,6 @@ export class TransitionRegistry {
 	 */
 	getDefinitions(): TransitionDefinition[] {
 		return Array.from(this.entries.values()).map((e) => e.definition);
-	}
-
-	/**
-	 * Get all registered IDs.
-	 */
-	getIds(): string[] {
-		return Array.from(this.entries.keys());
-	}
-
-	/**
-	 * Get count of registered transitions.
-	 */
-	get size(): number {
-		return this.entries.size;
 	}
 }
 

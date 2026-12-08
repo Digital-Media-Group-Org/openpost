@@ -1,17 +1,24 @@
 <script lang="ts">
-	import { Button } from '$lib/components/ui/button';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import { Input } from '$lib/components/ui/input';
-	import DestructiveConfirmDialog from '$lib/components/destructive-confirm-dialog.svelte';
-	import type { DestructiveActionOutcome } from '$lib/destructive-action-outcome';
-	import { createMediaTag, deleteMediaTag, updateMediaTag, type MediaTag } from '$lib/media-tags';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import DestructiveConfirmDialog from '#lib/components/destructive-confirm-dialog.svelte';
+	import type { DestructiveActionOutcome } from '#lib/destructive-action-outcome.ts';
+	import {
+		createMediaTag,
+		deleteMediaTag,
+		updateMediaTag,
+		type MediaTag
+	} from '#lib/media-tags.ts';
 	import {
 		captureQueryMutationSession,
 		queryMutationSessionIsCurrent,
 		type QueryMutationSession
-	} from '$lib/query/authorization-boundary';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { m } from '$lib/paraglide/messages';
+	} from '#lib/query/authorization-boundary.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { toUserMessage } from '#lib/errors.ts';
 
 	let {
 		open = $bindable(false),
@@ -90,7 +97,7 @@
 			await onChanged();
 		} catch (cause) {
 			if (!mediaTagMutationViewIsCurrent(view)) return;
-			error = cause instanceof Error ? cause.message : m.media_tag_update_failed();
+			error = toUserMessage(cause, m.media_tag_update_failed());
 		} finally {
 			if (view.sequence === mutationSequence) saving = false;
 		}
@@ -136,22 +143,32 @@
 								{m.media_tag_assets({ count: tag.item_count })}
 							</p>
 						</div>
-						<Button
-							variant="ghost"
-							size="icon-sm"
-							onclick={() => edit(tag)}
-							aria-label={m.media_organization_edit_named({ name: tag.name })}
-						>
-							<ThemeIcon role="edit" />
-						</Button>
-						<Button
-							variant="ghost"
-							size="icon-sm"
-							onclick={() => requestDelete(tag)}
-							aria-label={m.media_organization_delete_named({ name: tag.name })}
-						>
-							<ThemeIcon role="delete" />
-						</Button>
+						<Tip label={m.common_edit()}>
+							{#snippet trigger(tipProps)}
+								<Button
+									{...tipProps}
+									variant="ghost"
+									size="icon-sm"
+									onclick={() => edit(tag)}
+									aria-label={m.media_organization_edit_named({ name: tag.name })}
+								>
+									<ThemeIcon role="edit" />
+								</Button>
+							{/snippet}
+						</Tip>
+						<Tip label={m.common_delete()}>
+							{#snippet trigger(tipProps)}
+								<Button
+									{...tipProps}
+									variant="ghost"
+									size="icon-sm"
+									onclick={() => requestDelete(tag)}
+									aria-label={m.media_organization_delete_named({ name: tag.name })}
+								>
+									<ThemeIcon role="delete" />
+								</Button>
+							{/snippet}
+						</Tip>
 					</div>
 				{/each}
 				{#if tags.length === 0}
@@ -172,16 +189,17 @@
 					<span>{editingId ? m.media_rename_tag() : m.media_new_tag()}</span>
 					<Input bind:value={name} maxlength={64} placeholder={m.media_tag_name()} />
 				</label>
-				<div class="flex gap-2">
-					<Button type="submit" size="sm" disabled={saving || !name.trim()}>
-						{#if saving}<ProtectedIcon icon="loading" class="animate-spin" />{/if}
+				<div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+					{#if editingId}
+						<Button type="button" variant="outline" onclick={resetForm}>{m.common_cancel()}</Button>
+					{/if}
+					<Button type="submit" disabled={saving || !name.trim()}>
+						{#if saving}<ProtectedIcon
+								icon="loading"
+								class="animate-spin motion-reduce:animate-none"
+							/>{/if}
 						{editingId ? m.common_save() : m.media_create_tag()}
 					</Button>
-					{#if editingId}
-						<Button type="button" variant="ghost" size="sm" onclick={resetForm}
-							>{m.common_cancel()}</Button
-						>
-					{/if}
 				</div>
 			</form>
 		</div>

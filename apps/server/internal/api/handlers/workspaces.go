@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/openpost/backend/internal/api/middleware"
+	"github.com/openpost/backend/internal/config"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/auditprojection"
 	authservice "github.com/openpost/backend/internal/services/auth"
@@ -20,6 +21,7 @@ import (
 	"github.com/openpost/backend/internal/services/medialifecycle"
 	"github.com/openpost/backend/internal/services/notifications"
 	"github.com/openpost/backend/internal/services/organizationdeletion"
+	"github.com/openpost/backend/internal/services/organizationguard"
 	"github.com/openpost/backend/internal/services/ratelimit"
 	"github.com/openpost/backend/internal/services/setupprojection"
 	"github.com/openpost/backend/internal/services/workspaceaccess"
@@ -101,20 +103,23 @@ type CreateWorkspaceOutput struct {
 }
 
 type WorkspaceResponse struct {
-	WorkspaceID        string `json:"id"`
-	OrganizationID     string `json:"organization_id"`
-	OrganizationName   string `json:"organization_name"`
-	WorkspaceName      string `json:"name"`
-	AvatarURL          string `json:"avatar_url"`
-	Color              string `json:"color"`
-	WorkspaceCreatedAt string `json:"created_at"`
-	Role               string `json:"role" enum:"admin,editor,viewer" doc:"Current user's workspace role"`
-	CanEdit            bool   `json:"can_edit" doc:"Whether the current user can change workspace content"`
-	SSORequired        bool   `json:"sso_required" doc:"Whether this workspace requires organization SSO"`
-	SSOAuthenticated   bool   `json:"sso_authenticated" doc:"Whether the current credential satisfies organization SSO"`
-	SSOProviderID      string `json:"sso_provider_id,omitempty" doc:"Identity provider required for this workspace"`
-	SSOProviderName    string `json:"sso_provider_name,omitempty" doc:"Identity provider name required for this workspace"`
-	SSOIdentityLinked  bool   `json:"sso_identity_linked" doc:"Whether the required provider is explicitly linked to this user"`
+	WorkspaceID          string `json:"id"`
+	OrganizationID       string `json:"organization_id"`
+	OrganizationName     string `json:"organization_name"`
+	WorkspaceName        string `json:"name"`
+	AvatarURL            string `json:"avatar_url"`
+	Color                string `json:"color"`
+	WorkspaceCreatedAt   string `json:"created_at"`
+	Role                 string `json:"role" enum:"admin,editor,client,viewer" doc:"Current user's workspace role"`
+	CanEdit              bool   `json:"can_edit" doc:"Whether the current user can change workspace content"`
+	CanConnect           bool   `json:"can_connect" doc:"Whether the current user can connect or reconnect social accounts"`
+	ClientReviewsEnabled bool   `json:"client_reviews_enabled,omitempty" doc:"Whether this deployment accepts new client review requests"`
+	CanApprove           bool   `json:"can_approve" doc:"Whether the current user can decide an assigned publication review"`
+	SSORequired          bool   `json:"sso_required" doc:"Whether this workspace requires organization SSO"`
+	SSOAuthenticated     bool   `json:"sso_authenticated" doc:"Whether the current credential satisfies organization SSO"`
+	SSOProviderID        string `json:"sso_provider_id,omitempty" doc:"Identity provider required for this workspace"`
+	SSOProviderName      string `json:"sso_provider_name,omitempty" doc:"Identity provider name required for this workspace"`
+	SSOIdentityLinked    bool   `json:"sso_identity_linked" doc:"Whether the required provider is explicitly linked to this user"`
 }
 
 type ListWorkspacesOutput struct {
@@ -277,7 +282,9 @@ type OrganizationTeamOutput struct {
 type WorkspaceMemberResponse struct {
 	UserID        string  `json:"user_id" doc:"User ID"`
 	Email         string  `json:"email" doc:"User email"`
-	Role          string  `json:"role" enum:"admin,editor,viewer" doc:"Workspace role"`
+	DisplayName   string  `json:"display_name" doc:"User display name; empty when the user has not set one"`
+	AvatarURL     string  `json:"avatar_url" doc:"Profile avatar URL; empty when the user has none"`
+	Role          string  `json:"role" enum:"admin,editor,client,viewer" doc:"Workspace role"`
 	Status        string  `json:"status" enum:"active,inactive" doc:"Workspace access state"`
 	CreatedAt     string  `json:"created_at" doc:"When access was first granted"`
 	UpdatedAt     string  `json:"updated_at" doc:"When access last changed"`
@@ -314,7 +321,7 @@ type WorkspaceTeamOutput struct {
 type WorkspaceTeamInput struct {
 	PathID string `path:"id" doc:"Workspace ID"`
 	Query  string `query:"q" maxLength:"200" doc:"Case-insensitive member or invitation email search"`
-	Role   string `query:"role" enum:"all,admin,editor,viewer" default:"all" doc:"Filter by role"`
+	Role   string `query:"role" enum:"all,admin,editor,client,viewer" default:"all" doc:"Filter by role"`
 	Status string `query:"status" enum:"all,active,inactive,pending,created,queued,sent,delivered,delivery_failed,delivery_unavailable,expired,revoked,accepted" default:"all" doc:"Filter by member access or exact invitation lifecycle state"`
 }
 
@@ -322,7 +329,7 @@ type CreateWorkspaceInvitationInput struct {
 	PathID string `path:"id" doc:"Workspace ID"`
 	Body   struct {
 		Email string `json:"email" format:"email" doc:"Email address to invite"`
-		Role  string `json:"role" enum:"admin,editor,viewer" doc:"Workspace role to grant"`
+		Role  string `json:"role" enum:"admin,editor,client,viewer" doc:"Workspace role to grant"`
 	}
 }
 
@@ -354,7 +361,7 @@ type UpdateWorkspaceMemberInput struct {
 	PathID string `path:"id" doc:"Workspace ID"`
 	UserID string `path:"user_id" doc:"Workspace member user ID"`
 	Body   struct {
-		Role   string `json:"role,omitempty" enum:"admin,editor,viewer" doc:"Replacement workspace role"`
+		Role   string `json:"role,omitempty" enum:"admin,editor,client,viewer" doc:"Replacement workspace role"`
 		Status string `json:"status,omitempty" enum:"active,inactive" doc:"Replacement workspace access state"`
 	}
 }
@@ -410,10 +417,30 @@ type AcceptWorkspaceInvitationByIDInput struct {
 
 type AcceptWorkspaceInvitationOutput struct {
 	Body struct {
-		WorkspaceID string `json:"workspace_id"`
-		Role        string `json:"role"`
-		Accepted    bool   `json:"accepted"`
+		WorkspaceID   string `json:"workspace_id"`
+		WorkspaceName string `json:"workspace_name" doc:"Name of the joined workspace"`
+		Role          string `json:"role"`
+		Accepted      bool   `json:"accepted"`
 	}
+}
+
+type WorkspaceInvitationPreviewInput struct {
+	Token string `query:"token" minLength:"16" doc:"Raw invitation token from the invitation link"`
+}
+
+// WorkspaceInvitationPreviewResponse is what the holder of an invitation link
+// may see before signing in: the workspace, who invited them, and the address
+// the invitation belongs to.
+type WorkspaceInvitationPreviewResponse struct {
+	WorkspaceName string `json:"workspace_name" doc:"Workspace the invitation joins"`
+	InviterName   string `json:"inviter_name" doc:"Display name, username, or email of the person who sent the invitation"`
+	Email         string `json:"email" doc:"Email address the invitation belongs to"`
+	Role          string `json:"role" doc:"Workspace role granted on acceptance"`
+	Status        string `json:"status" enum:"pending,accepted,revoked,expired" doc:"Whether the invitation can still be accepted"`
+}
+
+type WorkspaceInvitationPreviewOutput struct {
+	Body WorkspaceInvitationPreviewResponse
 }
 
 func (h *WorkspaceHandler) CreateWorkspace(api huma.API) {
@@ -487,6 +514,10 @@ func (h *WorkspaceHandler) CreateWorkspace(api huma.API) {
 
 		err := h.insertWorkspaceBoundary(ctx, organization, organizationMember, workspace, member, userID)
 		if err != nil {
+			var statusError huma.StatusError
+			if errors.As(err, &statusError) {
+				return nil, err
+			}
 			if errors.Is(err, errOrganizationChangedDuringWorkspaceCreation) {
 				return nil, huma.Error409Conflict("Organization access changed; review the Workspace destination and try again")
 			}
@@ -505,10 +536,30 @@ var errOrganizationChangedDuringWorkspaceCreation = errors.New("organization cha
 
 func (h *WorkspaceHandler) insertWorkspaceBoundary(ctx context.Context, organization *models.Organization, organizationMember *models.OrganizationMember, workspace *models.Workspace, member *models.WorkspaceMember, userID string) error {
 	return h.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
+		quotaOrganizationID := workspace.OrganizationID
+		if organization != nil {
+			// Serialize Organization creation by actor, before counting
+			// memberships, on the key billing's first-Workspace confirmation
+			// also takes. FOR KEY SHARE keeps the user from being deleted.
+			if _, err := tx.ExecContext(txCtx, "SELECT pg_advisory_xact_lock(hashtextextended('openpost:first-workspace:' || ?, 0))", userID); err != nil {
+				return err
+			}
+			var lockedUserID string
+			if err := tx.NewSelect().Model((*models.User)(nil)).Column("id").Where("id = ?", userID).For("KEY SHARE").Scan(txCtx, &lockedUserID); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return errOrganizationChangedDuringWorkspaceCreation
+				}
+				return err
+			}
+			quotaOrganizationID = ""
+		}
 		if organization == nil {
 			if err := lockOrganizationForWorkspaceCreation(txCtx, tx, workspace.OrganizationID, userID); err != nil {
 				return err
 			}
+		}
+		if err := h.checkCreateWorkspaceEntitlementWithDB(txCtx, tx, quotaOrganizationID, userID); err != nil {
+			return err
 		}
 		return workspaceprovisioning.Create(txCtx, tx, workspaceprovisioning.Boundary{
 			Organization:       organization,
@@ -520,12 +571,11 @@ func (h *WorkspaceHandler) insertWorkspaceBoundary(ctx context.Context, organiza
 }
 
 func lockOrganizationForWorkspaceCreation(ctx context.Context, tx bun.Tx, organizationID, userID string) error {
-	result, err := tx.NewUpdate().Model((*models.Organization)(nil)).Set("name = name").Where("id = ?", organizationID).Exec(ctx)
-	if err != nil {
+	if err := organizationguard.LockOrganization(ctx, tx, organizationID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errOrganizationChangedDuringWorkspaceCreation
+		}
 		return err
-	}
-	if count, _ := result.RowsAffected(); count != 1 {
-		return errOrganizationChangedDuringWorkspaceCreation
 	}
 	adminCount, err := tx.NewSelect().Model((*models.OrganizationMember)(nil)).Where("organization_id = ? AND user_id = ? AND role IN (?)", organizationID, userID, bun.List([]string{models.OrganizationRoleOwner, models.OrganizationRoleAdmin})).Count(ctx)
 	if err != nil {
@@ -571,7 +621,7 @@ func (h *WorkspaceHandler) ListWorkspaceTeam(api huma.API) {
 		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
 		Errors:      []int{403, 404},
 	}, func(ctx context.Context, input *WorkspaceTeamInput) (*WorkspaceTeamOutput, error) {
-		if err := h.requireWorkspaceAccess(ctx, input.PathID, middleware.GetUserID(ctx)); err != nil {
+		if err := requireWorkspaceLevel(ctx, h.db, input.PathID, middleware.GetUserID(ctx), workspaceaccess.LevelRead); err != nil {
 			return nil, err
 		}
 		team, err := h.team.List(ctx, input.PathID, middleware.GetUserID(ctx), workspaceteam.Filters{
@@ -655,11 +705,15 @@ func (h *WorkspaceHandler) ListOrganizationTeam(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/organizations/{id}/team",
 		Summary:     "List organization members",
+		Description: "Requires the Organization Owner or Admin role.",
 		Tags:        []string{tagWorkspaces},
 		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
 		Errors:      []int{403, 404},
 	}, func(ctx context.Context, input *OrganizationTeamInput) (*OrganizationTeamOutput, error) {
-		if _, err := h.requireOrganizationMember(ctx, input.PathID, middleware.GetUserID(ctx)); err != nil {
+		// Accepting any Workspace invitation, client ones included, adds an
+		// Organization membership, so membership alone must not reveal every
+		// member's email address.
+		if err := h.requireOrganizationAdmin(ctx, input.PathID, middleware.GetUserID(ctx)); err != nil {
 			return nil, err
 		}
 		members, err := h.listOrganizationMembers(ctx, input.PathID)
@@ -685,7 +739,7 @@ func (h *WorkspaceHandler) CreateWorkspaceInvitation(api huma.API) {
 		Errors:        []int{400, 402, 403, 404, 409, 429},
 	}, func(ctx context.Context, input *CreateWorkspaceInvitationInput) (*CreateWorkspaceInvitationOutput, error) {
 		actorUserID := middleware.GetUserID(ctx)
-		if err := h.requireWorkspaceAdmin(ctx, input.PathID, actorUserID); err != nil {
+		if err := requireWorkspaceLevel(ctx, h.db, input.PathID, actorUserID, workspaceaccess.LevelAdminister); err != nil {
 			return nil, err
 		}
 		if h.inviteLimiter != nil && !h.inviteLimiter.Allow(
@@ -719,7 +773,7 @@ func (h *WorkspaceHandler) RevokeWorkspaceInvitation(api huma.API) {
 		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
 		Errors:      []int{403, 404, 409},
 	}, func(ctx context.Context, input *RevokeWorkspaceInvitationInput) (*RevokeWorkspaceInvitationOutput, error) {
-		if err := h.requireWorkspaceAdmin(ctx, input.PathID, middleware.GetUserID(ctx)); err != nil {
+		if err := requireWorkspaceLevel(ctx, h.db, input.PathID, middleware.GetUserID(ctx), workspaceaccess.LevelAdminister); err != nil {
 			return nil, err
 		}
 		if err := h.team.RevokeInvitation(ctx, input.PathID, input.InvitationID, middleware.GetUserID(ctx)); err != nil {
@@ -744,7 +798,7 @@ func (h *WorkspaceHandler) ResendWorkspaceInvitation(api huma.API) {
 		Errors:      []int{403, 404, 409, 429},
 	}, func(ctx context.Context, input *ResendWorkspaceInvitationInput) (*ResendWorkspaceInvitationOutput, error) {
 		actorUserID := middleware.GetUserID(ctx)
-		if err := h.requireWorkspaceAdmin(ctx, input.PathID, actorUserID); err != nil {
+		if err := requireWorkspaceLevel(ctx, h.db, input.PathID, actorUserID, workspaceaccess.LevelAdminister); err != nil {
 			return nil, err
 		}
 		invitation, token, err := h.team.ResendInvitation(ctx, input.PathID, input.InvitationID, actorUserID)
@@ -768,7 +822,7 @@ func (h *WorkspaceHandler) UpdateWorkspaceMember(api huma.API) {
 		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
 		Errors:      []int{400, 402, 403, 404, 409},
 	}, func(ctx context.Context, input *UpdateWorkspaceMemberInput) (*UpdateWorkspaceMemberOutput, error) {
-		if err := h.requireWorkspaceAdmin(ctx, input.PathID, middleware.GetUserID(ctx)); err != nil {
+		if err := requireWorkspaceLevel(ctx, h.db, input.PathID, middleware.GetUserID(ctx), workspaceaccess.LevelAdminister); err != nil {
 			return nil, err
 		}
 		member, err := h.team.UpdateMember(ctx, workspaceteam.UpdateMemberInput{
@@ -793,7 +847,7 @@ func (h *WorkspaceHandler) RemoveWorkspaceMember(api huma.API) {
 		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
 		Errors:      []int{403, 404, 409},
 	}, func(ctx context.Context, input *RemoveWorkspaceMemberInput) (*RemoveWorkspaceMemberOutput, error) {
-		if err := h.requireWorkspaceAdmin(ctx, input.PathID, middleware.GetUserID(ctx)); err != nil {
+		if err := requireWorkspaceLevel(ctx, h.db, input.PathID, middleware.GetUserID(ctx), workspaceaccess.LevelAdminister); err != nil {
 			return nil, err
 		}
 		if err := h.team.RemoveMember(ctx, input.PathID, input.UserID, middleware.GetUserID(ctx)); err != nil {
@@ -816,7 +870,7 @@ func (h *WorkspaceHandler) ListWorkspaceAccessAudit(api huma.API) {
 		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
 		Errors:      []int{403, 404},
 	}, func(ctx context.Context, input *WorkspaceAccessAuditInput) (*WorkspaceAccessAuditOutput, error) {
-		if err := h.requireWorkspaceAdmin(ctx, input.PathID, middleware.GetUserID(ctx)); err != nil {
+		if err := requireWorkspaceLevel(ctx, h.db, input.PathID, middleware.GetUserID(ctx), workspaceaccess.LevelAdminister); err != nil {
 			return nil, err
 		}
 		events, err := h.team.ListAudit(ctx, input.PathID, middleware.GetUserID(ctx), input.Limit)
@@ -839,6 +893,29 @@ func (h *WorkspaceHandler) ListWorkspaceAccessAudit(api huma.API) {
 }
 
 func (h *WorkspaceHandler) AcceptWorkspaceInvitation(api huma.API) {
+	huma.Register(api, huma.Operation{
+		OperationID: "preview-workspace-invitation",
+		Method:      http.MethodGet,
+		Path:        "/workspace-invitations/preview",
+		Summary:     "Preview a workspace invitation",
+		Description: "Names the workspace, the inviter, and the invited email for the holder of an invitation link, before they sign in or create an account.",
+		Tags:        []string{tagWorkspaces},
+		Errors:      []int{404},
+	}, func(ctx context.Context, input *WorkspaceInvitationPreviewInput) (*WorkspaceInvitationPreviewOutput, error) {
+		invitation, err := h.team.FindInvitationByToken(ctx, input.Token)
+		if err != nil {
+			if workspaceteam.ErrorKindOf(err) == workspaceteam.ErrorNotFound {
+				return nil, huma.Error404NotFound("This invitation link isn't valid. Ask a workspace admin for a new one.")
+			}
+			return nil, huma.Error500InternalServerError("failed to load workspace invitation")
+		}
+		preview, err := h.invitationPreview(ctx, invitation)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to load workspace invitation")
+		}
+		return &WorkspaceInvitationPreviewOutput{Body: preview}, nil
+	})
+
 	huma.Register(api, huma.Operation{
 		OperationID:   "accept-workspace-invitation",
 		Method:        http.MethodPost,
@@ -890,22 +967,63 @@ func (h *WorkspaceHandler) acceptWorkspaceInvitation(
 	if err := h.team.AcceptInvitation(ctx, invitation, userID); err != nil {
 		return nil, invitationAcceptanceHTTPError(err)
 	}
+	var workspaceName string
+	if err := h.db.NewSelect().Model((*models.Workspace)(nil)).Column("name").
+		Where("id = ?", invitation.WorkspaceID).Scan(ctx, &workspaceName); err != nil {
+		return nil, huma.Error500InternalServerError("failed to load the joined workspace")
+	}
 
-	return &AcceptWorkspaceInvitationOutput{Body: struct {
-		WorkspaceID string `json:"workspace_id"`
-		Role        string `json:"role"`
-		Accepted    bool   `json:"accepted"`
-	}{
-		WorkspaceID: invitation.WorkspaceID,
-		Role:        invitation.Role,
-		Accepted:    true,
-	}}, nil
+	out := &AcceptWorkspaceInvitationOutput{}
+	out.Body.WorkspaceID = invitation.WorkspaceID
+	out.Body.WorkspaceName = workspaceName
+	out.Body.Role = invitation.Role
+	out.Body.Accepted = true
+	return out, nil
+}
+
+func (h *WorkspaceHandler) invitationPreview(ctx context.Context, invitation models.WorkspaceInvitation) (WorkspaceInvitationPreviewResponse, error) {
+	var workspaceName string
+	if err := h.db.NewSelect().Model((*models.Workspace)(nil)).Column("name").
+		Where("id = ?", invitation.WorkspaceID).Scan(ctx, &workspaceName); err != nil {
+		return WorkspaceInvitationPreviewResponse{}, err
+	}
+	var inviter models.User
+	if err := h.db.NewSelect().Model(&inviter).Column("email", "username", "display_name").
+		Where("id = ?", invitation.InvitedByUserID).Scan(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return WorkspaceInvitationPreviewResponse{}, err
+	}
+	inviterName := strings.TrimSpace(inviter.DisplayName)
+	if inviterName == "" {
+		inviterName = strings.TrimSpace(inviter.Username)
+	}
+	if inviterName == "" {
+		inviterName = inviter.Email
+	}
+	status := "pending"
+	switch {
+	case !invitation.AcceptedAt.IsZero():
+		status = "accepted"
+	case !invitation.RevokedAt.IsZero():
+		status = "revoked"
+	case !invitation.ExpiresAt.After(time.Now().UTC()):
+		status = "expired"
+	}
+	return WorkspaceInvitationPreviewResponse{
+		WorkspaceName: workspaceName,
+		InviterName:   inviterName,
+		Email:         invitation.Email,
+		Role:          invitation.Role,
+		Status:        status,
+	}, nil
 }
 
 func (h *WorkspaceHandler) checkCreateWorkspaceEntitlement(ctx context.Context, organizationID, userID string) error {
+	return h.checkCreateWorkspaceEntitlementWithDB(ctx, h.db, organizationID, userID)
+}
+func (h *WorkspaceHandler) checkCreateWorkspaceEntitlementWithDB(ctx context.Context, db bun.IDB, organizationID, userID string) error {
 	var current int
 	if organizationID != "" {
-		if err := h.db.NewSelect().
+		if err := db.NewSelect().
 			ColumnExpr("COUNT(*)").
 			Model((*models.Workspace)(nil)).
 			Where("organization_id = ?", organizationID).
@@ -913,7 +1031,7 @@ func (h *WorkspaceHandler) checkCreateWorkspaceEntitlement(ctx context.Context, 
 			return huma.Error500InternalServerError("failed to check workspace limit")
 		}
 	} else {
-		if err := h.db.NewSelect().
+		if err := db.NewSelect().
 			ColumnExpr("COUNT(*)").
 			Model((*models.WorkspaceMember)(nil)).
 			Where("user_id = ? AND status = ?", userID, models.WorkspaceMemberStatusActive).
@@ -922,7 +1040,7 @@ func (h *WorkspaceHandler) checkCreateWorkspaceEntitlement(ctx context.Context, 
 		}
 	}
 
-	decision, err := h.entitlement.Check(ctx, entitlements.Request{
+	decision, err := entitlements.CheckWithDB(ctx, h.entitlement, db, entitlements.Request{
 		OrganizationID: organizationID,
 		UserID:         userID,
 		Limit:          entitlements.LimitWorkspaces,
@@ -938,28 +1056,6 @@ func (h *WorkspaceHandler) checkCreateWorkspaceEntitlement(ctx context.Context, 
 			reason = "workspace limit exceeded"
 		}
 		return huma.NewError(http.StatusPaymentRequired, reason)
-	}
-	return nil
-}
-
-func (h *WorkspaceHandler) requireWorkspaceAccess(ctx context.Context, workspaceID, userID string) error {
-	allowed, err := workspaceReadAllowed(ctx, h.db, workspaceID, userID)
-	if err != nil {
-		return huma.Error500InternalServerError(errValidateWorkspaceAccess)
-	}
-	if !allowed {
-		return huma.Error403Forbidden(errWorkspaceAccessDenied)
-	}
-	return nil
-}
-
-func (h *WorkspaceHandler) requireWorkspaceAdmin(ctx context.Context, workspaceID, userID string) error {
-	allowed, err := workspaceAdminAllowed(ctx, h.db, workspaceID, userID)
-	if err != nil {
-		return huma.Error500InternalServerError(errValidateWorkspaceAccess)
-	}
-	if !allowed {
-		return huma.Error403Forbidden("workspace admin role required")
 	}
 	return nil
 }
@@ -1084,7 +1180,7 @@ func (h *WorkspaceHandler) GetWorkspaceSetup(api huma.API) {
 		Errors:      []int{403, 404},
 	}, func(ctx context.Context, input *GetWorkspaceSetupInput) (*GetWorkspaceSetupOutput, error) {
 		userID := middleware.GetUserID(ctx)
-		if err := h.requireWorkspaceAccess(ctx, input.PathID, userID); err != nil {
+		if err := requireWorkspaceLevel(ctx, h.db, input.PathID, userID, workspaceaccess.LevelRead); err != nil {
 			return nil, err
 		}
 		canEdit, err := workspaceEditAllowed(ctx, h.db, input.PathID, userID)
@@ -1130,12 +1226,8 @@ func (h *WorkspaceHandler) StartWorkspaceComposition(api huma.API) {
 		Errors:        []int{403, 404},
 	}, func(ctx context.Context, input *StartWorkspaceCompositionInput) (*StartWorkspaceCompositionOutput, error) {
 		userID := middleware.GetUserID(ctx)
-		canEdit, err := workspaceEditAllowed(ctx, h.db, input.PathID, userID)
-		if err != nil {
-			return nil, huma.Error500InternalServerError(errValidateWorkspaceAccess)
-		}
-		if !canEdit {
-			return nil, huma.Error403Forbidden(errWorkspaceAccessDenied)
+		if err := requireWorkspaceLevel(ctx, h.db, input.PathID, userID, workspaceaccess.LevelEdit); err != nil {
+			return nil, err
 		}
 		claim := &models.WorkspaceFirstComposition{
 			WorkspaceID: input.PathID,
@@ -1402,7 +1494,8 @@ func workspaceMemberResponses(members []workspaceteam.Member) []WorkspaceMemberR
 
 func workspaceMemberResponse(member workspaceteam.Member) WorkspaceMemberResponse {
 	return WorkspaceMemberResponse{
-		UserID: member.UserID, Email: member.Email, Role: member.Role, Status: member.Status,
+		UserID: member.UserID, Email: member.Email, DisplayName: member.DisplayName, AvatarURL: member.AvatarURL,
+		Role: member.Role, Status: member.Status,
 		CreatedAt: formatRequiredTime(member.CreatedAt), UpdatedAt: formatRequiredTime(member.UpdatedAt, member.CreatedAt),
 		DeactivatedAt: optionalTime(member.DeactivatedAt),
 	}
@@ -1422,10 +1515,6 @@ func optionalString(value string) *string {
 		return nil
 	}
 	return &value
-}
-
-func hashWorkspaceInvitationToken(token string) string {
-	return workspaceteam.HashInvitationToken(token)
 }
 
 func workspaceTeamHTTPError(err error, fallback string) error {
@@ -1483,6 +1572,7 @@ type GetWorkspaceSettingsOutput struct {
 		SlotStartHour       int    `json:"slot_start_hour"`
 		SlotEndHour         int    `json:"slot_end_hour"`
 		SlotIntervalMinutes int    `json:"slot_interval_minutes"`
+		RequireClientReview bool   `json:"require_client_review" doc:"Whether every post needs an assigned client's approval of its current version before it can be scheduled or published"`
 	}
 }
 
@@ -1499,6 +1589,7 @@ type UpdateWorkspaceSettingsInput struct {
 		SlotStartHour       *int    `json:"slot_start_hour,omitempty"`
 		SlotEndHour         *int    `json:"slot_end_hour,omitempty"`
 		SlotIntervalMinutes *int    `json:"slot_interval_minutes,omitempty"`
+		RequireClientReview *bool   `json:"require_client_review,omitempty" doc:"Require an assigned client's approval for every post. Enabling needs client reviews on this deployment; disabling needs a signed-in browser session."`
 	}
 }
 
@@ -1514,6 +1605,7 @@ type UpdateWorkspaceSettingsOutput struct {
 		SlotStartHour       int    `json:"slot_start_hour"`
 		SlotEndHour         int    `json:"slot_end_hour"`
 		SlotIntervalMinutes int    `json:"slot_interval_minutes"`
+		RequireClientReview bool   `json:"require_client_review" doc:"Whether every post needs an assigned client's approval of its current version before it can be scheduled or published"`
 	}
 }
 
@@ -1554,6 +1646,7 @@ func (h *WorkspaceHandler) GetWorkspaceSettings(api huma.API) {
 			SlotStartHour       int    `json:"slot_start_hour"`
 			SlotEndHour         int    `json:"slot_end_hour"`
 			SlotIntervalMinutes int    `json:"slot_interval_minutes"`
+			RequireClientReview bool   `json:"require_client_review" doc:"Whether every post needs an assigned client's approval of its current version before it can be scheduled or published"`
 		}{
 			Name:                settings.Name,
 			AvatarURL:           settings.AvatarURL,
@@ -1565,6 +1658,7 @@ func (h *WorkspaceHandler) GetWorkspaceSettings(api huma.API) {
 			SlotStartHour:       settings.SlotStartHour,
 			SlotEndHour:         settings.SlotEndHour,
 			SlotIntervalMinutes: settings.SlotIntervalMinutes,
+			RequireClientReview: settings.RequireClientReview,
 		}}, nil
 	})
 }
@@ -1578,10 +1672,10 @@ func (h *WorkspaceHandler) UpdateWorkspaceSettings(api huma.API) {
 		Summary:     "Update workspace settings",
 		Tags:        []string{tagWorkspaces},
 		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
-		Errors:      []int{400, 403, 404},
+		Errors:      []int{400, 403, 404, 409},
 	}, func(ctx context.Context, input *UpdateWorkspaceSettingsInput) (*UpdateWorkspaceSettingsOutput, error) {
 		userID := middleware.GetUserID(ctx)
-		if err := h.requireWorkspaceAdmin(ctx, input.PathID, userID); err != nil {
+		if err := requireWorkspaceLevel(ctx, h.db, input.PathID, userID, workspaceaccess.LevelAdminister); err != nil {
 			return nil, err
 		}
 
@@ -1597,28 +1691,28 @@ func (h *WorkspaceHandler) UpdateWorkspaceSettings(api huma.API) {
 		if input.Body.Timezone != nil {
 			timezone, valid := normalizedWorkspaceTimezone(*input.Body.Timezone)
 			if !valid {
-				return nil, huma.Error400BadRequest("timezone must be a valid IANA timezone")
+				return nil, huma.Error400BadRequest("The timezone is not valid. Pick one from the list, for example Europe/Rome.")
 			}
 			workspace.Timezone = timezone
 		}
 		if input.Body.Name != nil {
 			name := strings.TrimSpace(*input.Body.Name)
 			if name == "" {
-				return nil, huma.Error400BadRequest("workspace name is required")
+				return nil, huma.Error400BadRequest("Enter a name for the workspace.")
 			}
 			workspace.Name = name
 		}
 		if input.Body.AvatarURL != nil {
 			avatarURL := strings.TrimSpace(*input.Body.AvatarURL)
 			if len(avatarURL) > 1000 {
-				return nil, huma.Error400BadRequest("avatar_url must be at most 1000 characters")
+				return nil, huma.Error400BadRequest("The avatar URL is longer than 1000 characters. Use a shorter URL.")
 			}
 			workspace.AvatarURL = avatarURL
 		}
 		if input.Body.Color != nil {
 			color, valid := normalizedWorkspaceColorInput(*input.Body.Color)
 			if !valid {
-				return nil, huma.Error400BadRequest("color must be a six-digit hex value")
+				return nil, huma.Error400BadRequest("The workspace color must be a six-digit hex value such as #3366FF.")
 			}
 			workspace.Color = color
 		}
@@ -1647,7 +1741,7 @@ func (h *WorkspaceHandler) UpdateWorkspaceSettings(api huma.API) {
 			workspace.SlotEndHour = *input.Body.SlotEndHour
 		}
 		if (input.Body.SlotStartHour != nil || input.Body.SlotEndHour != nil) && workspace.SlotStartHour > workspace.SlotEndHour {
-			return nil, huma.Error400BadRequest("slot_end_hour must be at or after slot_start_hour")
+			return nil, huma.Error400BadRequest("The last posting hour must be the same as or later than the first posting hour.")
 		}
 		if input.Body.SlotIntervalMinutes != nil {
 			if *input.Body.SlotIntervalMinutes < 1 || *input.Body.SlotIntervalMinutes > 180 {
@@ -1656,8 +1750,15 @@ func (h *WorkspaceHandler) UpdateWorkspaceSettings(api huma.API) {
 			workspace.SlotIntervalMinutes = *input.Body.SlotIntervalMinutes
 		}
 
+		if input.Body.RequireClientReview != nil && *input.Body.RequireClientReview != workspace.RequireClientReview {
+			if err := requireClientReviewChangeAllowed(ctx, *input.Body.RequireClientReview); err != nil {
+				return nil, err
+			}
+			workspace.RequireClientReview = *input.Body.RequireClientReview
+		}
+
 		_, err = h.db.NewUpdate().Model(&workspace).
-			Column("name", "avatar_url", "color", "timezone", "week_start", "random_delay_minutes", "slot_start_hour", "slot_end_hour", "slot_interval_minutes").
+			Column("name", "avatar_url", "color", "timezone", "week_start", "random_delay_minutes", "slot_start_hour", "slot_end_hour", "slot_interval_minutes", "require_client_review").
 			Where("id = ?", input.PathID).
 			Exec(ctx)
 		if err != nil {
@@ -1675,6 +1776,7 @@ func (h *WorkspaceHandler) UpdateWorkspaceSettings(api huma.API) {
 			SlotStartHour       int    `json:"slot_start_hour"`
 			SlotEndHour         int    `json:"slot_end_hour"`
 			SlotIntervalMinutes int    `json:"slot_interval_minutes"`
+			RequireClientReview bool   `json:"require_client_review" doc:"Whether every post needs an assigned client's approval of its current version before it can be scheduled or published"`
 		}{
 			Name:                workspace.Name,
 			AvatarURL:           workspace.AvatarURL,
@@ -1686,8 +1788,22 @@ func (h *WorkspaceHandler) UpdateWorkspaceSettings(api huma.API) {
 			SlotStartHour:       workspace.SlotStartHour,
 			SlotEndHour:         workspace.SlotEndHour,
 			SlotIntervalMinutes: workspace.SlotIntervalMinutes,
+			RequireClientReview: workspace.RequireClientReview,
 		}}, nil
 	})
+}
+
+// requireClientReviewChangeAllowed keeps the safeguard enforceable: it can only be
+// enabled where clients can receive reviews, and an API token cannot disable the
+// control that restrains automations.
+func requireClientReviewChangeAllowed(ctx context.Context, enable bool) error {
+	if enable && !config.ClientReviewsEnabled() {
+		return huma.Error409Conflict("client reviews are not enabled on this deployment")
+	}
+	if !enable && strings.TrimSpace(middleware.GetSessionID(ctx)) == "" {
+		return huma.Error403Forbidden("a signed-in browser session is required to stop requiring client review")
+	}
+	return nil
 }
 
 func normalizedWorkspaceTimezone(value string) (string, bool) {
@@ -1722,4 +1838,19 @@ func normalizedWorkspaceColorInput(value string) (string, bool) {
 		}
 	}
 	return color, true
+}
+
+// lockWorkspaceRow serializes Workspace-scoped admission (media quota, batch
+// schedule placement) on the Workspace row. FOR NO KEY UPDATE does not write
+// the row and does not block inserts of rows that reference the Workspace.
+// A missing Workspace is not an error here; the admission checks that follow
+// report it.
+func lockWorkspaceRow(ctx context.Context, db bun.IDB, workspaceID string) error {
+	var lockedID string
+	err := db.NewSelect().Model((*models.Workspace)(nil)).Column("id").
+		Where("id = ?", workspaceID).For("NO KEY UPDATE").Scan(ctx, &lockedID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
 }

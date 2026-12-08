@@ -159,7 +159,7 @@ func (h *PublicationHandler) loadLifecycleHistoryItems(
 		Where("workspace_id = ?", publication.WorkspaceID).
 		Where("publication_id = ?", publication.ID).
 		Order("created_at DESC", "id DESC").
-		Limit(limit)
+		Limit(int64(limit))
 	query = applyStringPublicationHistoryCursor(
 		query,
 		"created_at",
@@ -168,7 +168,7 @@ func (h *PublicationHandler) loadLifecycleHistoryItems(
 		cursor,
 	)
 	if err := query.Scan(ctx); err != nil {
-		if errors.Is(err, sql.ErrNoRows) || isMissingPublicationHistoryTable(err) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err
@@ -181,7 +181,7 @@ func (h *PublicationHandler) loadLifecycleHistoryItems(
 	if err != nil {
 		return nil, err
 	}
-	accounts, err := h.loadHistoryAccounts(ctx, renditions)
+	accounts, err := h.loadHistoryAccounts(ctx, publication.WorkspaceID, renditions)
 	if err != nil {
 		return nil, err
 	}
@@ -224,10 +224,10 @@ func (h *PublicationHandler) loadEditHistoryItems(
 		Where("aggregate_type = ?", drafts.AggregatePublication).
 		Where("aggregate_id = ?", publication.ID).
 		Order("created_at DESC", "revision DESC").
-		Limit(limit)
+		Limit(int64(limit))
 	query = applyRevisionPublicationHistoryCursor(query, publicationHistoryEditRank, cursor)
 	if err := query.Scan(ctx); err != nil {
-		if errors.Is(err, sql.ErrNoRows) || isMissingPublicationHistoryTable(err) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err
@@ -307,6 +307,7 @@ func sanitizedLifecycleEvent(
 			RenditionID: rendition.ID, SocialAccountID: rendition.SocialAccountID,
 			TargetKey: rendition.TargetKey, Platform: rendition.Platform,
 			Label: historyDestinationLabel(account, rendition), Status: rendition.Status,
+			AvatarURL: strings.TrimSpace(account.AccountAvatarURL),
 		}
 	}
 	if delivery.ID != "" {
@@ -439,9 +440,6 @@ func (h *PublicationHandler) loadHistoryAuthorizations(
 		Group("history_authorization.batch_id").
 		Scan(ctx, &rows)
 	if err != nil {
-		if isMissingPublicationHistoryTable(err) {
-			return map[string]publicationHistoryAuthorization{}, nil
-		}
 		return nil, err
 	}
 	out := make(map[string]publicationHistoryAuthorization, len(rows))
@@ -472,9 +470,6 @@ func (h *PublicationHandler) loadHistoryRenditions(
 	}
 	var rows []models.Rendition
 	if err := h.db.NewSelect().Model(&rows).Where("id IN (?)", bun.List(ids)).Scan(ctx); err != nil {
-		if isMissingPublicationHistoryTable(err) {
-			return map[string]models.Rendition{}, nil
-		}
 		return nil, err
 	}
 	out := make(map[string]models.Rendition, len(rows))
@@ -486,6 +481,7 @@ func (h *PublicationHandler) loadHistoryRenditions(
 
 func (h *PublicationHandler) loadHistoryAccounts(
 	ctx context.Context,
+	workspaceID string,
 	renditions map[string]models.Rendition,
 ) (map[string]models.SocialAccount, error) {
 	ids := make([]string, 0, len(renditions))
@@ -499,10 +495,9 @@ func (h *PublicationHandler) loadHistoryAccounts(
 		return map[string]models.SocialAccount{}, nil
 	}
 	var rows []models.SocialAccount
-	if err := h.db.NewSelect().Model(&rows).Where("id IN (?)", bun.List(ids)).Scan(ctx); err != nil {
-		if isMissingPublicationHistoryTable(err) {
-			return map[string]models.SocialAccount{}, nil
-		}
+	if err := h.db.NewSelect().Model(&rows).
+		Where("workspace_id = ?", workspaceID).
+		Where("id IN (?)", bun.List(ids)).Scan(ctx); err != nil {
 		return nil, err
 	}
 	out := make(map[string]models.SocialAccount, len(rows))
@@ -528,9 +523,6 @@ func (h *PublicationHandler) loadPublicationHistoryActorNames(
 	}
 	var users []models.User
 	if err := h.db.NewSelect().Model(&users).Where("id IN (?)", bun.List(ids)).Scan(ctx); err != nil {
-		if isMissingPublicationHistoryTable(err) {
-			return map[string]string{}, nil
-		}
 		return nil, err
 	}
 	out := make(map[string]string, len(users))
@@ -625,12 +617,7 @@ func applyStringPublicationHistoryCursor(
 	case rank < cursor.Rank:
 		return query.Where(timestampColumn+" <= ?", cursor.Timestamp)
 	default:
-		return query.Where(
-			"("+timestampColumn+" < ? OR ("+timestampColumn+" = ? AND "+idColumn+" < ?))",
-			cursor.Timestamp,
-			cursor.Timestamp,
-			cursor.ID,
-		)
+		return query.Where("("+timestampColumn+", "+idColumn+") < (?, ?)", cursor.Timestamp, cursor.ID)
 	}
 }
 
@@ -652,12 +639,7 @@ func applyRevisionPublicationHistoryCursor(
 		if err != nil {
 			return query.Where("created_at < ?", cursor.Timestamp)
 		}
-		return query.Where(
-			"(created_at < ? OR (created_at = ? AND revision < ?))",
-			cursor.Timestamp,
-			cursor.Timestamp,
-			revision,
-		)
+		return query.Where("(created_at, revision) < (?, ?)", cursor.Timestamp, revision)
 	}
 }
 
@@ -721,12 +703,4 @@ func parsePublicationHistoryCursor(value string) (publicationHistoryCursor, erro
 		return publicationHistoryCursor{}, errInvalidHistoryCursor
 	}
 	return publicationHistoryCursor{Timestamp: timestamp.UTC(), Rank: rank, ID: parts[2]}, nil
-}
-
-func isMissingPublicationHistoryTable(err error) bool {
-	if err == nil {
-		return false
-	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "no such table") || strings.Contains(message, "does not exist")
 }

@@ -4,14 +4,15 @@ import {
 	mediaDurationInFrames,
 	mediaTimelineKind
 } from '../../media/media-drop-placement';
-import type { MediaMetadata } from '../../media/types';
+import type { MediaMetadata } from '@openpost/editor-shared/media';
 import type { TimelineItem, TimelineTrack } from '../../project/types';
 import { sequenceStore } from '../../sequences/sequence-store.svelte';
 import { execute } from '../commands/command-store.svelte';
 import { timelineStore } from '../stores/timeline-store.svelte';
-import { effectiveMediaTracks } from '../utils/track-groups';
+import { ensureOpenTrackForRange } from './track-placement';
 
 export interface InsertMediaOptions {
+	/** Start the placement rule here instead of the targeted track. */
 	preferredTrackId?: string;
 	/** Require this exact track. Invalid or occupied targets throw without changing state. */
 	exactTrackId?: string;
@@ -25,56 +26,61 @@ function itemKind(media: MediaMetadata): TimelineItem['type'] {
 	return 'video';
 }
 
-function collides(trackId: string, from: number, end: number): boolean {
-	return (timelineStore.itemsByTrackId.get(trackId) ?? []).some(
-		(item) => item.from < end && item.from + item.durationInFrames > from
+/** A timeline clip that plays `media` from its start, fitted inside the canvas. */
+export function mediaClipItem(
+	media: MediaMetadata,
+	options: {
+		trackId: string;
+		from: number;
+		durationInFrames: number;
+		fps: number;
+		canvas: { width: number; height: number };
+		label?: string;
+	}
+): TimelineItem {
+	const { fps, canvas, durationInFrames } = options;
+	const type = itemKind(media);
+	const sourceWidth = media.width || canvas.width;
+	const sourceHeight = media.height || canvas.height;
+	const canvasShare = media.tags.includes('sticker') ? 0.32 : 1;
+	const fitScale = Math.min(
+		(canvas.width * canvasShare) / sourceWidth,
+		(canvas.height * canvasShare) / sourceHeight
 	);
-}
-
-function newTrack(kind: 'video' | 'audio', label: string): TimelineTrack {
-	const orders = timelineStore.tracks.map((track) => track.order);
-	const names = new Set(timelineStore.tracks.map((track) => track.name));
-	let suffix = 1;
-	let name = label;
-	while (names.has(name)) name = `${label} ${++suffix}`;
+	const sourceFps = media.fps > 0 ? media.fps : fps;
+	const sourceDuration = Math.max(
+		1,
+		Math.round(Math.max(media.duration, 1 / sourceFps) * sourceFps)
+	);
 	return {
 		id: crypto.randomUUID(),
-		name,
-		kind,
-		height: kind === 'video' ? 96 : 72,
-		locked: false,
-		syncLock: true,
-		visible: true,
-		muted: false,
-		solo: false,
-		volume: 1,
-		order:
-			kind === 'video'
-				? (orders.length > 0 ? Math.min(...orders) : 0) - 1
-				: (orders.length > 0 ? Math.max(...orders) : -1) + 1
+		trackId: options.trackId,
+		from: options.from,
+		durationInFrames,
+		label: options.label ?? media.fileName,
+		type,
+		mediaId: media.id,
+		sourceStart: 0,
+		sourceEnd: type === 'image' ? undefined : sourceDuration,
+		sourceDuration: type === 'image' ? durationInFrames : sourceDuration,
+		sourceFps: type === 'image' ? undefined : sourceFps,
+		sourceWidth: type === 'audio' ? undefined : sourceWidth,
+		sourceHeight: type === 'audio' ? undefined : sourceHeight,
+		transform:
+			type === 'audio'
+				? undefined
+				: {
+						x: 0,
+						y: 0,
+						width: Math.round(sourceWidth * fitScale),
+						height: Math.round(sourceHeight * fitScale),
+						rotation: 0
+					},
+		lottieTotalFrames: type === 'lottie' ? (media.lottieTotalFrames ?? 1) : undefined,
+		lottieFrameRate: type === 'lottie' ? media.fps || 30 : undefined,
+		lottieLoop: type === 'lottie' ? true : undefined,
+		lottieMarkers: type === 'lottie' ? media.lottieMarkers : undefined
 	};
-}
-
-function targetTrack(
-	kind: 'video' | 'audio',
-	from: number,
-	end: number,
-	preferredTrackId?: string
-): TimelineTrack {
-	const tracks = effectiveMediaTracks(timelineStore.tracks);
-	const preferred = preferredTrackId
-		? tracks.find((track) => track.id === preferredTrackId)
-		: undefined;
-	if (preferred?.kind === kind && !preferred.locked && !collides(preferred.id, from, end)) {
-		return preferred;
-	}
-	const open = tracks
-		.filter((track) => track.kind === kind && !track.locked)
-		.toSorted((left, right) =>
-			kind === 'video' ? left.order - right.order : right.order - left.order
-		)
-		.find((track) => !collides(track.id, from, end));
-	return open ?? newTrack(kind, kind === 'video' ? 'Overlay' : 'Audio');
 }
 
 /** Insert media at an exact timeline frame as one undoable item and optional track creation. */
@@ -106,57 +112,28 @@ export function insertMediaAtFrame(
 			if (!exactTrack) throw new Error('Exact media placement rejected: missing-track');
 			track = exactTrack;
 		} else {
-			track = targetTrack(trackKind, from, from + durationInFrames, options.preferredTrackId);
-		}
-		if (!timelineStore.tracks.some((candidate) => candidate.id === track.id)) {
-			timelineStore._setTracks([...timelineStore.tracks, track]);
+			track = ensureOpenTrackForRange({
+				kind: trackKind,
+				itemType: type,
+				from,
+				durationInFrames,
+				preferredTrackId: options.preferredTrackId
+			});
 		}
 		const canvasWidth =
 			sequenceStore.activeSequence?.width ?? editorSession.project?.metadata.width ?? 1920;
 		const canvasHeight =
 			sequenceStore.activeSequence?.height ?? editorSession.project?.metadata.height ?? 1080;
-		const sourceWidth = media.width || canvasWidth;
-		const sourceHeight = media.height || canvasHeight;
-		const canvasShare = media.tags.includes('sticker') ? 0.32 : 1;
-		const fitScale = Math.min(
-			(canvasWidth * canvasShare) / sourceWidth,
-			(canvasHeight * canvasShare) / sourceHeight
-		);
-		const sourceFps = media.fps > 0 ? media.fps : fps;
-		const sourceDuration = Math.max(
-			1,
-			Math.round(Math.max(media.duration, 1 / sourceFps) * sourceFps)
-		);
-		const id = crypto.randomUUID();
-		timelineStore._addItem({
-			id,
+		const item = mediaClipItem(media, {
 			trackId: track.id,
 			from,
 			durationInFrames,
-			label: options.label ?? media.fileName,
-			type,
-			mediaId: media.id,
-			sourceStart: 0,
-			sourceEnd: type === 'image' ? undefined : sourceDuration,
-			sourceDuration: type === 'image' ? durationInFrames : sourceDuration,
-			sourceFps: type === 'image' ? undefined : sourceFps,
-			sourceWidth: type === 'audio' ? undefined : sourceWidth,
-			sourceHeight: type === 'audio' ? undefined : sourceHeight,
-			transform:
-				type === 'audio'
-					? undefined
-					: {
-							x: 0,
-							y: 0,
-							width: Math.round(sourceWidth * fitScale),
-							height: Math.round(sourceHeight * fitScale),
-							rotation: 0
-						},
-			lottieTotalFrames: type === 'lottie' ? (media.lottieTotalFrames ?? 1) : undefined,
-			lottieFrameRate: type === 'lottie' ? media.fps || 30 : undefined,
-			lottieLoop: type === 'lottie' ? true : undefined,
-			lottieMarkers: type === 'lottie' ? media.lottieMarkers : undefined
+			fps,
+			canvas: { width: canvasWidth, height: canvasHeight },
+			label: options.label
 		});
+		timelineStore._addItem(item);
+		const id = item.id;
 		return id;
 	});
 }
@@ -169,11 +146,5 @@ export function insertMediaAtPlayhead(
 }
 
 export function insertMediaAtSequenceEnd(media: MediaMetadata): string {
-	const kind = mediaTimelineKind(media);
-	const track = effectiveMediaTracks(timelineStore.tracks)
-		.filter((candidate) => candidate.kind === kind && !candidate.locked)
-		.toSorted((left, right) => left.order - right.order);
-	return insertMediaAtFrame(media, timelineStore.maxItemEndFrame, {
-		preferredTrackId: kind === 'video' ? track.at(-1)?.id : track[0]?.id
-	});
+	return insertMediaAtFrame(media, timelineStore.maxItemEndFrame);
 }

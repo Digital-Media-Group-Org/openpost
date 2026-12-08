@@ -8,7 +8,7 @@
  * fallback, persistent chunked audio DSP, and OPFS-backed output streaming.
  */
 
-import { startProfileSpan } from '$lib/performance/profiling';
+import { startProfileSpan } from '#lib/performance/profiling.ts';
 import {
 	ALL_FORMATS,
 	AdtsOutputFormat,
@@ -38,7 +38,10 @@ import {
 import type { Project, TimelineItem } from '../project/types';
 import { mediaPool } from './pool.svelte';
 import { resolveMediaBlob } from './resolve-media-blob';
-import { resolveAnimatedItemAt } from '../timeline/animated-properties';
+import {
+	resolveAnimatedItemAt,
+	type AnimatedItemMotionContext
+} from '../timeline/animated-properties';
 import { scaleItemForCanvas } from './render-geometry';
 import { ItemRasterizer } from './item-rasterizer';
 import { animatedFrameIndexForItem, isAnimatedImageMedia } from './animated-image-plan';
@@ -57,7 +60,7 @@ import {
 	sequenceColorGradeEffectsAtFrame,
 	type AdjustmentLayerScope
 } from '../effects/adjustment-layers';
-import { subtitleSidecarSrt, subtitleWebVtt } from '../transcript/subtitle-export';
+import { exportCaptionFile } from '../transcript/caption-files';
 import {
 	frameToSourceSeconds,
 	applyMixEntryGain,
@@ -79,18 +82,28 @@ import {
 	resolveLottieRenderSpec,
 	type LottieRenderSpec
 } from '../lottie/render-spec';
-import { saveRenderedExportArtifact } from './persist-rendered-export';
-import { assessSmartCopy } from './smart-copy-plan';
-import { smartCopy } from './smart-copy';
+import { type RenderedExportArtifact, type RenderExportResult } from './persist-rendered-export';
+export type { RenderedExportArtifact, RenderExportResult };
+import type { InstantPlan } from '../export/instant-plan';
+import { copyPackets, PacketCopyError, type PacketCopySource } from '../export/packet-copy';
+import { renderVideoBitrate } from '../export/render-bitrate';
+import { createOutputFormat } from '../export/container-formats';
 import { applyCompositionControlOverrides } from '../sequences/composition-controls';
 import { ensureProResDecoderForCodec } from './prores-decoder';
-import { ensureAc3DecoderForCodec } from './ac3-decoder';
-import { mixAudioWindows } from '../audio/bounded-audio-mixer';
+import { ensureAc3DecoderForCodec } from '@openpost/editor-shared/media';
+import {
+	MIX_CHANNELS,
+	MIX_SAMPLE_RATE,
+	mixAudioWindows,
+	mixDurationSeconds
+} from '../audio/bounded-audio-mixer';
 import { RenderDisposalGate } from './render-disposal';
 import { ResilientVideoFrameDecoder } from './render-video-decoder';
+import { isAbortError } from '@openpost/editor-shared/abort';
+import { loadTextFonts } from '../typography/text-fonts.svelte';
 
 export interface RenderExportProgress {
-	phase: 'preparing' | 'mixing' | 'rendering' | 'encoding' | 'finalizing';
+	phase: 'preparing' | 'mixing' | 'rendering' | 'encoding' | 'finalizing' | 'uploading';
 	framesDone: number;
 	totalFrames: number;
 	progress: number;
@@ -105,41 +118,25 @@ export interface RenderExportOptions {
 	range?: { startFrame: number; endFrame: number };
 	burnSubtitles?: boolean;
 	subtitleMode?: 'none' | 'burn' | 'sidecar' | 'embedded';
+	/** The preflight's plan. Instant plans copy packets; render plans and fallbacks render. */
+	plan?: InstantPlan;
 	signal?: AbortSignal;
 	onProgress?: (progress: RenderExportProgress) => void;
-}
-
-export interface RenderExportResult {
-	fileName: string;
-	relPath: string;
-	blob: Blob;
-}
-
-export interface RenderedExportArtifact {
-	fileName: string;
-	blob: Blob;
-	sidecar?: { fileName: string; blob: Blob };
-	renderMethod?: 'smart-copy' | 'rendered';
 }
 
 export interface AudioExportOptions {
 	format: 'mp3' | 'aac' | 'wav';
 	range?: { startFrame: number; endFrame: number };
+	plan?: InstantPlan;
 	signal?: AbortSignal;
 	onProgress?: (progress: RenderExportProgress) => void;
 }
 
-const MIX_SAMPLE_RATE = 48_000;
-const MIX_CHANNELS = 2;
 const AUDIO_ENCODE_CHUNK_FRAMES = 48_000;
 const EXPORT_STREAM_CHUNK_BYTES = 16 * 1024 * 1024;
 const EXPORT_SCRATCH_DIRECTORY = 'openpost-export-scratch';
 const EXPORT_SCRATCH_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-const VIDEO_BITRATES = {
-	draft: 4_000_000,
-	standard: 8_000_000,
-	high: 16_000_000
-} as const;
+const MIX_AUDIO_BITRATE = 192_000;
 
 interface ArtifactTarget {
 	target: BufferTarget | StreamTarget;
@@ -236,13 +233,6 @@ function report(
 	});
 }
 
-function mixDurationSeconds(entries: MixEntry[]): number {
-	return entries.reduce(
-		(max, entry) => Math.max(max, entry.whenSeconds + entry.durationSeconds),
-		0
-	);
-}
-
 function entriesWithAudioSources(entries: MixEntry[]): MixEntry[] {
 	return entries.filter((entry) => {
 		const media = mediaPool.get(entry.mediaId);
@@ -272,6 +262,7 @@ export class TimelineFrameRenderer {
 	private readonly orderedItems: TimelineItem[];
 	private readonly transitions: PreparedTransition[];
 	private readonly itemsById: Map<string, TimelineItem>;
+	private readonly motionContext: AnimatedItemMotionContext;
 	private readonly burnSubtitles: boolean;
 	private readonly trackOrderById: Map<string, number>;
 	private readonly adjustmentLayers: AdjustmentLayerScope[];
@@ -312,7 +303,10 @@ export class TimelineFrameRenderer {
 				? this.canvas
 				: new OffscreenCanvas(this.width, this.height);
 		this.stackCompositor = new CanvasStackCompositor(this.compositionCanvas, true, {
-			referenceSize: { width: project.metadata.width, height: project.metadata.height }
+			referenceSize: {
+				width: project.metadata.width,
+				height: project.metadata.height
+			}
 		});
 		this.backgroundColor =
 			options.backgroundColor !== undefined
@@ -321,6 +315,13 @@ export class TimelineFrameRenderer {
 		this.fps = project.metadata.fps;
 		this.itemRasterizer = new ItemRasterizer(this.width, this.height, this.fps);
 		const items = project.timeline?.items ?? [];
+		this.motionContext = {
+			fps: this.fps,
+			frameWidth: project.metadata.width,
+			frameHeight: project.metadata.height,
+			items,
+			itemById: new Map(items.map((item) => [item.id, item]))
+		};
 		const tracks = project.timeline?.tracks ?? [];
 		this.trackOrderById = new Map(tracks.map((track) => [track.id, track.order]));
 		this.adjustmentLayers = collectAdjustmentLayers(items, tracks);
@@ -340,7 +341,10 @@ export class TimelineFrameRenderer {
 		this.transitions = prepareTransitionBlends(project.timeline?.transitions ?? [], this.itemsById);
 	}
 
-	private async openVideoTrack(mediaId: string): Promise<InputVideoTrack | null> {
+	private async openVideoTrack(
+		mediaId: string,
+		videoStreamIndex?: number
+	): Promise<InputVideoTrack | null> {
 		const media = mediaPool.get(mediaId);
 		if (!media) return null;
 		const blob = await resolveMediaBlob(media);
@@ -349,7 +353,10 @@ export class TimelineFrameRenderer {
 			formats: ALL_FORMATS
 		});
 		this.inputs.push(input);
-		const videoTrack = await input.getPrimaryVideoTrack();
+		const videoTrack =
+			videoStreamIndex === undefined
+				? await input.getPrimaryVideoTrack()
+				: ((await input.getVideoTracks())[videoStreamIndex] ?? null);
 		if (!videoTrack) return null;
 		await ensureProResDecoderForCodec(videoTrack.codec);
 		return videoTrack;
@@ -359,10 +366,13 @@ export class TimelineFrameRenderer {
 		const mediaId = item.mediaId;
 		if (!mediaId) return null;
 		this.activeDecoders.add(item.id);
-		let track = this.videoTracks.get(mediaId);
+		// One decoder track per media stream: clips may show different video streams of a file.
+		const trackKey =
+			item.videoStreamIndex === undefined ? mediaId : `${mediaId}~v${item.videoStreamIndex}`;
+		let track = this.videoTracks.get(trackKey);
 		if (!track) {
-			track = this.openVideoTrack(mediaId);
-			this.videoTracks.set(mediaId, track);
+			track = this.openVideoTrack(mediaId, item.videoStreamIndex);
+			this.videoTracks.set(trackKey, track);
 		}
 		const videoTrack = await track;
 		if (!videoTrack) return null;
@@ -672,12 +682,7 @@ export class TimelineFrameRenderer {
 			)
 			.map((item) =>
 				scaleItemForCanvas(
-					resolveAnimatedItemAt(item, frame, {
-						fps: this.fps,
-						frameWidth: this.project.metadata.width,
-						frameHeight: this.project.metadata.height,
-						items: this.project.timeline?.items ?? []
-					}),
+					resolveAnimatedItemAt(item, frame, this.motionContext),
 					this.width / this.project.metadata.width,
 					this.height / this.project.metadata.height
 				)
@@ -687,12 +692,7 @@ export class TimelineFrameRenderer {
 		const resolveParticipant = async (
 			item: TimelineItem
 		): Promise<StackTransitionParticipant | null> => {
-			const animatedItem = resolveAnimatedItemAt(item, frame, {
-				fps: this.fps,
-				frameWidth: this.project.metadata.width,
-				frameHeight: this.project.metadata.height,
-				items: this.project.timeline?.items ?? []
-			});
+			const animatedItem = resolveAnimatedItemAt(item, frame, this.motionContext);
 			const resolvedItem = scaleItemForCanvas(
 				{
 					...animatedItem,
@@ -855,50 +855,21 @@ export async function renderMultiTrackVideoArtifact(
 	if (totalFrames === 0) throw new Error('The selected export range is empty.');
 
 	report(options, 'preparing', 0, totalFrames);
-	const smartCopyAssessment = assessSmartCopy(project, options, mediaPool.mediaList);
-	if (smartCopyAssessment.eligible) {
+	let fallbackReason: string | undefined;
+	if (options.plan && options.plan.kind !== 'render') {
 		try {
-			const copied = await smartCopy(smartCopyAssessment.plan, project.name, {
-				signal: options.signal,
-				onProgress: ({ phase, progress }) =>
-					report(options, phase, Math.round(progress * totalFrames), totalFrames)
-			});
-			let sidecar: RenderedExportArtifact['sidecar'];
-			if (smartCopyAssessment.plan.subtitleMode === 'sidecar') {
-				const srt = subtitleSidecarSrt(items, fps, startFrame, endFrame);
-				if (srt) {
-					sidecar = {
-						fileName: `${project.name.replace(/[\\/:*?"<>|]+/g, '_')}.srt`,
-						blob: new Blob([srt], { type: 'application/x-subrip' })
-					};
-				}
-			}
-			return { ...copied, sidecar, renderMethod: 'smart-copy' };
+			return await executeInstantPlan(project, options.plan, options);
 		} catch (error) {
-			if (error instanceof DOMException && error.name === 'AbortError') throw error;
-			// Source metadata can change after import. A normal render remains safe.
+			if (isAbortError(error)) throw error;
+			// Source files can change after the plan was made. A render remains correct.
+			fallbackReason =
+				error instanceof PacketCopyError ? `instant-${error.code}` : 'instant-failed';
 		}
 	}
 
-	const transitions = timeline?.transitions ?? [];
-	const mixEntries = entriesWithAudioSources(
-		sliceMixEntries(
-			applyMixEntryGain(
-				planNestedMixdown(
-					items,
-					tracks,
-					fps,
-					transitions,
-					timeline?.compositions ?? [],
-					new Set(),
-					timeline?.busAudioEq
-				),
-				masterBusGain(timeline)
-			),
-			startFrame / fps,
-			endFrame / fps
-		)
-	);
+	// Canvas text never loads CSS fonts itself; the first frame must not use the fallback.
+	await loadTextFonts(items);
+	const mixEntries = timelineMixEntries(project, startFrame, endFrame);
 	report(options, 'mixing', 0, totalFrames);
 	// Mixing is now streaming via bounded windows; report mixing as we feed windows during encoding.
 	const hasAudio = mixEntries.length > 0;
@@ -912,7 +883,15 @@ export async function renderMultiTrackVideoArtifact(
 	if (!supportedCodecs.includes(requestedCodec)) {
 		throw new Error(`${requestedCodec} cannot be stored in ${format.toUpperCase()}.`);
 	}
-	const bitrate = VIDEO_BITRATES[options.quality ?? 'standard'];
+	const bitrate = renderVideoBitrate({
+		quality: options.quality ?? 'standard',
+		width,
+		height,
+		startFrame,
+		endFrame,
+		items,
+		media: mediaPool.mediaList
+	});
 	const codec = (await canEncodeVideo(requestedCodec, {
 		width,
 		height,
@@ -950,7 +929,7 @@ export async function renderMultiTrackVideoArtifact(
 	if (hasAudio) {
 		audioSource = new AudioSampleSource({
 			codec: format === 'webm' || format === 'mkv' ? 'opus' : 'aac',
-			bitrate: 192_000
+			bitrate: MIX_AUDIO_BITRATE
 		});
 		output.addAudioTrack(audioSource);
 	}
@@ -958,7 +937,7 @@ export async function renderMultiTrackVideoArtifact(
 	try {
 		await output.start();
 		if (subtitleSource) {
-			await subtitleSource.add(subtitleWebVtt(items, fps, startFrame, endFrame));
+			await subtitleSource.add(exportCaptionFile(items, fps, 'vtt', startFrame, endFrame));
 			subtitleSource.close();
 		}
 	} catch (error) {
@@ -974,35 +953,10 @@ export async function renderMultiTrackVideoArtifact(
 	async function runFeed(): Promise<void> {
 		if (!hasAudio || !audioSource) return;
 		const source = audioSource;
-		let samplesFed = 0;
-		const totalSamples = Math.ceil(audioDurationSeconds * MIX_SAMPLE_RATE);
 		try {
-			for await (const win of mixAudioWindows(mixEntries, audioDurationSeconds, options.signal)) {
-				throwIfAborted(options.signal);
-				const windowSamples = win.samples[0]!.length;
-				for (let off = 0; off < windowSamples; off += AUDIO_ENCODE_CHUNK_FRAMES) {
-					throwIfAborted(options.signal);
-					const frameCount = Math.min(AUDIO_ENCODE_CHUNK_FRAMES, windowSamples - off);
-					const planar = new Float32Array(frameCount * MIX_CHANNELS);
-					for (let c = 0; c < MIX_CHANNELS; c++)
-						planar.set(win.samples[c]!.subarray(off, off + frameCount), c * frameCount);
-					const sample = new AudioSample({
-						data: planar,
-						format: 'f32-planar',
-						numberOfChannels: MIX_CHANNELS,
-						sampleRate: MIX_SAMPLE_RATE,
-						timestamp: (samplesFed + off) / MIX_SAMPLE_RATE
-					});
-					try {
-						await source.add(sample);
-					} finally {
-						sample.close();
-					}
-				}
-				samplesFed += windowSamples;
-				const progress = totalSamples > 0 ? samplesFed / totalSamples : 1;
-				report(options, 'encoding', Math.round(progress * totalFrames), totalFrames);
-			}
+			await feedMixedAudio(source, mixEntries, audioDurationSeconds, options.signal, (progress) =>
+				report(options, 'encoding', Math.round(progress * totalFrames), totalFrames)
+			);
 		} finally {
 			source.close();
 			audioSource = null;
@@ -1058,18 +1012,185 @@ export async function renderMultiTrackVideoArtifact(
 	}
 
 	const blob = await artifactTarget.finish();
-	const baseName = `${project.name.replace(/[\\/:*?"<>|]+/g, '_')}.${format}`;
-	let sidecar: RenderedExportArtifact['sidecar'];
-	if (subtitleMode === 'sidecar') {
-		const srt = subtitleSidecarSrt(items, fps, startFrame, endFrame);
-		if (srt) {
-			sidecar = {
-				fileName: `${project.name.replace(/[\\/:*?"<>|]+/g, '_')}.srt`,
-				blob: new Blob([srt], { type: 'application/x-subrip' })
-			};
+	return {
+		fileName: `${safeExportName(project.name)}.${format}`,
+		blob,
+		sidecar: subtitleMode === 'sidecar' ? sidecarFor(project, startFrame, endFrame) : undefined,
+		renderPath: 'render',
+		fallbackReason,
+		reencodedSeconds: totalFrames / fps
+	};
+}
+
+function safeExportName(name: string): string {
+	return name.replace(/[\\/:*?"<>|]+/g, '_');
+}
+
+function sidecarFor(
+	project: Project,
+	startFrame: number,
+	endFrame: number
+): RenderedExportArtifact['sidecar'] {
+	const srt = exportCaptionFile(
+		project.timeline?.items ?? [],
+		project.metadata.fps,
+		'srt',
+		startFrame,
+		endFrame
+	);
+	if (!srt) return undefined;
+	return {
+		fileName: `${safeExportName(project.name)}.srt`,
+		blob: new Blob([srt], { type: 'application/x-subrip' })
+	};
+}
+
+function timelineMixEntries(project: Project, startFrame: number, endFrame: number): MixEntry[] {
+	const timeline = project.timeline;
+	const fps = project.metadata.fps;
+	return entriesWithAudioSources(
+		sliceMixEntries(
+			applyMixEntryGain(
+				planNestedMixdown(
+					timeline?.items ?? [],
+					timeline?.tracks ?? [],
+					fps,
+					timeline?.transitions ?? [],
+					timeline?.compositions ?? [],
+					new Set(),
+					timeline?.busAudioEq
+				),
+				masterBusGain(timeline)
+			),
+			startFrame / fps,
+			endFrame / fps
+		)
+	);
+}
+
+/** Mix bounded windows of the timeline audio and feed them to an encoder. */
+async function feedMixedAudio(
+	source: AudioSampleSource,
+	entries: MixEntry[],
+	durationSeconds: number,
+	signal: AbortSignal | undefined,
+	onProgress: (progress: number) => void,
+	advance?: (seconds: number) => Promise<void>
+): Promise<number> {
+	let samplesFed = 0;
+	let windows = 0;
+	const totalSamples = Math.ceil(durationSeconds * MIX_SAMPLE_RATE);
+	for await (const win of mixAudioWindows(entries, durationSeconds, signal)) {
+		throwIfAborted(signal);
+		windows++;
+		const windowSamples = win.samples[0]!.length;
+		for (let off = 0; off < windowSamples; off += AUDIO_ENCODE_CHUNK_FRAMES) {
+			throwIfAborted(signal);
+			const frameCount = Math.min(AUDIO_ENCODE_CHUNK_FRAMES, windowSamples - off);
+			const planar = new Float32Array(frameCount * MIX_CHANNELS);
+			for (let c = 0; c < MIX_CHANNELS; c++)
+				planar.set(win.samples[c]!.subarray(off, off + frameCount), c * frameCount);
+			const timestamp = (samplesFed + off) / MIX_SAMPLE_RATE;
+			const sample = new AudioSample({
+				data: planar,
+				format: 'f32-planar',
+				numberOfChannels: MIX_CHANNELS,
+				sampleRate: MIX_SAMPLE_RATE,
+				timestamp
+			});
+			try {
+				await source.add(sample);
+			} finally {
+				sample.close();
+			}
+			await advance?.(timestamp);
 		}
+		samplesFed += windowSamples;
+		onProgress(totalSamples > 0 ? samplesFed / totalSamples : 1);
 	}
-	return { fileName: baseName, blob, sidecar, renderMethod: 'rendered' };
+	return windows;
+}
+
+/** Copy the plan's packet ranges into one file; only an instant-video plan encodes, and only audio. */
+async function executeInstantPlan(
+	project: Project,
+	plan: InstantPlan,
+	options: Pick<RenderExportOptions, 'signal' | 'onProgress'>
+): Promise<RenderedExportArtifact> {
+	const fps = project.metadata.fps;
+	const totalFrames = plan.endFrame - plan.startFrame;
+	const sources = new Map<string, PacketCopySource>();
+	for (const part of plan.parts) {
+		const media = mediaPool.get(part.mediaId);
+		if (!media) throw new PacketCopyError('track-missing', 'A planned source is not loaded.');
+		sources.set(part.mediaId, {
+			open: async () => new BlobSource(await resolveMediaBlob(media, { signal: options.signal }))
+		});
+	}
+	const format = createOutputFormat(plan.format);
+	const artifactTarget = await createArtifactTarget(format.mimeType, plan.format);
+	const encodesAudio = plan.audioPlan.mode === 'encode' && plan.audioPlan.codec;
+	const mixEntries = encodesAudio
+		? timelineMixEntries(project, plan.startFrame, plan.endFrame)
+		: [];
+	const isVideo = plan.videoCodec !== undefined;
+	const items = project.timeline?.items ?? [];
+	try {
+		await copyPackets({
+			format: plan.format,
+			target: artifactTarget.target,
+			sources,
+			parts: plan.parts.map((part) => ({
+				sourceId: part.mediaId,
+				sourceStart: part.sourceStart,
+				sourceEnd: part.sourceEnd,
+				outputStart: part.outputStart
+			})),
+			video: isVideo,
+			audio:
+				encodesAudio && mixEntries.length > 0
+					? {
+							mode: 'encode',
+							codec: plan.audioPlan.codec!,
+							bitrate: MIX_AUDIO_BITRATE,
+							feed: async (source, advance) => {
+								await feedMixedAudio(
+									source,
+									mixEntries,
+									plan.durationSeconds,
+									options.signal,
+									() => undefined,
+									advance
+								);
+							}
+						}
+					: plan.audioPlan.mode === 'copy'
+						? { mode: 'copy' }
+						: { mode: 'none' },
+			frameRate: plan.frameRate,
+			subtitles:
+				plan.subtitleMode === 'embedded'
+					? exportCaptionFile(items, fps, 'vtt', plan.startFrame, plan.endFrame)
+					: undefined,
+			signal: options.signal,
+			onProgress: (progress) =>
+				report(options, 'encoding', Math.round(progress * totalFrames), totalFrames)
+		});
+	} catch (error) {
+		await artifactTarget.discard();
+		throw error;
+	}
+	report(options, 'finalizing', totalFrames, totalFrames);
+	return {
+		fileName: `${safeExportName(project.name)}.${plan.format}`,
+		blob: await artifactTarget.finish(),
+		sidecar:
+			plan.subtitleMode === 'sidecar'
+				? sidecarFor(project, plan.startFrame, plan.endFrame)
+				: undefined,
+		renderPath: plan.kind,
+		reencodedSeconds: 0
+	};
 }
 
 /** Render a timeline to bytes for internal caches without creating a user export. */
@@ -1078,17 +1199,6 @@ export async function renderMultiTrackVideoBlob(
 	options: RenderExportOptions = {}
 ): Promise<Blob> {
 	return (await renderMultiTrackVideoArtifact(project, options)).blob;
-}
-
-/** Render the full timeline into one composed file and save it to exports. */
-export async function renderMultiTrackVideo(
-	project: Project,
-	options: RenderExportOptions = {}
-): Promise<RenderExportResult> {
-	return saveRenderedExportArtifact(
-		project.id,
-		await renderMultiTrackVideoArtifact(project, options)
-	);
 }
 
 /** Render the audible timeline mix to an in-memory artifact. */
@@ -1103,25 +1213,17 @@ export async function renderTimelineAudioArtifact(
 	const startFrame = Math.max(0, Math.floor(options.range?.startFrame ?? 0));
 	const endFrame = Math.min(fullDuration, Math.ceil(options.range?.endFrame ?? fullDuration));
 	const totalFrames = Math.max(0, endFrame - startFrame);
-	const transitions = project.timeline?.transitions ?? [];
-	const entries = entriesWithAudioSources(
-		sliceMixEntries(
-			applyMixEntryGain(
-				planNestedMixdown(
-					items,
-					tracks,
-					fps,
-					transitions,
-					project.timeline?.compositions ?? [],
-					new Set(),
-					project.timeline?.busAudioEq
-				),
-				masterBusGain(project.timeline)
-			),
-			startFrame / fps,
-			endFrame / fps
-		)
-	);
+	let fallbackReason: string | undefined;
+	if (options.plan?.kind === 'instant') {
+		try {
+			return await executeInstantPlan(project, options.plan, options);
+		} catch (error) {
+			if (isAbortError(error)) throw error;
+			fallbackReason =
+				error instanceof PacketCopyError ? `instant-${error.code}` : 'instant-failed';
+		}
+	}
+	const entries = timelineMixEntries(project, startFrame, endFrame);
 	if (entries.length === 0) throw new Error('The selected range has no audible clips.');
 	report(options, 'preparing', 0, totalFrames);
 	report(options, 'mixing', 0, totalFrames);
@@ -1133,43 +1235,20 @@ export async function renderTimelineAudioArtifact(
 	const codec = options.format === 'mp3' ? 'mp3' : options.format === 'aac' ? 'aac' : 'pcm-s16';
 	const source = new AudioSampleSource({
 		codec,
-		bitrate: options.format === 'wav' ? undefined : 192_000
+		bitrate: options.format === 'wav' ? undefined : MIX_AUDIO_BITRATE
 	});
 	output.addAudioTrack(source);
 	try {
 		await output.start();
 		throwIfAborted(options.signal);
 		report(options, 'encoding', 0, totalFrames);
-		let samplesFed = 0;
-		const totalSamples = Math.ceil(durationSeconds * MIX_SAMPLE_RATE);
-		let producedWindows = 0;
-		for await (const win of mixAudioWindows(entries, durationSeconds, options.signal)) {
-			throwIfAborted(options.signal);
-			producedWindows++;
-			const windowSamples = win.samples[0]!.length;
-			for (let off = 0; off < windowSamples; off += AUDIO_ENCODE_CHUNK_FRAMES) {
-				throwIfAborted(options.signal);
-				const frameCount = Math.min(AUDIO_ENCODE_CHUNK_FRAMES, windowSamples - off);
-				const planar = new Float32Array(frameCount * MIX_CHANNELS);
-				for (let c = 0; c < MIX_CHANNELS; c++)
-					planar.set(win.samples[c]!.subarray(off, off + frameCount), c * frameCount);
-				const sample = new AudioSample({
-					data: planar,
-					format: 'f32-planar',
-					numberOfChannels: MIX_CHANNELS,
-					sampleRate: MIX_SAMPLE_RATE,
-					timestamp: (samplesFed + off) / MIX_SAMPLE_RATE
-				});
-				try {
-					await source.add(sample);
-				} finally {
-					sample.close();
-				}
-			}
-			samplesFed += windowSamples;
-			const ratio = totalSamples > 0 ? samplesFed / totalSamples : 1;
-			report(options, 'encoding', Math.round(totalFrames * ratio), totalFrames);
-		}
+		const producedWindows = await feedMixedAudio(
+			source,
+			entries,
+			durationSeconds,
+			options.signal,
+			(ratio) => report(options, 'encoding', Math.round(totalFrames * ratio), totalFrames)
+		);
 		if (producedWindows === 0) throw new Error('The audio mix is empty.');
 		source.close();
 		report(options, 'finalizing', totalFrames, totalFrames);
@@ -1185,19 +1264,13 @@ export async function renderTimelineAudioArtifact(
 		throw error;
 	}
 	const blob = await artifactTarget.finish();
-	const fileName = `${project.name.replace(/[\\/:*?"<>|]+/g, '_')}.${options.format}`;
-	return { fileName, blob };
-}
-
-/** Render the audible timeline mix without a video track and save it. */
-export async function renderTimelineAudio(
-	project: Project,
-	options: AudioExportOptions
-): Promise<RenderExportResult> {
-	return saveRenderedExportArtifact(
-		project.id,
-		await renderTimelineAudioArtifact(project, options)
-	);
+	return {
+		fileName: `${safeExportName(project.name)}.${options.format}`,
+		blob,
+		renderPath: 'render',
+		fallbackReason,
+		reencodedSeconds: 0
+	};
 }
 
 function outputFormatFor(format: NonNullable<RenderExportOptions['format']>): OutputFormat {
@@ -1221,11 +1294,11 @@ export function supportedExportVideoCodecs(
 		.filter((codec) => codec !== 'prores');
 }
 
-export function defaultVideoCodec(format: NonNullable<RenderExportOptions['format']>): VideoCodec {
+function defaultVideoCodec(format: NonNullable<RenderExportOptions['format']>): VideoCodec {
 	return format === 'webm' ? 'vp9' : 'avc';
 }
 
-export function resolveSubtitleMode(
+function resolveSubtitleMode(
 	mode: NonNullable<RenderExportOptions['subtitleMode']>,
 	format: NonNullable<RenderExportOptions['format']>
 ): NonNullable<RenderExportOptions['subtitleMode']> {

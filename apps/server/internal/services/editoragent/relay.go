@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/openpost/backend/internal/pgnotify"
 	"github.com/uptrace/bun"
 )
 
@@ -17,6 +19,16 @@ const (
 	requestLifetime = 24 * time.Hour
 	leaseLifetime   = 30 * time.Second
 	maxResultBytes  = 2 * 1024 * 1024
+	// safetyRecheck bounds how long a waiter trusts notifications alone. It also
+	// re-offers a leased request whose lease lapsed, which no write announces.
+	safetyRecheck = 5 * time.Second
+	// disconnectedSessionLifetime is how long a session survives after its
+	// long-poll client disappears; a reconnecting poll restores the full lifetime.
+	disconnectedSessionLifetime = 5 * time.Second
+	// MaxLeaseWait is the longest a single long-poll may block.
+	MaxLeaseWait = 25 * time.Second
+
+	editorSwitchedJSON = `{"code":"commit_unknown","message":"The editor moved to another project after leasing this request. Inspect the project before retrying with a new key."}`
 )
 
 var (
@@ -34,9 +46,32 @@ type Session struct {
 	ProjectID     string    `bun:"project_id,notnull" json:"project_id"`
 	EditorKind    string    `bun:"editor_kind,notnull" json:"editor_kind"`
 	Epoch         string    `bun:"epoch,notnull" json:"-"`
+	ProjectName   string    `bun:"project_name,notnull" json:"project_name"`
+	Storage       string    `bun:"storage,notnull" json:"storage"`
+	Revision      string    `bun:"revision,notnull" json:"revision"`
+	TabID         string    `bun:"tab_id,notnull" json:"-"`
 	CreatedAt     time.Time `bun:"created_at,notnull" json:"created_at"`
 	LastSeenAt    time.Time `bun:"last_seen_at,notnull" json:"last_seen_at"`
 	ExpiresAt     time.Time `bun:"expires_at,notnull" json:"expires_at"`
+	// LastActivityAt is when the browser last reported editor state with a response.
+	LastActivityAt *time.Time `bun:"last_activity_at" json:"last_activity_at"`
+}
+
+// RegisterInput describes the editor a browser tab connects. A non-empty TabID
+// lets the same tab keep its session (and queued work) across projects.
+type RegisterInput struct {
+	ProjectID   string
+	EditorKind  string
+	ProjectName string
+	Storage     string
+	Revision    string
+	TabID       string
+}
+
+// SessionState is the editor state a browser reports with a response.
+type SessionState struct {
+	Revision    string
+	ProjectName string
 }
 
 type Request struct {
@@ -66,27 +101,100 @@ func NewRelay(db *bun.DB) *Relay {
 	return &Relay{db: db, now: time.Now}
 }
 
-func (r *Relay) Register(ctx context.Context, workspaceID, userID, projectID, kind string) (*Session, error) {
-	if r.db == nil || workspaceID == "" || userID == "" || projectID == "" || (kind != "video" && kind != "image") {
+// validRegistration reports whether a session registration names a known
+// editor kind and storage and stays within the stored column limits.
+func validRegistration(workspaceID, userID string, in RegisterInput) bool {
+	if workspaceID == "" || userID == "" || in.ProjectID == "" {
+		return false
+	}
+	if in.EditorKind != "video" && in.EditorKind != "image" {
+		return false
+	}
+	if in.Storage != "" && in.Storage != "local" && in.Storage != "cloud" {
+		return false
+	}
+	return len(in.ProjectName) <= 200 && len(in.Revision) <= 128 && len(in.TabID) <= 100
+}
+
+// pruneExpired removes expired receipts and long-expired sessions. Expired
+// receipts no longer provide idempotency and can go before old sessions; recent
+// receipts stay even after their browser has closed.
+func (r *Relay) pruneExpired(ctx context.Context, now time.Time) error {
+	if _, err := r.db.NewDelete().Model((*Request)(nil)).Where("expires_at <= ?", now).Exec(ctx); err != nil {
+		return err
+	}
+	_, err := r.db.NewDelete().Model((*Session)(nil)).Where("expires_at <= ? AND created_at <= ?", now, now.Add(-requestLifetime)).Exec(ctx)
+	return err
+}
+
+func (r *Relay) Register(ctx context.Context, workspaceID, userID string, in RegisterInput) (*Session, error) {
+	if r.db == nil || !validRegistration(workspaceID, userID, in) {
 		return nil, errors.New("invalid editor session")
 	}
 	now := r.now().UTC()
-	// Expired receipts no longer provide idempotency and can be removed before
-	// old sessions. Keep recent receipts even after their browser has closed.
-	if _, err := r.db.NewDelete().Model((*Request)(nil)).Where("expires_at <= ?", now).Exec(ctx); err != nil {
+	if err := r.pruneExpired(ctx, now); err != nil {
 		return nil, err
 	}
-	if _, err := r.db.NewDelete().Model((*Session)(nil)).Where("expires_at <= ? AND created_at <= ?", now, now.Add(-requestLifetime)).Exec(ctx); err != nil {
-		return nil, err
+	if in.TabID != "" {
+		session, err := r.reuseTabSession(ctx, workspaceID, userID, in, now)
+		if err != nil || session != nil {
+			return session, err
+		}
 	}
 	session := &Session{
 		ID: uuid.NewString(), WorkspaceID: workspaceID, UserID: userID,
-		ProjectID: projectID, EditorKind: kind, Epoch: uuid.NewString(),
+		ProjectID: in.ProjectID, EditorKind: in.EditorKind, Epoch: uuid.NewString(),
+		ProjectName: in.ProjectName, Storage: in.Storage, Revision: in.Revision, TabID: in.TabID,
 		CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(sessionLifetime),
 	}
 	if _, err := r.db.NewInsert().Model(session).Exec(ctx); err != nil {
 		return nil, fmt.Errorf("register editor session: %w", err)
 	}
+	return session, nil
+}
+
+// reuseTabSession re-points the tab's existing session at a new project with a
+// new epoch. Queued requests stay queued for the new epoch. Requests the old
+// editor had already leased may have been applied, so they become indeterminate
+// instead of being re-leased to a different project.
+func (r *Relay) reuseTabSession(ctx context.Context, workspaceID, userID string, in RegisterInput, now time.Time) (*Session, error) {
+	session := new(Session)
+	err := r.db.NewSelect().Model(session).
+		Where("workspace_id = ? AND user_id = ? AND tab_id = ?", workspaceID, userID, in.TabID).
+		Order("last_seen_at DESC").Limit(1).Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var interrupted []string
+	err = r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := tx.NewSelect().Model((*Request)(nil)).Column("id").
+			Where("session_id = ? AND status IN ('leased', 'cancel_requested')", session.ID).Scan(ctx, &interrupted); err != nil {
+			return err
+		}
+		if _, err := tx.NewUpdate().Model((*Request)(nil)).
+			Set("status = 'indeterminate'").Set("error_json = ?", editorSwitchedJSON).Set("updated_at = ?", now).Set("lease_until = NULL").
+			Where("session_id = ? AND status IN ('leased', 'cancel_requested')", session.ID).Exec(ctx); err != nil {
+			return err
+		}
+		session.ProjectID, session.EditorKind, session.Epoch = in.ProjectID, in.EditorKind, uuid.NewString()
+		session.ProjectName, session.Storage, session.Revision = in.ProjectName, in.Storage, in.Revision
+		session.LastSeenAt, session.ExpiresAt = now, now.Add(sessionLifetime)
+		_, err := tx.NewUpdate().Model(session).
+			Column("project_id", "editor_kind", "epoch", "project_name", "storage", "revision", "last_seen_at", "expires_at").
+			WherePK().Exec(ctx)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reuse editor session: %w", err)
+	}
+	for _, id := range interrupted {
+		r.signal(ctx, "r:"+id)
+	}
+	// Wake a poll still waiting under the previous epoch so it fails fast.
+	r.signal(ctx, "s:"+session.ID)
 	return session, nil
 }
 
@@ -125,6 +233,17 @@ func (r *Relay) Touch(ctx context.Context, sessionID, userID, epoch string) erro
 	return nil
 }
 
+// shortenDisconnected makes a session whose long-poll client went away drop out
+// of listings within seconds. It only ever shortens, and only for the same epoch.
+func (r *Relay) shortenDisconnected(ctx context.Context, sessionID, userID, epoch string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	now := r.now().UTC()
+	limit := now.Add(disconnectedSessionLifetime)
+	_, _ = r.db.NewUpdate().Model((*Session)(nil)).Set("expires_at = ?", limit).
+		Where("id = ? AND user_id = ? AND epoch = ? AND expires_at > ?", sessionID, userID, epoch, limit).Exec(ctx)
+}
+
 func (r *Relay) Close(ctx context.Context, sessionID, userID, epoch string) error {
 	now := r.now().UTC()
 	result, err := r.db.NewUpdate().Model((*Session)(nil)).
@@ -135,6 +254,17 @@ func (r *Relay) Close(ctx context.Context, sessionID, userID, epoch string) erro
 	if count, _ := result.RowsAffected(); count != 1 {
 		return ErrSessionUnavailable
 	}
+	var pending []string
+	if err := r.db.NewSelect().Model((*Request)(nil)).Column("id").
+		Where("session_id = ? AND status IN ('queued', 'leased', 'cancel_requested')", sessionID).Scan(ctx, &pending); err != nil {
+		return err
+	}
+	defer func() {
+		for _, id := range pending {
+			r.signal(ctx, "r:"+id)
+		}
+		r.signal(ctx, "s:"+sessionID)
+	}()
 	_, err = r.db.NewUpdate().Model((*Request)(nil)).
 		Set("status = 'failed'").Set("error_json = ?", `{"code":"editor_disconnected"}`).Set("updated_at = ?", now).
 		Where("session_id = ? AND status = 'queued'", sessionID).Exec(ctx)
@@ -209,40 +339,66 @@ func (r *Relay) Enqueue(ctx context.Context, session *Session, callerID, request
 		}
 		return nil, fmt.Errorf("enqueue editor request: %w", err)
 	}
+	r.signal(ctx, "s:"+session.ID)
 	return request, nil
 }
 
-func (r *Relay) LeaseNext(ctx context.Context, sessionID, userID, epoch string) (*Request, error) {
+// LeaseNext leases the oldest deliverable request for the session. With
+// wait > 0 and nothing queued it blocks until a request arrives, wait elapses
+// or ctx ends, then returns nil. When a long-poll ends because ctx was
+// cancelled the session is shortened to a few seconds, so a closed tab drops
+// out of listings quickly; the next poll's Touch restores the full lifetime.
+func (r *Relay) LeaseNext(ctx context.Context, sessionID, userID, epoch string, wait time.Duration) (*Request, error) {
+	wait = min(max(wait, 0), MaxLeaseWait)
+	if wait == 0 {
+		return r.leaseOnce(ctx, sessionID, userID, epoch)
+	}
+	deadline := time.Now().Add(wait)
+	// Subscribe before reading so an enqueue between the read and the wait wakes us.
+	sub := r.subscribe("s:" + sessionID)
+	defer sub.Close()
+	for {
+		request, err := r.leaseOnce(ctx, sessionID, userID, epoch)
+		if err != nil || request != nil {
+			if err != nil && ctx.Err() != nil {
+				r.shortenDisconnected(ctx, sessionID, userID, epoch)
+			}
+			return request, err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, nil
+		}
+		if err := pgnotify.Wait(ctx, sub, min(remaining, safetyRecheck)); err != nil {
+			r.shortenDisconnected(ctx, sessionID, userID, epoch)
+			return nil, err
+		}
+	}
+}
+
+func (r *Relay) leaseOnce(ctx context.Context, sessionID, userID, epoch string) (*Request, error) {
 	if err := r.Touch(ctx, sessionID, userID, epoch); err != nil {
 		return nil, err
 	}
 	now := r.now().UTC()
-	for range 4 {
-		request := new(Request)
-		err := r.db.NewSelect().Model(request).
-			Where("session_id = ? AND expires_at > ? AND (status = 'queued' OR (status = 'leased' AND lease_until < ?))", sessionID, now, now).
-			Order("created_at ASC").Limit(1).Scan(ctx)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil, nil
-			}
-			return nil, err
-		}
-		result, err := r.db.NewUpdate().Model((*Request)(nil)).
-			Set("status = 'leased'").Set("lease_until = ?", now.Add(leaseLifetime)).Set("updated_at = ?", now).
-			Where("id = ? AND (status = 'queued' OR (status = 'leased' AND lease_until < ?))", request.ID, now).Exec(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if count, _ := result.RowsAffected(); count == 1 {
-			request.Status = "leased"
-			return request, nil
-		}
+	eligible := "session_id = ? AND expires_at > ? AND (status = 'queued' OR (status = 'leased' AND lease_until < ?))"
+	next := r.db.NewSelect().Model((*Request)(nil)).Column("id").
+		Where(eligible, sessionID, now, now).
+		Order("created_at ASC").Limit(1).For("UPDATE SKIP LOCKED")
+	request := new(Request)
+	err := r.db.NewUpdate().Model(request).
+		Set("status = 'leased'").Set("lease_until = ?", now.Add(leaseLifetime)).Set("updated_at = ?", now).
+		Where("id = (?)", next).Returning("*").Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
 	}
-	return nil, nil
+	if err != nil {
+		return nil, err
+	}
+	return request, nil
 }
 
-func (r *Relay) Respond(ctx context.Context, sessionID, userID, epoch, requestID string, result, failure json.RawMessage) error {
+func (r *Relay) Respond(ctx context.Context, sessionID, userID, epoch, requestID string, result, failure json.RawMessage, state *SessionState) error {
 	if len(result)+len(failure) > maxResultBytes || !json.Valid(result) || !json.Valid(failure) {
 		return ErrResultTooLarge
 	}
@@ -253,9 +409,10 @@ func (r *Relay) Respond(ctx context.Context, sessionID, userID, epoch, requestID
 	if string(failure) != "{}" {
 		status = "failed"
 	}
+	now := r.now().UTC()
 	update, err := r.db.NewUpdate().Model((*Request)(nil)).
 		Set("status = ?", status).Set("result_json = ?", string(result)).Set("error_json = ?", string(failure)).
-		Set("updated_at = ?", r.now().UTC()).Set("lease_until = NULL").
+		Set("updated_at = ?", now).Set("lease_until = NULL").
 		Where("id = ? AND session_id = ? AND status IN ('leased', 'cancel_requested')", requestID, sessionID).Exec(ctx)
 	if err != nil {
 		return err
@@ -263,6 +420,14 @@ func (r *Relay) Respond(ctx context.Context, sessionID, userID, epoch, requestID
 	if count, _ := update.RowsAffected(); count != 1 {
 		return ErrRequestUnavailable
 	}
+	if state != nil {
+		if _, err := r.db.NewUpdate().Model((*Session)(nil)).
+			Set("revision = ?", state.Revision).Set("project_name = ?", state.ProjectName).Set("last_activity_at = ?", now).
+			Where("id = ? AND user_id = ? AND epoch = ?", sessionID, userID, epoch).Exec(ctx); err != nil {
+			return err
+		}
+	}
+	r.signal(ctx, "r:"+requestID)
 	return nil
 }
 
@@ -295,6 +460,7 @@ func (r *Relay) GetRequest(ctx context.Context, requestID, workspaceID, callerID
 			if err != nil {
 				return nil, err
 			}
+			r.signal(ctx, "r:"+request.ID)
 			return r.GetRequest(ctx, requestID, workspaceID, callerID)
 		}
 	}
@@ -320,25 +486,42 @@ func (r *Relay) Cancel(ctx context.Context, requestID, workspaceID, callerID str
 	if err != nil {
 		return nil, err
 	}
+	r.signal(ctx, "r:"+requestID)
+	r.signal(ctx, "s:"+request.SessionID)
 	return r.GetRequest(ctx, requestID, workspaceID, callerID)
 }
 
+// Wait blocks until the request reaches a final status or timeout elapses. It
+// wakes on the request's notification and re-reads at least every safetyRecheck.
 func (r *Relay) Wait(ctx context.Context, requestID, workspaceID, callerID string, timeout time.Duration) (*Request, error) {
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
+	deadline := time.Now().Add(timeout)
+	sub := r.subscribe("r:" + requestID)
+	defer sub.Close()
 	for {
 		request, err := r.GetRequest(ctx, requestID, workspaceID, callerID)
 		if err != nil || request.Status == "completed" || request.Status == "failed" || request.Status == "cancelled" || request.Status == "indeterminate" {
 			return request, err
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-deadline.C:
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
 			return request, nil
-		case <-ticker.C:
 		}
+		if err := pgnotify.Wait(ctx, sub, min(remaining, safetyRecheck)); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// subscribe waits for relay notifications for key ("s:<session>" or "r:<request>").
+func (r *Relay) subscribe(key string) *pgnotify.Subscription {
+	return pgnotify.Of(r.db).Subscribe(pgnotify.ChannelEditorAgent, func(payload string) bool { return payload == key })
+}
+
+// signal wakes waiters of key in every process. The state change it announces
+// is already committed, so a failed notification only delays waiters until
+// their safety re-check.
+func (r *Relay) signal(ctx context.Context, key string) {
+	if err := pgnotify.Notify(context.WithoutCancel(ctx), r.db, pgnotify.ChannelEditorAgent, key); err != nil {
+		log.Printf("notify editor agent waiters: %v", err)
 	}
 }

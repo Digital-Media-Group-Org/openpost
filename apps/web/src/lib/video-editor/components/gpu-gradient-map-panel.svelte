@@ -5,18 +5,19 @@
 	one undoable update; the stop list never drops below two entries.
 -->
 <script lang="ts">
-	import AppSelect from '$lib/components/app-select.svelte';
-	import ColorPicker from '$lib/components/color-picker.svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import type { GpuParamValue, GpuShaderDefinition } from '$lib/video-editor/effects/gpu/types';
-	import { gpuOptionLabel, gpuParamLabel } from '$lib/video-editor/effects/gpu/i18n';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import ColorPicker from '#lib/components/color-picker.svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import type { GpuParamValue, GpuShaderDefinition } from '#lib/video-editor/effects/gpu/types.ts';
+	import { gpuOptionLabel, gpuParamLabel } from '#lib/video-editor/effects/gpu/i18n.ts';
 	import {
 		customStopsList,
 		resolveGradientPreviewHexes,
 		serializeGradientStops
-	} from '$lib/video-editor/effects/gradient-stops';
-	import { readString, type GpuParamValues } from '$lib/video-editor/effects/gpu/types';
+	} from '#lib/video-editor/effects/gradient-stops.ts';
+	import { readString, type GpuParamValues } from '#lib/video-editor/effects/gpu/types.ts';
 	import GpuParamControl from './gpu-param-control.svelte';
 
 	let {
@@ -36,11 +37,9 @@
 		ondraft: (params: GpuParamValues | null) => void;
 		keyframe: (paramName: string) =>
 			| {
-					autoEnabled: boolean;
 					hasTrack: boolean;
 					atCurrentFrame: boolean;
 					canKeyframe: boolean;
-					onToggleAuto: () => void;
 					onToggleKeyframe: () => void;
 			  }
 			| undefined;
@@ -96,12 +95,13 @@
 
 {#if presetParam}
 	<label class="flex items-center gap-2 text-xs" class:opacity-50={disabled}>
-		<span
-			class="w-20 shrink-0 truncate text-[var(--video-editor-muted)]"
-			title={gpuParamLabel(presetParam)}
-		>
-			{gpuParamLabel(presetParam)}
-		</span>
+		<Tip label={gpuParamLabel(presetParam)}>
+			{#snippet trigger(props)}
+				<span {...props} class="w-20 shrink-0 truncate text-[var(--video-editor-muted)]">
+					{gpuParamLabel(presetParam)}
+				</span>
+			{/snippet}
+		</Tip>
 		<AppSelect
 			class="h-[25px] min-w-0 flex-1 text-[11px]"
 			value={preset}
@@ -134,16 +134,20 @@
 				onChange={(next) => liveStop(index, next)}
 				onCommit={(next) => setStop(index, next)}
 			/>
-			<button
-				type="button"
-				class="flex size-6 shrink-0 items-center justify-center rounded hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] disabled:opacity-35"
-				disabled={disabled || stops.length <= 2}
-				aria-label={m.video_editor_gradient_remove_stop()}
-				title={m.video_editor_gradient_remove_stop()}
-				onclick={() => removeStop(index)}
-			>
-				<ThemeIcon role="delete" class="size-3" />
-			</button>
+			<Tip label={m.video_editor_gradient_remove_stop()}>
+				{#snippet trigger(props)}
+					<button
+						{...props}
+						type="button"
+						class="flex size-6 shrink-0 items-center justify-center rounded hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] disabled:opacity-35"
+						disabled={disabled || stops.length <= 2}
+						aria-label={m.video_editor_gradient_remove_stop()}
+						onclick={() => removeStop(index)}
+					>
+						<ThemeIcon role="delete" class="size-3" />
+					</button>
+				{/snippet}
+			</Tip>
 		</div>
 	{/each}
 	<div class="flex items-center gap-1 py-1">

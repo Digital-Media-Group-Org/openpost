@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { Button } from '$lib/components/ui/button';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import { Input } from '$lib/components/ui/input';
-	import { m } from '$lib/paraglide/messages';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
+	import { toUserMessage } from '#lib/errors.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
 
 	let {
 		open = $bindable(false),
@@ -31,7 +32,7 @@
 			open = false;
 			url = '';
 		} catch (reason) {
-			error = reason instanceof Error ? reason.message : String(reason);
+			error = toUserMessage(reason, m.video_editor_media_import_url_failed());
 		} finally {
 			working = false;
 		}
@@ -49,7 +50,7 @@
 					<ThemeIcon role="link" class="size-4 text-[var(--video-editor-focus)]" />
 					{m.video_editor_media_import_url()}
 				</Dialog.Title>
-				<Dialog.Description class="text-xs text-[var(--video-editor-muted)]">
+				<Dialog.Description class="sr-only">
 					{m.video_editor_media_import_url_description()}
 				</Dialog.Description>
 			</Dialog.Header>

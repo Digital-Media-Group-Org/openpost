@@ -4,6 +4,1734 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [9.4.0] - 2026-12-07
+
+### Added
+
+- Support `mention_policy: "everyone"` for Discord bots when the bot has Discord's Mention Everyone permission in the target channel, along with quick-insert controls for `@everyone`, `@here`, and selected role or member mention tags in the composer.
+
+### Fixed
+
+- Removed the duplicate "None" choice on Discord Mentions and other select settings that already define a default option, and preserved unavailable saved select values as disabled choices with a clear reason.
+
+## [9.3.2] - 2026-12-06
+
+### Changed
+
+- Automated CLI wrapper and Android release identity bumps before tagging so releases no longer stall on post-tag version checks.
+- Sped up local verification, CI caching, Go database test fixtures, frontend test execution, and release binary builds, and pruned redundant tests across the repository.
+
+## [9.3.1] - 2026-12-06
+
+### Added
+
+- Post previews now show links, hashtags and mentions the way each network does. X shortens links like its t.co display, Mastodon and Pixelfed hide `https://` and shorten long links, Instagram and TikTok leave links as plain text, Threads links only its topic tag, and LinkedIn and Facebook leave a typed @name as text. The composer colours them the same way while you edit in the preview.
+- Link cards in previews load the linked page's own title, description and image, as each network shows them when the post goes out. A title or description set on the variant still wins, and Telegram text posts now show their link preview.
+
+### Fixed
+
+- Bluesky link cards now go out with the page's title, description and image instead of a blank card. OpenPost reads the page and uploads its image as the card thumbnail, as the Bluesky app does, and still publishes the post when the page cannot be read.
+- Scheduling no longer fails when a random posting delay could move the post into the past. The next open slot skips such times, and a composer left open moves a draft whose time went stale to the next open slot with a notice instead of scheduling it at a time the button did not show.
+
+## [9.2.2] - 2026-12-06
+
+### Fixed
+
+- Keep video caption parsing responsive and use secure randomness for recording recovery IDs, including on self-hosted HTTP instances.
+- Confine local media and backup extraction to their configured directories, and cap redirects when importing media from a URL through MCP.
+- Connect Instagram Business and Creator accounts shared through Unified Login without requiring a linked Facebook Page, preserving the system-user token for publishing.
+
+## [9.2.1] - 2026-12-04
+
+### Fixed
+
+- X accounts can be connected again with X developer apps created on or after December 1, 2026, which cannot enable OAuth 1.0a. Set `X_OAUTH2_CLIENT_ID` and `X_OAUTH2_CLIENT_SECRET` (or `oauth2_client_id` and `oauth2_client_secret` on the X entry in `OPENPOST_PROVIDER_APPS`) and OpenPost connects X with OAuth 2.0 and PKCE.
+- ChatGPT, Claude, and other MCP clients that register themselves can now connect end to end. Registration accepts the standard `grant_types` and `response_types` fields, ignores metadata OpenPost does not use, and names the value it rejects.
+- The `mcp:read` and `mcp:full` scopes that OAuth discovery advertises can now be registered. A client that registers with them, or with no scope, gets an MCP token that works at `/mcp`, stays read-only for `mcp:read`, follows the workspaces and accounts you approve, and stops working when you disconnect the application.
+- Connecting a Mastodon or Pixelfed account through dynamic registration no longer fails with "provider operation is not ready: needs_configuration" after you paste the authorization code. Instances typed without `https://`, in another letter case, or registered by another server process now pass the same readiness check that the Accounts page shows.
+- When a provider connection is blocked by readiness, the server now logs a warning with the provider, the instance, the readiness state and its blockers.
+- Settings that a variant's current mode, format or media no longer shows, such as TikTok's Direct Post options after switching to Upload, or a TikTok photo option left on a video, no longer block a scheduled post. OpenPost now ignores these hidden values when it checks a post and leaves them out when it publishes, so they never reach the provider (#576).
+- Uploaded videos can be seeked, and play in Safari on Mac, iPhone and iPad. Media links now answer byte-range requests with local and S3-compatible storage alike.
+
+### Added
+
+- Instances that already use X OAuth 1.0a move each connected X account to OAuth 2.0 on its next use once OAuth 2.0 credentials of the same X app are set, with no reconnect. X retires OAuth 1.0a on January 31, 2027; without OAuth 2.0 credentials OpenPost keeps using OAuth 1.0a and logs a startup warning.
+- X OAuth 2.0 accounts refresh their rotating tokens automatically, upload media through the X API v2 media endpoints, and revoke their token on disconnect.
+- Every documentation page ends with "Was this page helpful?", a prefilled "Report a problem" link for that page, and "Edit this page".
+- The SDK, HTTP API and self-hosting guides include a prompt to hand to a coding agent, with copy and Open in Cursor buttons. Each prompt points the agent at the current Markdown copy of the docs.
+- `@getopenpost/sdk` documents every public method and type inline for editors, and the SDK and CLI packages ship an `AGENTS.md` with usage rules for coding agents.
+- Polish is now an interface language. Choose Polski from the language menu or in profile preferences to use the app in Polish, with dates and numbers formatted for Poland. The offline page also shows Polish when Polish is the chosen or browser language.
+- Videos in post previews now play. Press the play button on any preview video, in the composer, in client review, on the post page, in the full preview and in the free preview tools, to watch it with sound. Feed posts switch to the browser's player for pausing, seeking, volume and full screen, and Reels, Stories and Shorts pause with a tap as they do on the platform. Only one video plays at a time, and playback stops when the preview closes, is hidden, or moves to another slide.
+
+### Changed
+
+- Sign-in and the first page load download about 180 KB less JavaScript. OpenPost now loads its theme color checker only when a workspace uses a custom theme.
+
+## [9.1.1] - 2026-12-03
+
+### Fixed
+
+- Saving a post in the composer no longer sends destination settings that the destination's current format rejects. A link in the post text was copied into the `url` setting of every destination outside a fixed list, so Discord attachments and TikTok photo posts failed with "url is not supported", and the composer hid the field, leaving no way to clear it. Settings left over from an earlier format are dropped the same way. Opening an affected post and saving it again repairs it.
+
+### Added
+
+- Self-hosted TikTok apps can enable Direct Post and inbox upload independently. Set `OPENPOST_DISABLE_TIKTOK_INBOX_UPLOAD=true` to stop requesting `video.upload` and offer only Direct Post, or `OPENPOST_DISABLE_TIKTOK_DIRECT_POST=true` to stop requesting `video.publish` and offer only Upload. Previously OpenPost always requested both scopes, preventing Direct Post-only apps from dropping `video.upload` before TikTok app review. The composer now lists only the enabled posting mode, and posts saved with a disabled mode surface a clear validation error instead of failing at TikTok.
+
+## [9.0.2] - 2026-12-02
+
+### Fixed
+
+- Instagram accounts connected through Facebook Login collect direct messages and can send replies again. OpenPost now reads and sends them through the connected Facebook Page, where Meta serves them, instead of the Instagram account ID, which returned no conversations and refused replies. Accounts that backed off after repeated empty syncs pick messages up within six hours, or right away when a new message arrives through a webhook.
+- A workflow **Create draft** step with no destinations now fails with "Select at least one destination" instead of succeeding and saving a post with no destinations. Before, such a post failed only later at approval or scheduling. When opened in the composer, it showed the workspace's default destinations, so scheduling it could publish to every connected account. The step checks destinations after resolving its Social Set, so a Social Set with no accounts is caught too.
+- The web composer opens a saved post without destinations with your default Social Set selected, as it does for new posts and as the mobile app already did, instead of selecting every connected account.
+- Ideas no longer fails after three minutes when the four options need a rewrite or the AI provider is slow. A build now has up to eight minutes.
+- With local storage, Ideas can read attached images and other files, and image editing can read its source image. Before, both failed with "OpenPost could not read selected asset 1." or a storage error.
+- The server log now records the failure code of every failed Ideas build, not only provider rejections.
+- A Facebook post with a link is no longer sent again without the link after an HTTP 5xx, 408 or 429 response. The text-only fallback still runs when Facebook explicitly rejects the link.
+- Facebook, Threads and Instagram publishing errors with HTTP 5xx or 408 and Graph code 1 ("An unknown error occurred") are no longer treated as safe-to-retry rejections. OpenPost blocks retry for the unconfirmed delivery and either checks its status or asks for manual review. Client errors (other 4xx) with code 1 are still reported as rejected.
+- Instagram no longer repeats an unconfirmed Story publish, or an Instagram publish that gets media-not-ready code 9007 (subcode 2207027) with HTTP 5xx or 408. Stories now also recover when a later publish attempt is rate-limited with a confirmed client error.
+- The container image installs BusyBox 1.37.0-r32, which fixes CVE-2026-140044.
+- The workflow editor now marks **Create draft** destinations as required, as it already did for AI drafts, and flags the step until you choose a Social Set or accounts.
+
+## [9.0.0] - 2026-12-01
+
+### Changed
+
+- TikTok Direct Post now follows TikTok's required posting experience. The TikTok destination shows the creator's TikTok nickname, and privacy choices use TikTok's names: Everyone, Friends, Followers and Only me.
+- Commercial content disclosure is now one **Disclose commercial content** toggle. When it is on, you choose **Your brand**, **Branded content** or both, and OpenPost shows the label TikTok will apply. Branded content can't be posted with **Only me** visibility. Posts saved earlier keep their disclosure choices.
+- The **I confirm I can use this music** checkbox is replaced by TikTok's Music Usage Confirmation (and Branded Content Policy for branded content), shown before you post. After posting, OpenPost tells you TikTok can take a few minutes to process the post.
+- When TikTok isn't accepting more posts from an account, the destination asks you to try again later instead of showing a generic error.
+- Error messages across the app say what failed and what to do next, instead of "Failed to save draft" or "Could not load posting options". Composer warnings name the account they are about, and loading errors that were only in English are now translated.
+- Server validation errors explain the problem in plain words, for example "Pick a time in the future to schedule this post." instead of "scheduled_at must be in the future".
+- A failed post names the network that rejected it and says what to try next.
+- **Breaking:** the `openpost publication` command group and the rendition names are removed. Use `openpost post` for everything:
+- `openpost publication create|list|view|update|delete` is now `openpost post create|list|view|update|delete`
+- `openpost publication validate|schedule|cancel|publish-now|retry|events|comments|reply` is now `openpost post validate|schedule|cancel|publish-now|retry|events|comments|reply`
+- `renditions <publication-id>` is now `post variants <post-id>`
+- `delete-rendition` is now `post delete-variant`
+- `reply <rendition-id>` is now `post reply <variant-id>`
+- `inbox --publication-id` is now `inbox --post-id`
+- `openpost post update --content` now always derives the title from the new content unless you pass `--title`.
+- JSON output keys still mirror the API, including `publication_id` and `renditions`.
+- **Breaking:** the old MCP tool, prompt, and parameter names are removed and no longer accepted. Use the post and variant names:
+- `create_publication|list_publications|get_publication|update_publication` is now `create_post|list_posts|get_post|update_post`
+- `validate_publication|schedule_publication|cancel_publication|publish_publication_now|list_publication_events` is now `validate_post|schedule_post|cancel_post|publish_post_now|list_post_events`
+- `set_publication_renditions` is now `set_post_variants`
+- `reply_to_rendition|list_rendition_comments` is now `reply_to_variant|list_variant_comments`
+- prompt `adapt_platform_renditions` is now `adapt_post_variants`
+- parameters `publication_id`, `rendition_id`, and `renditions` are now `post_id`, `variant_id`, and `variants`
+- `list_inbox` and `mark_inbox_read` take `post_id` instead of `publication_id`
+- structured results use `post` and `posts` instead of `publication` and `publications`
+- the widget views `publication`, `publications`, and `renditions` are removed; use `post`, `posts`, and `variants`
+- The unprefixed `search`, `query`, and `execute` tool names are removed; use `search_operations`, `query_operation`, and `execute_operation`.
+- The TypeScript SDK (0.6.0) now uses post and variant names only: `client.posts`, `upsertVariants`, `deleteVariant`, `retryVariant`, `describeVariant`, `summarizePost`, and the `Post`, `PostVariant` and related types. Breaking: `client.publications`, the `Publication` and `Rendition` types, `upsertRenditions`, `deleteRendition`, `retryRendition`, `describeRendition`, `summarizePublication`, the `renditionId` outcome field and the `MockPublications` mock are removed. Mock history operations are now named `posts.*` and history entries carry `postId`. The HTTP API and its wire fields are unchanged.
+- The n8n node (0.3.0) renames its resource `publication` to `post`, the operations `setRenditions` and `retryFailedRenditions` to `setVariants` and `retryFailedVariants`, and the parameters `publicationId` and `renditionsJson` to `postId` and `variantsJson`. Breaking: saved workflows that use the old Publication resource or operations must re-select the Post resource, the operation and the Post ID, and rename `renditionsJson` to `variantsJson` in any expression.
+- The composer fits images that are over a destination's limits, such as Bluesky's 2 MB per image, on its own instead of showing a Fit button. The original stays in your library.
+- Analytics compares networks in a compact table, one row per measure and one column per network, with the leader in each row emphasized.
+- The web app and marketing site run on SvelteKit 3, which closes open security advisories in SvelteKit 2.
+- Social Sets show their defaults plainly. "Open new posts with this set" makes a set the default, and the default set carries a Default badge in the picker. Each account in a set has a labelled Default format.
+- When a Social Set is active and you pick a different format in a destination's settings, "Make default in" the set saves it as that account's default format.
+
+### Added
+
+- Provider settings can declare nested toggles, settings and choices that are unavailable while other settings conflict, a requirement to choose at least one option, and provider notices. The API, CLI and MCP enforce the same rules as the composer.
+- The sidebar Inbox item shows your unread count, with a dot when the sidebar is collapsed, and the Inbox tabs show unread comments and messages.
+- Public profiles draw posting activity as a dithered heatmap with month and weekday labels, a hover and keyboard readout, and a legend, in your theme's primary color.
+
+### Fixed
+
+- The composer no longer warns that a change was "Not applied" to destinations you never customized, for example right after applying a Social Set. Images fitted automatically for a destination now follow All's media instead of counting as a separate variant. The notice appears only after you edit text or media on All while a destination keeps its own variant, names what was skipped, and offers "Copy to them too" or "Keep their variants".
+- The container image installs OpenSSL 3.5.9-r2, which fixes CVE-2026-124709.
+- Menus, popovers, dropdowns and the menu bar now close when you click the editor canvas or timeline, instead of staying open until you click somewhere else.
+- A tooltip on a button that opens a menu no longer resets the button mid-click, so the image editor tool buttons open their variants reliably.
+- A selected video track header now shows the selection fill instead of an outline that looked like keyboard focus.
+- Threads and LinkedIn comments show the commenter's name and picture.
+- Portrait camera photos keep their orientation, so Bluesky no longer crops them into a landscape frame and thumbnails are no longer sideways.
+- Image uploads refuse TIFF files, which no destination accepts, closing a crash on crafted files.
+- When the app cannot load its startup files, it shows "OpenPost could not show this page" with Try again instead of a blank page.
+- Analytics metric cards keep their trend chart on the bottom edge, so cards without a change line no longer show the chart floating above an empty strip.
+
+## [8.2.1] - 2026-11-30
+
+### Fixed
+
+- Threads threads that mix media posts with text-only replies validate again when the spoiler toggle is set, and a spoiler is only sent for the posts that carry media.
+- A switched-off option left over from an earlier format or attachment no longer blocks a post as an unsupported setting.
+- Upgrading a v7 SQLite instance to v8 no longer fails at `social_accounts` when accounts were connected through an OAuth grant. Their empty stored tokens now import as empty values instead of NULL, for both the automatic import and `openpost db import-sqlite`.
+
+### Changed
+
+- Every language now has the newest image editor, video editor, theme, settings and composer text instead of English. Arabic is complete thanks to a community contribution.
+
+## [8.2.0] - 2026-11-30
+
+### Fixed
+
+- Instagram Unified Login (`config_id`) asks Meta for an authorization code with `override_default_response_type=true`, and keeps System-user access tokens as issued instead of trying to upgrade them to long-lived tokens.
+- When OpenPost cannot exchange an authorization code, the diagnostic now names the failing Meta request (`step=code_exchange` or `step=long_lived_token_exchange`).
+- Composer: account tabs wrapped in a tooltip keep their underline style instead of showing a filled pill.
+- Image editor: a text box now grows to fit its longest word when you enlarge the font, and stays centered or right-aligned around the same edge, so alignment and export match the canvas.
+- Image editor: Smart layout resizes a framed photo around the same point, so the subject stays in frame when a post becomes a Story or a banner, and cut-out layers stay aligned with their photo.
+
+### Changed
+
+- Analytics: the network comparison shows one bar per network for each measure, with its value, instead of a radar chart where smaller networks collapsed to dots.
+
+### Security
+
+- Listing an Organization's members now requires the Organization Owner or Admin role. Accepting any Workspace invitation, including a client invitation, adds the person to the Organization, which let clients see the email addresses of people in other Workspaces.
+- Billing status includes the billing contact email only for people who can manage billing.
+- Post review requests and decisions check Workspace access before they lock a post or check whether it can still be edited, so people outside the Workspace no longer learn whether a post was published.
+
+## [8.1.0] - 2026-11-30
+
+### Added
+
+- Image editor: **Cut out subject** in the Layer menu removes the background on a new layer above the photo, in place, so text and shapes can sit between the subject and its background in one step.
+
+### Fixed
+
+- Video editor: syncing clips to beats no longer leaves a gap after a clip whose footage ends just before its beat. The clip now ends on the last beat its footage reaches.
+- Composer: the "Image optimized without quality loss" notice no longer stays on an empty composer after a post is scheduled.
+
+### Changed
+
+- Themes and colors are now separate choices. Pick one of five styles (Dithered, Flat, Soft, Sharp, or Editorial), which set type, corners, spacing, and how buttons and cards look, then one of six colors (Orange, Green, Blue, Violet, Rose, or Graphite). Every combination supports light and dark, and the default is Dithered in Orange.
+- Settings > Appearance shows the styles as cards with the colors below them. Custom themes sit beside the styles, and admins make the current theme the organization default with Use current theme.
+- Workspaces and organizations on Workshop, Moss, Studio, Iris, or Graphite move to Dithered in Orange, Green, Blue, Violet, or Graphite. Upgrades apply schema migration 0071 automatically.
+
+## [8.0.4] - 2026-11-30
+
+### Fixed
+
+- LinkedIn posts from personal profiles now collect impressions, members reached, reactions, comments, reposts, saves and link clicks. Every request named the post in a form LinkedIn rejects, so these posts showed no analytics and only follower counts appeared.
+- Analytics syncs that fail with a provider error now record the HTTP status when the provider gives no error code, and the worker logs the failure.
+
+## [8.0.3] - 2026-11-30
+
+### Fixed
+
+- The bundled PostgreSQL starts when `/data` is a host folder that cannot hold Unix sockets, such as a Docker Desktop bind mount on macOS. v8.0.2 placed its socket in `/data/postgres`, so on such folders the container stopped at start-up. The socket now lives in a private temporary folder inside the container.
+
+## [8.0.2] - 2026-11-30
+
+### Changed
+
+- Analytics trend and follower days now follow the Workspace timezone from Workspace settings instead of UTC, including across daylight saving changes. An empty or unknown timezone uses UTC. Workspaces set to UTC see the same days as before.
+- Custom analytics date ranges (`from` and `to`) are calendar days in the Workspace timezone, so the first and last day of a range are whole local days.
+- The analytics export's daily table and its `from`/`to` dates use the same Workspace days as the dashboard. The export `timezone` still controls publish times and day, week and month grouping.
+- The audit log merges its sources in one database query. A page can now hold fewer items than the limit when some events are hidden by projected filters, but paging continues to the end without skipping events.
+- Public registration on self-hosted instances now closes once the first account exists unless `OPENPOST_DISABLE_REGISTRATIONS=false` is set. An empty value counts as unset. Accounts that a configured single sign-on provider creates at first sign-in stay allowed unless the variable is explicitly `true`. Hosted is unchanged.
+- The sign-up page of a fresh instance offers registration to the first administrator even when registration is closed afterwards.
+- `OPENPOST_PUBLIC_URL` defaults to `OPENPOST_APP_URL` without a trailing slash, and `OPENPOST_MEDIA_URL` defaults to `/media` under it.
+- The database enforces the links between Organizations, Workspaces, Publications, destinations, Media, Social Accounts, memberships, sessions and credentials, so deleting one removes what it owns. Workspace, Organization and account deletion check for pending jobs in one database query instead of loading every job.
+- References that stored an empty value for "none" (a Workspace's Organization, a post's Social Set, Workspace-scoped API tokens, prompts, notifications and CLI sign-ins) now store no value and are enforced by the database. The API still returns an empty string for these fields.
+- Reordering, adding or removing thread segments saves in fewer database statements.
+- Inbox updates, scheduled posts that are due, editor agent requests and queued background work start within moments of the change instead of waiting for the next once-a-second check, including across several server processes. Each process holds one extra PostgreSQL connection for notifications.
+- An idle OpenPost server queries its database far less often: idle queue lanes, open inbox tabs and the inbox collector wait for PostgreSQL notifications and re-check only every 15 to 30 seconds.
+- Requests that hit a PostgreSQL serialization failure, deadlock or lock timeout answer `503` with `Retry-After: 5` instead of a generic server error.
+- Organization, Workspace, Publication and credential locks no longer write the locked row, which removes a row version and its WAL from every guarded job enqueue and upload.
+- Instance backups export every table with PostgreSQL `COPY` and restore into a fresh v8 schema in one transaction. A v7 backup ZIP restores through the SQLite importer. Backup operations now exclude each other across processes.
+- The image starts as root only to fix the ownership of `/data`, then runs as the `openpost` user, so `user: 0:0` is no longer needed. Started as another user, for example `user: 1000:1000`, it runs directly. The image no longer ships SQLite or sets `OPENPOST_DATABASE_DRIVER` and `OPENPOST_DATABASE_PATH`.
+- Release binaries need `OPENPOST_DATABASE_URL` unless PostgreSQL server programs are on `PATH`.
+- OpenPost runs on PostgreSQL only. `OPENPOST_DATABASE_URL` (or `DATABASE_URL`) is required, and `OPENPOST_DATABASE_DRIVER` is removed. `OPENPOST_DATABASE_PATH` now only names a v7 SQLite file to import.
+- Existing PostgreSQL databases upgrade in place from any v7 release from v7.0.0 on.
+- Back up `/data` before upgrading: starting v7 again does not undo the move to PostgreSQL. See [Upgrade to v8](https://openpo.st/docs/self-hosting/upgrade-to-v8).
+- Upgrading a PostgreSQL database that v7 has migrated since early releases now brings its schema to exactly the shape of a new v8 install: column types, defaults, NOT NULL, checks, indexes and triggers are aligned, and the retired v7 Post tables (`posts`, `post_destinations`, `post_variants`, `post_media`, `post_media_deliveries`, `thread_drafts`) and v7's `schema_migrations` are dropped. The upgrade stops, without changing anything, if a legacy Post has no Publication, a `publish_post` job is still pending, or the database has tables, columns, functions or types that OpenPost does not know; the message names them.
+- Search in Posts, Inbox comments and messages, the media library, Image Editor designs, Team and instance users ignores accents as well as case, so "creme" finds "Crème". Post, comment, message, alt-text and design-title search matches whole words from their first letters ("launc" finds "launch") and accepts "quoted phrases", `-word` to exclude a word, and `or`. Names, handles, emails, filenames and tag names still match any part of the text. Results keep their existing order.
+- Email addresses, usernames, invitation emails and Social Set names are unique regardless of letter case in the database. The upgrade stops with a count if two accounts share an email that differs only in case, or two Social Sets in one workspace share a name that differs only in case. Merge or rename them, then start OpenPost again.
+- Every stored timestamp is now `timestamptz`, and JSON documents (job payloads, publication and rendition settings, workflow runs, video projects, analytics metrics and others) are stored as `jsonb`. The upgrade converts existing data in place; empty values become the column's empty JSON value and escaped NUL characters are removed. If a stored value is not valid JSON, the upgrade stops and names the table, column and rows to repair.
+- JSON read back through the API in string fields (for example `repost_override_json`) uses PostgreSQL's normalized formatting: keys may be reordered and spacing changes. The values are unchanged.
+- Workflow step results and Video Editor documents drop NUL characters before they are stored.
+- OpenPost v8 upgrades databases from any v7 release from v7.0.0 on, SQLite and PostgreSQL alike, so installs pinned to an older v7 tag (such as the Umbrel app on v7.39.0) no longer need to start the last v7 release first. On the first start v8 applies the v7 changes the database had not reached, then its own. A database from before v7.0.0 still stops with a message asking you to start v7.45.0 once.
+
+### Added
+
+- Self-hosted instances generate `OPENPOST_JWT_SECRET` and `OPENPOST_ENCRYPTION_KEY` on first start when they are unset or empty, store them in `/data/secrets/instance.json` (mode 0600), and reuse them on later starts. Values set in the environment always win and never overwrite the file. Instance backup ZIPs do not include the file.
+- OpenPost records a fingerprint of the encryption key in the database. A self-hosted instance refuses to start instead of generating a new key over existing encrypted data or a pending v7 import, and refuses a generated key that does not match the recorded one.
+- Invitees can register with their invitation link while public registration is closed. The register request accepts an optional `invitation_token`.
+- The container image runs a bundled PostgreSQL 17 in `/data/postgres` when `OPENPOST_DATABASE_URL` is unset. It listens only on a Unix socket, and OpenPost starts and stops it.
+- On first start against an empty PostgreSQL database, OpenPost imports the v7 SQLite file at `OPENPOST_DATABASE_PATH` (default `/data/db/openpost.db`), keeps a `openpost.db.pre-v8-backup` copy, and renames the file to `openpost.db.migrated-to-postgres`. A failed import rolls back and leaves the file untouched. SQLite files from v7.0.0 onward are supported.
+- `openpost db import-sqlite --from <file> --to <url> [--dry-run]` runs the same import by hand and prints the row count of every table.
+
+### Fixed
+
+- The server checks its bootstrap secrets at start-up again. Since v5.2.0 only `check-config` validated them, so a self-hosted server could start with an empty JWT secret or encryption key. Hosted now refuses to start without either secret.
+- Deleting a Publication now removes its destinations, thread segments, media links and history. Before, those rows stayed behind in the database. The upgrade removes these leftovers from earlier deletions.
+- Deleting a Workspace now removes its designs, design templates and Brand Kit. Before, those rows stayed behind, and a Workspace whose designs had saved revisions could not be deleted. The upgrade keeps existing designs; it clears design and page previews that point at media which no longer exists.
+- Reposts on PostgreSQL record their provider writes again. Each repost attempt was rejected by a database check, so policy reposts failed.
+- The MCP `list_media` tool's `used` and `unused` filters failed on every database without the retired `post_media` table. They now match the Media Library's definition of used media.
+- Posts approved by a client can be scheduled and published again. On PostgreSQL every approval was treated as stale.
+- External application tokens can reach Workspaces again. Their authorization query failed on PostgreSQL, including on Hosted v7.
+- The Organization theme library lists themes again instead of reporting the theme service as unavailable.
+- Repeating an identical screenshot template export reuses the existing media instead of reporting a different recipe.
+- Analytics syncs back off again when metrics have not changed, so unchanged accounts and posts call providers less often.
+- Comments with attachments are no longer marked edited on every sync, and workflow runs of the published definition record the published revision.
+- Times returned by the API are in UTC even when the server's local time zone is not UTC.
+- `rotate-encryption-key` re-encrypts outgoing webhook signing secrets. They were left on the previous key.
+
+### Security
+
+- Self-hosted instances replace a weak `OPENPOST_ENCRYPTION_KEY` on start-up. A key that is unset, shorter than 32 characters or a published example value (template placeholders such as `change-this-...` and `REPLACE-WITH-...`, and the values from a community Synology guide) protected nothing in v7. When every kind of stored secret decrypts with it, OpenPost generates a new key, stores it in `/data/secrets/instance.json`, re-encrypts all stored secrets in one transaction and records the new key. Otherwise it refuses to start and changes nothing. Before a v7 SQLite import, OpenPost checks that the key it will use decrypts the secrets in the SQLite file; without such a key it refuses before importing and leaves the SQLite file in place.
+- Self-hosted instances replace a weak `OPENPOST_JWT_SECRET` the same way and sign out every session once. v7 instances started without the secret signed sessions with an empty key, so anyone could forge one.
+- After a replacement the generated value wins over the weak environment value, which is ignored with a warning on every start until it is removed.
+- The sign-in service refuses to sign or accept tokens with an empty secret.
+- Hosted refuses to start with a weak JWT secret or encryption key, not only a missing one. `OPENPOST_PROXY_AUTH_SECRET`, `OPENPOST_MEDIA_SIGNING_KEY` and `OPENPOST_ENCRYPTION_PREVIOUS_KEYS` reject published example values as well as short ones.
+
+## [7.45.0] - 2026-11-30
+
+### Changed
+
+- Workshop is the default theme again, now with the dither texture on every action (including secondary buttons), on charts, progress, and empty states, plus roomier spacing.
+- Built-in themes are now five palettes on one shared design: Workshop, Moss, Studio, Iris, and Graphite. Every one supports light and dark.
+- Settings > Appearance shows all themes in one compact grid. Choosing a theme applies it right away, and custom themes and organization defaults sit below.
+- Settings pages are tidier: Brand uses one button style per action and gives page backgrounds their own section, Members hides search and filters until a workspace has enough people to need them, and Preferences has its own icon.
+
+### Removed
+
+- Retired Calm, Dither, Dither Moss, Notebook, Playroom, Cloud Garden, Study Hall, Corkboard, Midnight, and the look-alike brand themes. Workspaces that used Dither Moss move to Moss, and the others follow their organization default, which becomes Workshop if it was a retired theme.
+
+## [7.44.0] - 2026-11-30
+
+### Added
+
+- Composer: Preferences can show destination tabs as account pictures only, with each account name and network in the tab tooltip.
+
+### Fixed
+
+- Composer: destination tabs show each account name beside its avatar again, and the media picker tabs keep their full labels.
+- Composer: the account picker no longer scrolls sideways.
+- External applications: workspace access checks for external application tokens work on PostgreSQL again; a reserved word in the query made every check fail on Hosted.
+
+## [7.43.3] - 2026-11-30
+
+### Security
+
+- Self-hosting: OpenPost refuses to start when `OPENPOST_JWT_SECRET` is unset, shorter than 32 characters, or a published example value such as a template placeholder. Before, only `check-config` checked it, so an instance started without a real secret signed sessions with a value anyone could use to sign in as any user. Generate one with `openssl rand -base64 32`, set it, and restart; everyone signs in again once. A weak `OPENPOST_ENCRYPTION_KEY` is reported in the log; OpenPost v8 replaces it and re-encrypts stored tokens on upgrade.
+
+## [7.43.2] - 2026-11-29
+
+### Added
+
+- Arabic is now an interface language. Choosing العربية switches the app to a right-to-left layout with mirrored navigation, dialogs, sheets, menus and directional icons, and formats dates and numbers in Arabic with Western digits. The Video Editor, Image Editor, Quick Cut, Recorder and the workflow canvas keep their left-to-right timelines and canvases.
+- Bluesky posts and thread segments can now include an animated GIF. OpenPost converts it to a silent MP4 and publishes it as a video embed with GIF presentation, so it loops like a GIF on Bluesky. A GIF must be the only attachment; OpenPost rejects a GIF mixed with images or video before uploading anything to Bluesky.
+- Self-hosted instances can let OpenPost reach services on their own private network, such as a Mastodon, Pixelfed or PeerTube server on the same host or behind a VPN. List only those networks in `OPENPOST_ALLOWED_PRIVATE_CIDRS`, for example `10.7.7.0/24`. Every other private and local address stays blocked, an invalid CIDR stops startup, and Hosted rejects the setting.
+- Failed workflow runs can be retried from the failed step, keeping the results of steps that already finished, or run again with the saved workflow. Each retry is a new run, so the failed run keeps its history.
+- "Test this step" on Build draft with AI writes the posts from test data and shows a preview for each account without creating a draft.
+- Automations flags steps that cannot run yet, such as AI steps on a server without AI or accounts that are no longer connected, and asks before publishing or running such a workflow.
+- Workflow lists show when the last live run failed, and the Runs list shows the failed step and reason with a filter for failed runs and runs waiting for review.
+- Bluesky image posts and thread segments now support up to 10 JPEG, PNG, or WebP images. Posts with 1–4 images retain the existing image embed; posts with 5–10 images use the Bluesky gallery embed with ordered alt text and aspect ratios.
+- Support up to 20 items in Instagram carousels across validation, publishing, and docs.
+- Add per-token minute and hour operation rate limits for MCP tool calls.
+- Show a live character counter on inline media alt-text editors based on active destination limits.
+- Image Editor canvas right-click menu with cut, copy, paste, duplicate, group, arrange, align, hide, lock, fill page, remove background and delete. The Layers list uses the same menu, and the Layer menu gains Bring to front ⇧⌘], Bring forward ⌘], Send backward ⌘[, Send to back ⇧⌘[, Hide ⇧⌘H and Lock ⇧⌘L.
+- An align and distribute row sits at the top of Properties for any selection. One layer aligns to the page; several align to each other.
+- Fill page makes a selected image cover the whole page. The first large photo added to an empty page fills it, small images such as logos arrive at a quarter of the page width, and new images use Cover so resizing never distorts them.
+- The color picker shows the colors already used in the design and the workspace brand colors. New shapes start in the first brand color.
+- Apply brand in the Image Editor recolors and re-fonts every page of a design from the workspace brand kit in one step that Undo reverses, mapping template backgrounds, accents and text to brand colors and headline and body text to brand text styles.
+- Brand kits keep logos. The Image Editor Add panel has a Brand section to apply the brand, place a logo or add text in a brand text style, and links to Settings > Brand.
+- Page background has Apply to all pages.
+- File > Resize into copies creates one new design per chosen social format, laid out with Fit or Fill, and leaves the original unchanged.
+- Image Editor: export a design as a multi-page PDF for LinkedIn carousels and printing. Page size follows the design, not the export scale.
+- Image Editor: export at 2x, export only the selected pages, or send the export straight to a new post.
+- Image Editor: Apply brand offers light, dark and bold palette variations, and Resize can add a resized copy as a new page.
+- Image Editor resize now offers format presets, a live preview and Resize and copy, which keeps the original and adds the new size as a page.
+- Smart layout keeps logos and text at their nearest edge and refills full-page photos and shapes, so a 4:5 post becomes a story without white bands or cropping.
+- Inbox search now finds comments, mentions and reviews by their text and by the author's name or handle, on every tab. "Mark all matching read" respects the search.
+- Inbox triage keys: J and K move between comments, R opens a reply, E archives, and Cmd+Enter or Ctrl+Enter sends a reply.
+- Press ⌘K (Ctrl+K on Windows and Linux) anywhere in the app to jump to any page or settings tab, create a post, video, image or automation, switch workspace, or run the open editor's commands.
+- Media Library cards, planner drafts and Posts list rows have a visible "…" button that opens the same actions as right-click, so touch and keyboard users can reach Rename, Duplicate and the rest.
+- Developer API tokens can be created without an expiry. Choose **Never** in **Settings → Personal → Developer**, or send `never_expires: true` to `POST /api/v1/api-tokens`. These tokens work until they are revoked, and `openpost auth token list` shows them as `never`. The default stays 90 days, dated tokens still last at most one year, and an organization's token lifetime policy still applies.
+- Video Editor commands for agents and menus: project canvas and rename, sequence creation and duplication, In and Out, markers, Workspace Media import, color, looks and LUTs, EQ presets, ducking, noise reduction, crop, motion presets and template fields.
+- AI agents can run every Video Editor command through MCP `video_edit`, including the Speech panel's transcript cleanup and captions, up to 50 per batch with references to earlier results.
+- Agents can create and open video projects in the connected tab, so one browser tab processes many videos one after another.
+- New `item_inspect` and `transcript_inspect` tools read an item's inspector sections and the timeline transcript with word timings. `editor_reference` is searchable and paged, and lists the editor's commands with their argument schemas.
+- Quick trim with one file opens a focused mode: the source monitor to mark In and Out, a Keep ranges / Remove ranges list in source time, the timeline as the result, and Export in the header. Ranges snap to clean cuts, so three kept ranges export instantly without re-encoding. "Full editor" leaves the mode, and agents can keep or remove ranges with `quickTrim.keepRange` and `quickTrim.removeRange`.
+- The Video Editor export dialog leads with the export path: Instant export, Instant video or Full render, with up to three reasons and a one-click fix for each (snap cuts to keyframes, close a gap, use the source size or codec, use an SRT file, or show the item on the timeline).
+- Export presets name the outcome (Same as source, Best quality, Recommended, Small file, Vertical), with a range card, a file name and a checklist of what is ready.
+- Exports queue and close the dialog. A pill in the header shows progress, and one popover holds the queue and previous exports with Download, Open, Use in a post, Retry and Cancel.
+- Quick trim: choose one or more recordings and they open back to back in the Video Editor with Snap cuts to keyframes on, ready to export without re-encoding.
+- Extract In/Out (`'`), disabled clips (Shift+E), cut-list import and export (CSV, TSV, chapters, SRT), frame capture as PNG, JPEG or clipboard from the preview, and Find clips… on media items.
+- Files with several audio tracks list them in the media info, and the clip inspector's Source track chooses which one a clip plays in exports, waveforms and transcripts.
+- Agents can plan a video export with `export_preflight`, which returns the export path, typed blockers and fixes, and pass format, codec, quality, size, range and caption options to `export_start`.
+- Video Editor: Enhance voice on speech clips. One switch plus Strength applies a voice EQ, gentle compression, noise reduction and loudness normalization to -14 LUFS with a -1 dBTP true-peak limiter, the same in preview and export. The detailed EQ, effects and noise reduction sections show what it set.
+- Video Editor: the EQ opens in a wide, movable and resizable window with the response curve on top and one card per band; clip, track and master EQ all use it.
+- Video Editor: the clip inspector header has the clip's type, an editable name, an enable switch, and Copy attributes, Paste attributes, Reset all, Save as style and Delete.
+- Video Editor: with nothing selected, the inspector shows the project's format, frame rate and length, with "Change format…".
+- When a clip placed in the Video Editor points the other way from the frame (16:9 footage in a vertical project, or the reverse), the editor offers to fill the frame once per project.
+- The Video Editor's **Speech** panel replaces Captions: transcribe one clip or the whole timeline, edit by text, clean up and caption in one place. Click a word to seek, select words to delete (with the cut's length), correct, add as text or copy, and type over a selection to correct it. Deleted words stay in the script struck through and put the cut back when clicked.
+- Cleanup chips count fillers, pauses and repeated takes and highlight them in the script. Each removes in one undoable step with "Removed 7.4 s · Undo"; pauses shorten to 0.3 s. **Review** groups every suggestion with one sensitivity slider and a preview per row.
+- A **Captions** switch builds caption layers from the transcript, with style presets, words per line, lines and karaoke. Vertical videos start with a style clear of the TikTok, Reels and Shorts buttons, and a **Safe area** overlay shows those zones in the preview.
+- Agents can run `speech.transcribe`, `speech.removeWords`, `speech.correctWords`, `speech.removeFillers`, `speech.shortenPauses`, `speech.removeRepeats`, `speech.suggestCleanup`, `speech.cleanup`, `captions.enable`, `captions.style` and `captions.export`, the same commands the panel uses.
+
+### Fixed
+
+- Connecting Instagram or a Facebook Page no longer fails with "OpenPost could not list the available accounts" when a selected Business Portfolio has client Pages that were not granted to OpenPost, as happens for agencies. OpenPost now skips Business Portfolio requests that Meta refuses and offers the Pages it could load; it only fails when no Page is available.
+- TikTok videos sent to the TikTok inbox with the Upload posting method no longer fail after the upload succeeds, and retries no longer send duplicate videos to the inbox. OpenPost keeps the upload's publish ID and waits for TikTok to finish processing it. TikTok photo posts with the Upload posting method now publish instead of failing with "tiktok file upload supports video attachments only".
+- Instagram carousel posts no longer stay pending for up to 24 hours after Meta times out downloading one of their items. OpenPost retries the unfinished step.
+- When Meta rate-limits an account, OpenPost waits at least 15 minutes, or Meta's own estimate of up to an hour, before checking a pending Instagram post again. It used to check every 10 seconds, which kept the account rate-limited. Pending posts are also checked less often the longer they stay pending.
+- Ideas **Generate options** no longer fails on OpenAI-compatible AI gateways backed by Anthropic or Gemini that reject the strict response schema as too large or too branching. OpenPost now shortens the schema for custom endpoints and retries a rejected schema once as plain JSON, still validating every result. Failed builds also log the provider's rejection reason for operators.
+- Media library: previews of media in the trash load instead of returning an error.
+- Calendar: opening the filters moves focus into the popover for single-workspace users too.
+- Media limits guide: videos can be up to 16 GiB; images and other files stay at 50 MB.
+- Settings: deleting a workspace with a mistyped password says the password didn't match, instead of suggesting you lack access.
+- Long file names, post titles and account names stay on one line instead of wrapping mid-word, and show the full name on hover when they are cut off.
+- The node settings dialog fits the screen on phones and in right-to-left languages.
+- Insert buttons between workflow steps no longer sit under the connecting line.
+- Retry transient HTTP 429 and 5xx errors per chunk during TikTok video uploads without restarting the upload.
+- Reject Meta's sentinel `"0"` container ID on Instagram publishes and separate standalone Instagram Login grants from Facebook Login grants.
+- Fence Pinterest creation timeout error code `21` as an ambiguous write so OpenPost never auto-replays `POST /v5/pins`, and retry explicit HTTP 400 code `1` refusals.
+- Wait for YouTube Shorts video processing to complete before applying custom thumbnails, and revoke YouTube OAuth grants at Google on disconnect.
+- Retry transient HTTP 404 responses on LinkedIn first comments and classify HTTP 422 duplicate-URN rejections clearly.
+- Classify Threads invalid link attachment (`4279047`) and Facebook `robots.txt` media-crawler blocks (`FileUrlProcessingError`) with actionable diagnostics, and fail closed when Meta long-lived token exchange fails.
+- Notify account connectors and workspace administrators once per break when background token refreshes fail permanently.
+- Enforce Google Business Event and Offer settings during pre-publish validation, normalize Discord bot-token 401 errors across read/reconcile paths, route default `slog` logging through secret/JWT redaction, block NAT64/SIIT SSRF prefixes, and surface blocking capability errors in the composer validation summary.
+- The Coolify, Dokploy, Portainer and Dockge Compose files now pass `OPENPOST_TRUSTED_PROXY_CIDRS` through, so an instance behind a container proxy can trust it without editing the file. Set the variable to the proxy's address; without it, browser writes behind an HTTPS proxy are rejected with `cross-site session request rejected`.
+- Composer and post page errors show translated reasons inline instead of raw server text, and error toasts no longer cover the header actions.
+- Copy fixes: "Publish now", "Custom selection", "1 account" and "Attempt 1".
+- Disabled options in editor segmented controls and disabled toggle rows in menus now explain why on hover and to screen readers.
+- The timeline and keyframe zoom sliders name themselves in a styled tooltip instead of a browser tooltip.
+- External applications lose access to a workspace's posts as soon as their workspace grant is revoked. Publication commands previously still accepted their per-account grants. Account listings for a revoked grant now come back empty instead of failing with a server error.
+- Image Editor page thumbnails show a plain placeholder instead of a transparency checkerboard while the page preview renders.
+- The pointer position readout no longer sits under the zoom control.
+- The Color workspace tabs no longer clip or wrap, and Layers keeps four rows in Color mode.
+- The dark-mode pasteboard is dark gray instead of black.
+- Edit menus list Cut before Copy.
+- Clicking the canvas takes focus back from header buttons, so Space pans instead of reopening a menu.
+- Image Editor: an image added from the Add panel to a workspace design now saves, instead of leaving the design showing "Save failed".
+- Color pickers accept hex values typed or pasted without `#` and `rgb()` values, and mark an unreadable value instead of silently reverting it. New brand colors start with distinct hues instead of the same orange.
+- Exporting to Media now confirms with a toast that opens Media or starts a new post with the exported pages in order.
+- The Image Editor export dialog names the outcome (page count, files, dimensions and a readable file size), previews every page, hides Quality for PNG and GIF, explains why GIF is unavailable, keeps its footer visible while the body scrolls, and shows the resume note only after an export stops. Animated designs open on GIF, and export can start while the preview is still rendering.
+- Selected radio buttons show a visible dot in the calm theme.
+- Settings > Brand has a Brand kit heading, confirms saves with a toast, aligns color rows and uses upload buttons instead of raw file inputs.
+- Returning to a post from the Image Editor no longer raises "This draft changed elsewhere" when the editor was opened right after typing.
+- The editor Assistant says why it is unavailable (plan, server setup, edit access or connection) and offers View plans or Retry. AI images explain the missing setup without naming a provider and no longer cover the zoom controls.
+- The Image Editor Color tabs read Adjust, Curves, Wheels and Scopes without clipping, the wheels are labeled Shadows, Midtones, Highlights and Overall, and adjustment labels such as Temperature fit.
+- Image Editor design cards look the same for workspace and browser-only designs and show page count and last edit date, load behind skeleton cards and fit two per row on phones. Starting a design from a post lists your existing designs so one can be attached, and the media picker action reads Design an image.
+- In Arabic, sliders outside editor canvases fill from the right, and percentages such as background opacity and export quality use the locale's percent format.
+- Image Editor: Apply brand keeps each page's own palette match instead of forcing the active page's palette onto every page.
+- Image Editor: a resumed export reuses only pages uploaded at the same scale, and GIF exports always render at 1x.
+- Image Editor: Unlock from the canvas menu names the locked layer that is actually under the pointer.
+- Image Editor: screen readers announce layer type and state without stray commas.
+- Image Editor: clicking a transparent part of the selected image keeps it selected instead of grabbing the layer underneath, and shift-click on the canvas adds or removes layers from the selection.
+- Image Editor: the layer list shows lock and visibility controls on hover and keeps a locked or hidden layer's icon visible, with a distinct open lock for unlocked layers.
+- Image Editor: Open an image in a workspace creates one design instead of an extra local-only copy.
+- Media: uploading a file that already exists no longer leaves a broken tile in the library, and any file that fails processing shows a failure state on its tile.
+- Image Editor: a failed export explains the problem in plain words instead of showing raw server text.
+- Image Editor: Apply brand keeps text that already uses a brand color and never leaves text too faint to read on the new background.
+- Image Editor: Escape clears a pixel selection, and a pencil stroke drawn outside the selection says why nothing appeared.
+- Image Editor: canvas coordinates show only while drawing or selecting.
+- Image Editor: Back returns to Your designs, or to Media when the design was opened there.
+- Image Editor: the assistant button no longer shows a connected dot while the assistant is unavailable.
+- Media: the upload drop zone no longer offers several files when only one is allowed.
+- Image Editor: a selection that mixes layer types shows only shared properties.
+- Image Editor: page thumbnails keep their last image while they refresh, and show a loading placeholder instead of an empty page the first time.
+- Image Editor: failed requests explain the problem in plain words instead of showing raw server text.
+- Image Editor: new text wraps inside its box instead of running past the page edge when the font had not loaded yet.
+- Image Editor: **Flatten page** and **Merge down** no longer fail intermittently with "The design changed. Nothing was replaced. Try again." shortly after a design autosaves or attaches its cover preview.
+- The Image Editor start screen now shows "No designs yet" with a shortcut to the format list instead of a bare heading, says "Trash is empty" when Trash has nothing in it, and has a single "Custom size" disclosure that matches the rest of the app.
+- Image Editor design cards show their size and when they were last edited instead of an "Online" label, and designs without a saved preview show a page shape in the right proportions.
+- The note that local designs stay in this browser now appears only when Local storage is selected.
+- Self-hosting: upgrading no longer fails at migration 183 on servers with a large jobs table. The migration no longer rewrites every job row, and migrations may run longer than the 10-second database read limit that app requests keep.
+- Scheduled posts publish on time while other background work runs: publishing has its own worker lane instead of waiting behind AI builds, image generation, media probes and sweeps.
+- Every background job now runs with a deadline. A job that hangs past it stops renewing its lease, so crash recovery retries it and its lane moves on to the next job.
+- A job that loses its lease to another worker stops at once instead of running twice.
+- Retrying one destination of a post no longer changes the retry time shown for the post's other destinations, and an interrupted attempt can no longer overwrite the retry time of a newer one.
+- The MCP `search_docs` tool now points assistants at the current docs pages instead of redirected ones, and finds the Video Editor, Image Editor, Automations, the CLI and MCP tool references, single sign-on and self-hosted backups.
+- Media tiles show keyboard focus, name their favorite buttons after the item, and open their actions from a visible menu or Shift+F10.
+- File sizes, dates and tags read in the right order in Arabic, and alt text follows its own writing direction.
+- Disabled menu items show why they are disabled under their label, and keyboard and screen-reader users can reach that reason.
+- Typing a letter in an open menu jumps to the matching item again.
+- Closing an Image Editor menu with Esc returns focus to the menu you opened, not to File.
+- Publishing no longer falls back to sending a thread's flattened first post when its segments cannot be loaded. The job fails with the database error instead, and media, history and delivery reads report real database errors rather than empty results.
+- On phones, Add media, Upload media and the profile picture dialog now fill the screen instead of opening half off the edge. Every dialog keeps one placement rule in both reading directions.
+- On phones, the workspace scrolls the whole page, so pull to refresh, tap to top and collapsing browser bars work. An open conversation in the Messages inbox fills the screen with its reply box in view.
+- On phones, notifications appear above the bottom navigation instead of covering it, and dismiss with a swipe instead of a close button.
+- On phones, the Inbox search, read filter and filter button share one row.
+- The Video Editor start page and other pages with an import button no longer scroll sideways on phones and tablets.
+- On phones, Posts list rows show when each post goes out and the accounts it goes to under its text.
+- On tablets in portrait, the calendar stacks the day's posts under the month instead of squeezing them into a narrow column.
+- In right-to-left languages, back, next and expand arrows in the calendar, Studio, composer, voice profiles, image and Video Editors point the right way again.
+- The n8n node's binary media upload no longer fails with "Invalid URL" on instances using local media storage. The node now sends the upload to the OpenPost origin with its API token.
+- Server faults never show their internal cause (such as "sql: database is locked"). A busy database answers 503 with a retry hint, and sign-in limits say how long to wait.
+- Accepting a workspace invitation twice, for example after a page reload, no longer reports that the invitation cannot be accepted.
+- When a session ends mid-edit, the page and its unsaved text stay put. Signing in again from the dialog resumes the pending save, and the composer keeps unconfirmed text on the device until the server saves it.
+- Saves that failed while offline retry when the connection returns.
+- Sign-in and sign-up errors are translated and say how long to wait after too many attempts.
+- Invitation links name the workspace and who invited you, prefill your email, and join without asking you to create a workspace first. Joining ends on "You joined <workspace>".
+- The first-run composer connects an account in place and keeps the draft, and a disabled Queue next slot says why next to the button.
+- A failed account connection shows its error once, in the dialog where it happened.
+- Workspace editors see General and Posting schedule settings read-only, with a note that only admins can change them, instead of a form that fails on save.
+- New workspaces default to the browser's timezone, shown and editable on the onboarding card.
+- Sign-in copy uses sentence case and one verb pair (Sign in, Sign out). The password field has no fake placeholder, and the register checklist drops the maximum-length rule (still checked on submit).
+- The work account block on sign-in shows only when an organization has single sign-on set up. Without email delivery, the forgot-password page tells you to ask your server admin instead of showing a form that cannot send.
+- Error pages no longer show raw HTTP codes, and the media library says "No media yet" when it is empty.
+- A new workspace can queue its first post before anyone sets up a posting schedule: Queue next slot uses the suggested daily times until a schedule exists.
+- Checkout on a server without billing tells admins "Billing isn't configured on this server" with no retry, and sends everyone else back to the app.
+- Primary navigation items are links, so they open in a new tab and are announced as links. /posts, /ideas and /compose open the pages they name.
+- Onboarding, invitation and checkout pages use the app's default theme (font and accent) instead of switching themes before a workspace exists, and registering from an invitation joins that workspace instead of asking to create one.
+- The self-hosted home page for signed-out visitors is the sign-in card with the logo, product name and both ways in, filling the screen.
+- Video Editor: dragging a clip onto another track drops it on the track under the pointer instead of snapping back to its own track.
+- Video Editor: the source monitor takes keyboard focus the first time it opens on narrow windows, the arrow keys move its scrubber and In/Out handles, and Home and End jump to the ends.
+- Video Editor: each effect's menu button is announced as "More actions for" the effect, separate from its collapse toggle.
+- Templates: the Designs, Screenshots and Meme tabs switch their content again.
+- Menus: the reason a menu item is unavailable is read as its description instead of being added to its name.
+- Generating a suggested schedule no longer duplicates existing times, and only workspace admins can do it.
+- Public profiles are fully translated, format dates and counts in the reader's language, open the activity strip on the newest dates in Arabic, and show initials when an avatar fails to load.
+- Hardened post publishing, retries, and background workers against lost-lease overwrites, stalled queues, and concurrent database lock deadlocks: workers now cancel in-flight work on lease loss, preserve confirmed post IDs when a slow upload finishes near stale recovery, clear stale retry indicators once retries exhaust, isolate malformed stale jobs, and validate every unpublished thread part before the first write.
+- Fixed Pixelfed text-card publishing ownership checks, cross-part caption isolation in threads, Telegram and Discord bot replies, YouTube/TikTok reply policy checks, deleting partially published failed posts, preserving other variants' scheduled or pending jobs during **Retry failed**, and transient token-refresh errors falsely triggering reconnect alerts.
+- Scheduling or publishing from the TypeScript SDK no longer fails with `503 Service Unavailable`. The database now accepts the SDK origin on publication authorization receipts. Upgrades apply migration 184 automatically.
+- Text cards and screenshot templates no longer leave wide gaps after emoji and CJK characters, and text cards show emoji in color.
+- Screenshot templates made on mobile now match the web, including right-to-left text.
+- Opening Settings > Ownership directly keeps the current workspace in the sidebar.
+- Leaving a page with unsaved changes now asks in the app's own dialog, including when switching between settings pages.
+- Agent transcript reads and transcription status work in cloud projects.
+- Video exports started by an MCP assistant or the built-in Assistant now reach Workspace Media, and the assistant receives the media ID to attach the video to a Post. Pass `destination: "project"` to `export_start` to keep an export in the project only. Results also report whether the export copied the source without re-encoding (`render_path`) and any warnings.
+- Agent `text.set` edits on styled multi-line text, such as the Lower Third preset, now change the rendered copy and keep each line's style. Library text slot fills keep per-line styling too.
+- Agent `text.style` and `item.transform` edits on animated properties now add a key at the requested frame instead of a static value the animation hides.
+- Typing in one line of multi-line text in the Video Editor inspector no longer rebuilds the field after each change.
+- Video Editor: Detect beats, Cut on beats and Sync clips to beats find the beats of music with soft or sustained kicks instead of reporting none.
+- The editor no longer says an agent is connected when none is.
+- Proxy progress is reported once, in the status chip, instead of in the preview and the media panel.
+- Panel separators and canvas size fields have accurate names, the canvas tools take two tab stops instead of thirteen, and tabbing through the timeline no longer jumps it to the end.
+- Video Editor shortcuts keep working after you click a button, slider, tab or the ruler. A focused control keeps only its own keys (Enter and Space when you reached it with the keyboard, arrows on sliders and tabs), and open menus and dialogs keep theirs. Shift+Arrow on a focused trim edge now trims ten frames instead of moving the clip on the canvas.
+- Opening a Video Editor dialog closes any other one, so a late-loading dialog never appears under the Export dialog. The shortcut and settings dialogs load ahead of time.
+- The Video Editor status chip always shows the save state first (Unsaved changes, Saving…, Saved) with background work beside it, names the first task instead of "2 background tasks", and no longer shows "0%" before a task reports progress. Its popover shows when the project was last saved and links to version history. Closing or reloading the tab warns while changes are not stored, and hiding the page saves at once.
+- The Video Editor clip menu is shorter and fits the screen: everyday edits sit at the top, Audio, Captions, Color, Enhance and Arrange open as submenus, the deletes come last, and a multi-selection leads with Nest selection, Repeat selection and Link. Unavailable Enhance actions say why. "Dissolve compound clip" is now "Unnest sequence", and "Clear" is "Clear keyframes".
+- Right-clicking a track header opens the same menu as its "…" button. Track actions (height, grouping, closing gaps, deleting empty tracks) live only there, and Timeline options keeps timeline-wide settings.
+- New tracks get numbered names instead of a template's name, and default track names stay hidden in every language.
+- The Video Editor preview options menu no longer repeats the transport bar. It holds Safe area and Theater mode as checkboxes, mark in and out, and frame capture, and lists the step and stop buttons only when the bar is too narrow to show them. Voiceover settings stay on the microphone button, and the zoom menu shows a chevron and a check on the current zoom.
+- "+" on a Video Editor media card places the clip at the playhead on the targeted track in one click; from the keyboard it still starts placement mode. A format tile on the Video Editor start page creates the project at once instead of asking for the format again.
+- Video Editor media panel copy: the Sequences heading is sentence case at the editor text size, sequences show their length as 0:03 instead of "90f", media details say "MP4 video" instead of "video/mp4", the search reads "Search media", the start page's Custom tile drops its repeated subtitle, and Find clips no longer mentions an engine picker that is not there.
+- Video Editor export is honest about its path. "Same as source" no longer says it copies without re-encoding when the banner says the export renders, and the banner offers fixes such as Snap cuts to keyframes only when applying them makes the export instant. The time estimate is rounded to whole seconds and learns from finished exports on this device. Checks collapse to one "Ready to export" line when nothing needs attention, and a new check warns when music plays past the last frame of picture, with a one-click "End audio at 0:35" (also in the clip menu as Trim audio to picture end). Failed exports say what went wrong in plain words, with Retry, instead of "Failed to fetch".
+- Switching a Video Editor project to another shape, such as 9:16, offers one inline choice for every photo and video: Fill frame or Keep whole video, with Undo. A multi-selection gets the same two actions in its clip menu, and agents get them as `clips.reframe`.
+- The exports panel no longer shows unreadable dark-theme text in the light theme, and finished exports no longer show raw storage paths.
+- Clearing the export queue no longer cancels the render in progress.
+- A video export no longer disappears from the queue, without a finished notice, when the project changes while it runs.
+- LottieFiles animations without a GIF preview no longer show blank tiles.
+- Effect and transition thumbnails in the rail now load.
+- Scene search keeps its toolbar on one row and says "1 scene" instead of "1 scene(s)".
+- Files that cannot be imported say so on their card instead of showing an empty info table.
+- Video Editor: the blend mode list no longer reads "Normal: Normal"; modes are grouped under headings and the list keeps the common ones.
+- Video Editor: paired X/Y and W/H fields fit five-digit values at narrow inspector widths.
+- Quick Cut no longer writes files that turn grey after the first cut: cuts that start between keyframes are re-encoded instead of spliced.
+- Quick Cut keeps AAC audio in MP4 files when it re-encodes exact cuts, instead of switching to Opus.
+- MP3 export is no longer offered as ready when this browser cannot encode MP3.
+- A freshly applied slide or pop animation shows its curve (for example Snappy spring) instead of "Mixed".
+- The keyframe editor offers Split only when the panel is tall enough for both views, and the graph ruler counts in round frame steps.
+- Dragging an audio effect slider in the Video Editor creates one undo step and saves the change, instead of one undo step per mouse movement.
+- The keyframe segment easing menu opens fully instead of being cut off inside the timeline.
+- A Workspace video that cannot be added to a new Video Editor project shows the problem in the Media panel instead of pushing the editor down.
+- Video Editor: the Cold and Warm effect presets now shift white balance instead of rotating hues, so skin and orange trams keep their color.
+- Video Editor: nesting silent footage no longer adds an empty audio clip, and selecting a linked picture and audio pair shows the picture settings, including template fields, with the audio settings beside them.
+- Video Editor: the inspector opens at 340 to 400px, so field labels and segmented choices no longer truncate. Drag its edge to resize it.
+- Video Editor: the Color page opens on the clip under the playhead, shows the curves beside the wheels on wide screens, offers a way forward when no clip is selected, and uses calm sentence-case labels in the window controls.
+- Video Editor: a transition after a clip used to its last frame now fits into the neighboring still or clip with spare footage, and when neither clip has spare footage the editor says so instead of claiming no clip touches it.
+- Video Editor: after marking In, clicks on the source scrubber seek again. The marked range moves from a thin bar below the scrubber.
+- Video Editor: editing a multi-line title on the canvas keeps its layout. Each line edits on its own, select-all stays in one line, and the edit is one undo step.
+- Video Editor: Export offers "Make it instant", "Move cuts" and other fixes only when applying them really makes the export instant. Moving cuts never brings back source that a transcript edit or a ripple delete removed.
+- Video Editor: the keyboard placement status no longer stays over the Export dialog or other dialogs. It names the track and time as you move, and the arrow keys stop at the outermost track.
+- Video Editor: music generation asks before a large model download and names its size. Downloads, transcription and voice show plain progress with bytes or elapsed time instead of sitting at 0%, with no engine names.
+- Video Editor: toasts sit in the timeline's lower corner, one at a time, so they no longer cover the playback controls.
+- Video Editor: click the transport timecode to type a time such as `45`, `1:30`, `00:01:02:15` or `+2s` and jump there.
+- Video Editor: in the transcript, a clicked word is removed with Backspace or Delete, and the script is one tab stop that arrow keys move through.
+- Video Editor: an export for a post keeps "Open composer" on screen until you use or dismiss it. Export presets explain themselves in tooltips, and the sequence size option no longer truncates.
+- Video Editor: trimming the end of an overlay clip no longer cuts the clips on the main track.
+- Video Editor: Find clips drops its results and asks you to search again when the transcript or audio track changes, instead of offering clips cut from the old words.
+- Video Editor exports no longer fail with "A timeline clip ended before its planned audio duration" after a cut that keeps the end of a recording whose audio stops slightly before its video. The missing tail now plays as silence.
+- Pause cleanup only proposes stretches where the audio is quiet. A gap in the transcript that contains speech is no longer offered as a silent section, and the "Transcript gaps" mode is gone. The transcript view marks such gaps as untranscribed speech.
+- Transcription reports when detected speech has no text ("18 s of speech has no text") instead of showing success.
+- Transcript words and captions no longer carry Whisper's leading spaces, so corrections and exported captions have single spaces.
+- SRT and WebVTT files can be imported from Import media or the transcript panel. They line up with the selected clip, or start at the beginning of the sequence.
+- Embedded subtitles from a file that is not on the timeline are added at the playhead instead of failing.
+- Video Editor: Repeats still finds a repeated start after filler or pause cuts split the take.
+- Video Editor: a word deleted in the Speech script always stays visible struck through, with Restore, even when the cut clipped its edge.
+- Video Editor: caption and title previews load their font before drawing, so a reopened project shows the same captions as the export.
+- Video Editor: "Lines: 2" captions break lines to fit the caption box, so the export never shows a third line.
+- Video Editor: Generate (AI voice and music) moved to its own tab under Media, and Editor settings has a Models page listing downloaded models, linked from every model picker.
+- Video Editor: when the Assistant is unavailable it says why, offers the next step (plans, configuration or retry) and hides the prompt box.
+- Video Editor: lazily loaded panels show a skeleton while loading and a retry when loading fails; transcription shows "Finishing the transcript" instead of sitting at 100%.
+- Video Editor: each line of a two-line text template (Lower Third, Speaker) can be a template field, from a Template field switch in the Text section or the layer menu, which now says why a layer has no fields. Agents get `template.addField` and `template.removeField`.
+- Video Editor: each applied motion preset has Easing and Length controls in the Animate tab, so an Overshoot slide-in takes two clicks. Agents get `motion.retimePreset`.
+- Video Editor: the motion presets panel uses the editor type scale, shows each preset as a glyph that plays on hover or focus, and adds a preset as a separate layer with Alt-click instead of a second button per tile.
+- Video Editor: Fit in the keyframe sheet frames the keys, short animations open framed, and the sheet shows only animated properties when the clip has keys.
+- Video Editor: the Color page clip row shows one graded thumbnail per clip with its number and start time, and Shift or Cmd-click selects several clips so a look or pasted grade reaches all of them.
+- Video Editor: Looks preview the frame under the playhead, a look sets Primaries Temperature and Tint instead of adding a second hidden Temperature control, empty scopes say why, and color controls keep a readable width with sentence-case labels.
+- Video Editor: the timeline ruler shows frames when zoomed in past one label per second, text clips keep Frame among the visible sections, Appearance summarises the clip opacity instead of the animated value, caption files are named after the project, the cleanup button names what it removes, and Safe area sits above the caption styles.
+- Video Editor: Repeats finds a repeated sentence even when transcribed word timings overlap by a few hundredths of a second.
+- Vertical and 4:5 projects show 9:16 and 4:5 instead of raw pixel sizes.
+- Video Editor: fade handles, the linked-sync offset badge, level meters, scope overlays, on-canvas guides and the source waveform follow the light and dark editor themes.
+- Video Editor: Left and Right step the playhead one frame (Shift: ten) after selecting a clip instead of moving the clip. Press Enter on a focused clip to move it with the arrow keys.
+- Video Editor: combined clips draw the waveform in a band below the filmstrip instead of over it.
+
+### Security
+
+- Update gorilla/websocket, used by the Discord integration, to fix GO-2026-6278, a weak random number generator for WebSocket mask keys.
+
+### Changed
+
+- Analytics opens with one answer, such as "LinkedIn led visibility with 3.8K, ahead of X at 1.2K", over one line with the date range in your language, the account and post counts and how much was measured.
+- Each network keeps one color in every chart, legend and the Data notes, and Audience now groups followers by network.
+- Account performance is a sortable table that follows the selected tile and marks the leader. Insight cards without a finding are hidden, and unmeasured values show "-".
+- Chart labels use the interface font in sentence case, the loading skeleton matches the page, and on phones Export and Refresh share one menu.
+- The export dialog keeps one filled action, explains YouTube terms in a footnote and shows every account as included when "All accounts" is checked.
+- Messages: the inbox opens on unread conversations. When none are left it says you're all caught up and offers Show all conversations.
+- Media library: the search box is labelled Search media.
+- Workflows: the canvas zoom and fit controls share one toolbar.
+- Icon-only buttons across the composer, calendar, inbox, Media, Templates, Automations and the sidebar now show their name in a tooltip, with the shortcut where one exists.
+- Disabled actions say why on hover, for example why Add media or Publish is unavailable.
+- Status dots and glyphs, such as unread, paused or a workflow step's result, name their state on hover.
+- Run failures read as sentences and link to the fix, such as the AI setup guide or Accounts.
+- Publish changes is disabled until the workflow has unpublished changes, and the editor shows when saved changes are not yet published.
+- `/automations` opens Automations, whose tabs are now links, so Back and shared links keep the tab.
+- Node cards summarize their setup, saved default step names follow the reader's language, and the node picker leads with content steps and hides comment actions outside comment workflows.
+- Templates are grouped into publishing, comment replies and reposts with readable repost descriptions.
+- The schedule trigger offers fixed intervals from every 15 minutes to every week.
+- Settings, Inbox, Analytics, Grow, Posts, Media, Studio, Accounts and Automations drop the explainer lines under headings, controls and empty states. Labels carry the meaning; only state, problems you can act on, and provider or legal notices remain.
+- Accounts no longer show each account's CLI shortcut on its card. It stays under Developer shortcut in the account details.
+- Error pages show a title and recovery actions without a repeated description.
+- Icon buttons, account avatars and truncated names on these pages show the shared tooltip instead of the browser's native one, and Studio cards explain each tool on hover.
+- Editing a scheduled post shows when it goes out next to Save changes. Pick a new time with the same Schedule dialog, or use the menu to publish now or move the post back to drafts. The preview shows the scheduled time instead of "Now".
+- "Queue next slot" names the slot it will use, for example "Queue · Tomorrow 09:00".
+- A new post no longer preselects destinations that need media, such as YouTube, while the post has none. The destination picker marks them "Needs a video" or "Needs media".
+- A blocked primary action stays focusable and lists what stops it. Activating it takes you to the first problem, and Publish now and Schedule in the menu say why they are unavailable.
+- Threads show every post in the X, Threads and Bluesky tabs and in the side preview. Networks that join a thread into one post say so in one line. Thread posts are numbered, and Cmd or Ctrl+Enter adds a post (add Shift to queue or save).
+- The side preview has a network picker and follows the open destination tab, so the editor column no longer jumps.
+- Destination tabs scroll with faded edges and arrows instead of clipping. Accounts with the same handle show their network. Each tab's issues appear in its accessible name, in a tooltip and in a notice inside the tab.
+- When an edit on All does not reach a customized destination, a notice says so and offers "Apply too" or "Keep separate".
+- The media picker's Library tab uses one row with search and a Filters menu.
+- The documentation has a new look: a task-first home page, section landing pages with demos and screenshots, numbered steps, callouts, cards and a calmer reading rhythm in light and dark.
+- Documentation sections now follow how you use OpenPost: Guides, Video Editor, Image Editor, Automations, AI assistants, Developers, API reference, then Self-hosting. On phones, the menu switches sections.
+- Documentation search ranks user guides above API and assistant pages, shows popular pages before you type, and suggests pages when nothing matches.
+- The Image Editor and Video Editor share one header. The design or project name opens its menu (Rename, version history, export and the rest), and double-clicking the name renames it in place. The Video Editor gains Edit, Clip, Timeline, View and Help menus. Edit and Color sit as tabs in the middle of both headers. The Assistant opens from the header in both editors, and the save state is a quiet icon that shows words only when something needs attention.
+- Ideas checks whether this server can write with AI before showing the form. When it can't, the page says so plainly, links to the setup guide and offers to write a post instead, rather than failing on Generate with an engine name.
+- A disabled Generate button now says what it needs, several post options no longer show several filled "Use this post" buttons, and the builder is called Ideas everywhere.
+- Ideas errors explain the problem in plain words instead of showing server text.
+- The Image Editor Add panel is titled "Add", shows short source labels that fit, uses one close control, searches as you type, and shows an explicit Replace selected image toggle.
+- Image Editor layers show distinct icons for rectangles, rounded rectangles, ellipses and lines.
+- The Image Editor start page and the templates gallery drop their helper sentences, so formats and templates lead.
+- Image Editor export shows the format and size without byte counts, GIF limits or destination descriptions, and the resize dialogs drop their explanations.
+- The brand kit settings and the editor's Brand section show section titles without descriptions.
+- Image Editor panels and dialogs drop helper sentences and revision numbers; tool hints and disabled reasons stay available to tooltips and screen readers.
+- The Text tool places text where you click and opens it for typing with the placeholder selected, so typing replaces it. Text is white over dark pixels. Tool shortcuts stay off while you type, Enter edits the selected text, and text layers are named after their first words until you rename them.
+- Image Editor icon buttons show tooltips with their shortcuts. More actions appears only below desktop width, where the menubar is hidden, and Send feedback moves into Help.
+- The Image Editor mirrors its panels and menus in right-to-left languages; the canvas stays left-to-right.
+- Help lists only commands that have a shortcut, grouped by menu. The View menu item is now "Properties panel".
+- Background removal shows its progress over the canvas instead of pushing it down, and ends with a toast that offers Undo.
+- Image Editor: the start screen and the composer's Design an image screen share one layout, with template search, featured templates including the carousel, and Show all templates in both.
+- Image Editor: tooltips name every icon-only control with its shortcut, say why a tool or align action is unavailable, explain blend modes, export formats and color tools, and show the full text of cut-off layer, design and template names.
+- Inbox comments are compact rows, newest question first, with Reply and Like beside each comment and the other actions in a menu. Unread comments carry a dot, and an Unread or All switch sits beside search so the current view is always visible.
+- A sent reply now shows under its comment, first as sending and then as replied, and the toast names the network.
+- Inbox errors explain the problem in plain words instead of showing server text.
+- Finished background jobs are now pruned hourly: completed jobs after 30 days and failed jobs after 90 days, measured from their last run. Pending and running jobs are never pruned, and posts, destinations, lifecycle events and delivery receipts keep their own history. Operators who need longer job history should export it before upgrading.
+- Background jobs now record when they were created, and `GET /api/v1/jobs` returns it in `created_at`. Cursor pages of the job feed skip the total count and report `X-Total-Count: 0`; the first page still reports the total.
+- The Media Library keeps search, one View menu (favorites, sort, layout, more filters) and Select on one row at every width, and search filters as you type.
+- Tags appear as chips above the library and on each tile. Active filters show as removable chips.
+- Tagging works from one picker that finds or creates a tag, for one item or a whole selection.
+- Files dropped anywhere on the Media page upload at once, and closing the upload window asks before it stops unfinished uploads.
+- Delete moves media to Trash at once with Undo instead of asking first.
+- The list layout is a compact table with type, size, dimensions, tags, use and date, and its name, size and date headers sort the list.
+- Media details add Use in post, Replace file for unused media, and previous and next (also with the arrow keys).
+- In selection mode, Cmd or Ctrl+A selects every item on the page, Shift-click selects a range and Escape stops selecting.
+- Stock search appears in the upload window only when a provider is configured, and otherwise explains who can add one.
+- Every menu shares one opaque surface, one row height, aligned icon and text columns, and one shortcut format: ⌘ ⌥ ⇧ glyphs on macOS and Ctrl+Shift+K elsewhere.
+- Menus fit the screen: they flip when there is no room, scroll only as a last resort, and open submenus toward the reading direction in Arabic.
+- On phones, More opens as a sheet from the bottom edge, and tapping the Workspace name at the top switches Workspaces.
+- On phones, the on-screen keyboard gives the composer the screen: the bottom navigation and header rows step aside while you type.
+- Below 1280 pixels wide, Preview in the composer opens in a sheet beside or under the post instead of a new browser tab, and phones get a Preview button.
+- Notifications open on the list itself. Temporary mutes live only in Notification settings, the header says "Mark all read", and "Delete all" sits beside the read filter.
+- Each notification shows its own icon, with failures in red and account problems in amber, and a title that opens it. The page and the bell use the same timestamps, and the bell now offers the notification's own action, such as Reconnect or Retry.
+- A suggested weekly pattern fills only the chosen days and asks before replacing existing posting times.
+- Posts (Scheduled) and Calendar link straight to the posting schedule.
+- Failed posts lead with the reason. Validation failures offer "Edit and retry", each failure group has one action, and engine codes move to the diagnostic report.
+- Published and failed post pages show real account avatars, show the post text once, link to each live post and keep secondary actions in one menu.
+- The calendar's month chips keep the time and icons visible, and the week view fits all seven days, shows a short time-zone name and opens at the current hour. List, Grid and Calendar keep the view switch in the same place.
+- Opening a prompt starts a new post with the prompt shown above an empty editor. Its example stays folded away and never becomes your post text.
+- Prompts is titled Prompts, shows categories in sentence case, and adds search and a Your prompts filter instead of a Built-in label on every card.
+- Voice profiles open on a list of voices with the default marked and the accounts that use each one, with New voice in the header.
+- The composer shows the voice its AI writes in next to Ideas and lets you switch voice there.
+- Screenshot templates (messages, group chats, receipts and status pages) now render on the server, so web, mobile and Workflows produce the same image. The preview updates as you type and keeps the last image on screen while the next one renders.
+- Workflow and MCP post builds now finish planned screenshot templates and memes themselves instead of leaving the draft waiting for an image.
+- Text card previews render about 25 times faster and keep the current cards visible while you type.
+- Meme previews render 4 to 13 times faster.
+- The Video Editor exports MP4 (H.264) by default. It uses the hardware encoder where one is available and is accepted by every supported network.
+- Each settings page shows its own title, and the browser tab names the page.
+- Settings forms that hold names or credentials share one save bar. It appears only when something changed, offers Discard, and says why Save is unavailable.
+- General shows field errors under the field, puts name and color side by side, and explains up front why the workspace cannot be deleted yet.
+- Server validation messages read as sentences.
+- Settings > Preferences holds light and dark mode, language, landing page and sounds; Profile keeps only who you are.
+- Notifications, posting schedule options and queue reminders save as you change them, with a quiet "Saved" status. Queue reminders moved next to the posting schedule.
+- Temporary mutes use a duration instead of a date field.
+- Appearance is one page under Workspace with themes and app branding. Picking a theme card selects it, and one Apply action uses it.
+- Built-in themes named after companies have new names. Saved choices keep working.
+- Members shows each person's name, picture and role in one row with a menu for access changes. The last active admin can no longer be demoted, deactivated or removed from the list, and the page says why.
+- Invitations validate the email under the field and show "No pending invitations" when there are none.
+- Settings copy uses lowercase "workspace", "organization" and "owner" mid-sentence, says "audit log" and "events" instead of "evidence", and drops engine terms such as "UserInfo" and "Opaque user ID".
+- Ownership separates transferring ownership from deleting the organization, says why Nominate is unavailable, and keeps the workspace selected.
+- Single sign-on checks the provider form and domain under the fields, explains why Add domain is unavailable, and saves the access policy through the save bar.
+- Settings errors read as translated sentences; server validation messages stay visible.
+- Accounts: connect dialogs check each field under it instead of browser bubbles, provider icons line up, account chips are readable, and the extra "Create a post" button is gone.
+- Organization audit puts its filters in one popover with a workspace picker, shows results first and moves the privacy note below them.
+- Security opens with one sentence about two-step sign-in instead of a log-style summary, and its expandable sections share one style.
+- Tooltips now wait a moment before the first one opens, then open at once as you move along a toolbar. They can carry a short explanation under the control's name, so screens stay free of helper text while the context is one hover away. Both editor headers use them for the Assistant, save state, Undo and Redo.
+- REST errors are problem details with a stable `code`, such as `not_found`, `validation_failed`, `workspace_access_denied` or `workspace_role_required`. Upload, avatar and backup routes outside the typed API now answer with the same `application/problem+json` shape and keep their `error` member for older clients. Workspace access messages are the same on every route.
+- MCP tool failures are now tool results with `isError: true`, a readable message and a JSON block that carries the same stable code, so assistants can explain and recover. JSON-RPC errors are reserved for malformed requests, unknown tools and arguments that do not match a tool's schema.
+- Studio opens with your recent designs, videos and template drafts, gives Recorder its own icon, and links the Brand kit.
+- Image Editor, Video Editor, Quick trim and Recorder share one header with the tool name, language and Back to Studio, and both editors use the same format cards with size and ratio. The Image Editor's main action reads New design.
+- Templates is the one home for Image Editor designs, screenshots and memes, in underline tabs; the Image Editor shows four starter templates and links to the rest. Your template drafts show a preview and when you last edited them.
+- Agent requests reach the open editor through long polling, so a simple read takes tens of milliseconds instead of about half a second.
+- `editor_sessions` names each project, its storage and revision, and drops closed tabs within seconds. Agent history shows when a person undid the agent's change.
+- `timeline_inspect` lists tracks from top to bottom with V1 and A1 labels and track targets, and `library_search` pages beyond 30 results.
+- The Video Editor drops helper sentences under panels, sections and controls: the inspector, Speech, Generate, Scenes, Quick trim, the recorder, voiceover, editor settings, keyboard shortcuts and the Assistant panel now let their labels speak. Model download sizes appear only as one short line right before a download.
+- AI voice choices are named by what they speak ("English", "31 languages") instead of by model name.
+- The Video Editor export dialog now states the outcome in plain words ("Instant export · about 1 s" or "Export · about 12 s"). Why a full render is needed stays behind Details, and moving cuts slightly to make an export instant is one small link.
+- The export dialog lists problems only when something fails. Passing checks, preset descriptions and In, Out and Duration for the whole timeline are gone.
+- Finished-export toasts and the export queue show the format and size ("MP4 · 1080p") instead of codecs, frame counts and render internals.
+- Video Editor: timeline toggles (snap, linked selection, skimming) show a quiet tinted pressed state instead of a filled one.
+- Video Editor: the clip EQ reads "Flat" and hides its bypass switch until the EQ changes anything.
+- Video Editor: track headers show only the V1 or A1 badge for default track names, and a renamed track's name next to it.
+- Video Editor: the voiceover button in the transport uses a neutral microphone instead of a red record icon.
+- The Video Editor header is calmer: back, the project title as the project menu (rename, project settings, version history, duplicate, export project file, send to OpenPost, view and layout options, keyboard shortcuts, editor settings and feedback), one status chip, Undo, Redo and Export. The More actions menu, the Edit, Color and Motion switcher and the separate clean-up and exports buttons are gone; Alt+1, Alt+2 and Alt+3 and the project menu still switch pages, and Esc or Back to edit returns from them.
+- One status chip reports saving, background tasks with progress and Cancel, failures, and an agent only while one is editing the project.
+- Panel and timeline sizes follow the window: the media panel, inspector and timeline are remembered as proportions for laptop, desktop and large screens, the preview keeps at least 40% of the width, and the timeline shows at least four tracks at 1280x800. Docking is two checkboxes, with layout presets and Reset layout.
+- In right-to-left languages the panels mirror while the timeline, ruler and transport stay left to right.
+- The Video Editor opens faster: its export dialog, settings, recorder, cleanup, version history, Color and Motion workspaces, keyframe tools and every gallery except Media now load when first used, and the text-to-speech runtime loads only when a voice is generated.
+- Video Editor keyboard shortcuts, menus and the connected agent now run the same editor commands, so a shortcut acts on the focused surface (source monitor, transcript, keyframe editor) and otherwise on the timeline, and typing in a field never triggers an edit.
+- A single click on a Video Editor media card selects it; a double click or Enter opens the source monitor. Panels show placeholders while they load, clips show a quiet dithered filmstrip placeholder until frames are ready, and timeline toolbar toggles use a neutral "on" state so Export stays the only accent.
+- Quick Cut is now part of the Video Editor. Quick Cut links open Quick trim, and saved Quick Cut projects open as editor projects with their cuts, disabled segments, markers, transcripts and track choices.
+- Send to OpenPost uses the export dialog's settings and shows its upload progress in the header.
+- Every Video Editor browser (effects, transitions, text, elements and scenes) is now the same gallery: one search, section chips, a favorites chip, poster thumbnails with one live preview on hover, a star, arrow-key navigation and a tooltip that says what a click does ("Apply to talk.mp4" or "Add at 0:12").
+- Elements is one scrolling gallery with Shapes, Backgrounds, Stickers, Animations and Timers. Text is grouped into Titles, Lower thirds and Callouts with "Add text" first. Effects and Transitions are two tabs, and Transitions shows twelve common transitions first with "Show all".
+- Library is no longer a separate panel: favorites are a filter in every gallery and saved items appear at the top of the gallery they belong to.
+- The nine Iris transitions are now one Iris with a Shape option, and the five shape reveals are one Shape reveal. Existing projects convert on open.
+- The CSS "Basic" effects are now their GPU equivalents everywhere, including existing projects, the inspector and the editor agent.
+- Media cards show the duration on the thumbnail, a waveform for audio, and one "..." menu (also on right-click) with Info, Rename, Relink, Enhance and Delete. Stock appears only when a stock provider is configured.
+- The video editor start page shows a poster frame for each project.
+- Video Editor: inspector sliders use a lighter editor slider, so selecting a clip in a large project opens its settings faster.
+- Video Editor: the inspector has two tabs, Edit and Animate. Effects is a section of Edit. Sections are grouped by what most people need: essentials open, the rest collapsed with a one-line summary, and an Advanced drawer.
+- Video Editor: every inspector value uses the same control row (drag, type, arrows, reset), with units in the field, and a drag records one undo step.
+- Video Editor: selecting several clips edits all of them, says "Showing settings shared by N clips", and shows "Mixed" where values differ. Audio effects, ducking and noise reduction no longer change only the first clip.
+- Video Editor: the audio mixer shows a channel strip for every track that carries sound, including video tracks with a voice.
+- Video Editor: fades from black sit next to opacity, text style chips own stroke and shadow, and each item type has one corner radius. "Create voice from text" moved to the text section's menu.
+- Video Editor exports of untouched cuts, including several cuts and joins of files recorded with the same settings, now copy the original video and audio instead of re-encoding them. With a music bed or edited audio, the video is still copied and only the audio is re-encoded. The export dialog says which path it will take.
+- Rendered exports aim for the source bitrate within each quality preset, so a re-encode is no longer larger than the recording it came from.
+- Video Editor: one keyframe editor for the Edit timeline, the Color page and compositions. It opens as a sheet under the tracks (Keyframes button or Shift+K) with sheet, graph and split views, value fields and previous, add and next key buttons on every property, marquee selection, drag to move keys, Alt-drag to scale their timing, double-click to add a key, and a Record switch that keys every value you change.
+- Video Editor: easing is one set of twelve named curves (Linear, Hold, Smooth, Ease in, Ease out, Snappy, Anticipate, Overshoot and four springs) plus a custom curve and saved curves, picked from a thumbnail grid that applies to every selected segment. Existing projects keep their exact motion.
+- Video Editor: the Color page has a full-width clip navigator with graded thumbnails and a scrubbable playhead, labelled palette tabs, Copy grade, Paste grade and Looks with real graded previews in one header, keyframes beside the controls instead of over them, keyframe buttons on the wheels and balance fields, a square curves plot, compare controls over the viewer, and scopes with Wave, Parade, Vector, Histogram and All. Up and Down move between clips.
+- Video Editor: Qualifier, Window and LUT show their controls right away and apply on the first change.
+- Video Editor inspector values share one control row: drag the label or the field to scrub (Shift for bigger steps, Alt for finer ones), type and press Enter, or press Esc to cancel. Units sit inside the field, numbers follow your language's decimal separator, and a reset arrow appears only when a value differs from its default.
+- Video Editor inspector sections remember whether they are open on this device.
+- The Video Editor timeline, keyframe editor, value graph and easing editor follow the light and dark theme.
+- Video Editor messages appear bottom right above the inspector instead of over the timeline, and errors explain what went wrong in plain language instead of technical text.
+- Video Editor: every icon button, status glyph, cut-off name and disabled control now has a styled tooltip with its name, shortcut or reason, and effects, blend modes, easings and editing terms carry a one-line hint. Export is the only filled accent; Play and Save animation are quiet.
+- Video Editor: the Motion page and its second timeline are gone. Compositions, including existing Motion compositions, open as nested sequence tabs in the Edit timeline (double-click the clip, or Open sequence), where their layers are ordinary tracks edited with the same tools, inspector and keyframe sheet. A "Back to" breadcrumb in the sequence switcher returns to the sequence it was opened from.
+- Video Editor: "Nest selection" replaces "Create compound clip" and the Motion composition commands. A nested sequence is transparent wherever it has no content, so the tracks below stay visible. The Animate tab's "Animated scene" card nests the selection and opens it.
+- Video Editor: "Add controller" is in the timeline's empty-space menu, and the inspector's Advanced drawer sets a clip's transform parent.
+- Video Editor: an open nested sequence shows and edits its own canvas size and background in the inspector.
+- Video Editor: projects last left on the Motion page open in Edit.
+- Video Editor: dragging the playhead, skimming the timeline and scrubbing the source monitor now show a continuous stream of frames instead of freezing until the pointer stops.
+- Video Editor: preview proxies for 4K and other heavy footage are kept between sessions, so reopening a project no longer re-encodes them.
+- Video Editor: playback, clip selection and dragging stay responsive on long timelines; the inspector and transcript no longer redraw on every frame during playback.
+- Quick trim is now a focused trim view: the source monitor, the range list and one Export. Export copies the trimmed video at once, without a dialog, when no re-encoding is needed; "Export options" opens the full Export dialog.
+- Video Editor: ripple trim is an opt-in Ripple edit toggle in the timeline toolbar and only moves clips on the trimmed track. Alt-drag a trim to turn it off for one edit.
+- Video Editor: the trim preview labels its panels Ends at, Starts at and Gap instead of OUT, IN and GAP.
+- Video Editor: Frame offers Fit with blur, which fits the clip and fills the frame behind it with a muted, blurred copy. Choosing it again does not add another copy.
+- Video Editor: media bin video cards show a poster frame, newly placed clips are selected, and clip inspector hints use the shared tooltips.
+- Video Editor keyboard shortcuts open in their own dialog, from the project menu or with `?`. It shows a full keyboard with Shift, Cmd and Option layers, keys colored by group, a selected-command card with record, unassign and reset, dense rows with search and custom and conflict filters, and preset import and export.
+- Editor settings keep one size across tabs, use flat rows, link to app Settings for the language and reset one section at a time. Interface sounds are off until you turn them on.
+- Transcripts now belong to the source media. Transcribing a clip adds to that file's transcript, the transcript panel reads from it, and deleting the caption layer no longer removes the text. Correcting words updates the transcript and the caption layers made from it, keeping their bold, italic and alignment. Older projects keep working from their caption layers.
+- Editor settings > Models is the one list of downloaded models. It shows what each model is for, its real size or the size of its first download, total storage, and Remove all. Feature panels no longer embed their own model lists; transcription shows a one-line size note before the first download.
+- Transcription defaults to Whisper Base and no longer offers Whisper Tiny.
+- Clip context menu > Enhance holds Clean voice, Remove background noise, Split at scene changes, Upscale and Smooth motion. Upscale and Smooth motion render an enhanced copy into Media and move the clip onto it, keeping its trim and crop. They are no longer in the media library's tile menus.
+- Music clips have a Beats submenu with Detect beats, Cut on beats and Sync clips to beats. The timeline toolbar's Beat markers panel is gone; beat detection reports in the task list.
+- The "Clean up recording" dialog and the inspector's Transcript tab are gone; their work happens in the Speech panel. Caption style in the inspector uses the editor's standard rows and no longer scrolls sideways.
+- Repeated takes are found when a sentence is said again after a short aside, such as "let me say that again".
+- The Video Editor start page has one New video button, format cards, and a single list of cloud and on-device projects with their format, length and storage. Every project has the same menu: open, rename, project settings, duplicate, keep offline, export project file, move to OpenPost and move to trash with Undo.
+- New videos are created from one dialog that asks for a name and format and remembers where you save. Cloud projects keep the name you type.
+- Project settings (name, format and background) use the same format picker on the start page, in the editor's project menu and in the canvas panel.
+- Video Editor: when a ripple delete also cuts a clip on a sync-locked track, such as a music bed, a notice names the clip and how much was removed, with Undo.
+- Video Editor: published controls are now Template fields. Inside a nested sequence, a text layer's text and color and a shape's fill and stroke color become template fields from the layer's ⋯ menu > Template field; the sequence's inspector lists, renames and removes them. Each instance of the sequence shows its template fields with per-instance overrides marked by an orange dot, a reset arrow per field and Reset all overrides.
+- Video Editor: new projects and sequences start with one visual track (V1) and one audio track (A1). Placing, dragging, pasting, source monitor edits and agent inserts share one placement rule: the targeted track first, then V1 for video and A1 for audio, stacking b-roll above the talking head instead of hiding it underneath.
+- Video Editor: source monitor edits create the same clip as Place, a video clip that carries its own sound, instead of separate linked video and audio clips.
+- Video Editor: agents can omit `track_id` on `media.insert` to use the placement rule.
+- Video Editor: the timeline toolbar is one row with the sequence switcher, visible Select, Blade and Trim tools with a hint chip, split, ripple delete, snapping, linked selection, audio skimming, markers, mixer, keyframes and zoom with a one-click Fit.
+- Video Editor: track headers show V1/A1 badges that set the target track, always-visible state icons, and dim hidden or muted tracks with a dither pattern. The track menu sets the height and adds tracks above or below.
+- Video Editor: the pointer position on a clip edge chooses trim, ripple or roll without switching tools, with matching cursors and a hint.
+- Video Editor: the first clip on an empty sequence zooms the timeline to fit.
+- Video Editor: the clip menu is grouped as Edit, Clip, Audio, Enhance and Arrange, adds Paste and Duplicate, and Arrange > Repeat… places 1 to 100 copies of the selection with a gap and an optional end boundary.
+
+### Deprecated
+
+- `POST /publication-builds/{id}/commit` is deprecated. Commit the alternative you chose with `POST /publication-builds/{id}/options/{option_id}/commit`.
+- `GET /diagnostics/config` is deprecated. Read `GET /diagnostics/public-config`, which returns the same switch without a token.
+- Both keep working for at least 90 days and two stable releases. See [Move off deprecated operations](https://openpo.st/docs/automate/api/reliability#move-off-deprecated-operations).
+
+### Removed
+
+- Video Editor: "Retime 0.9x", the 17-preset and easings.dev curve lists, and the per-property auto-key "A" buttons.
+- Video Editor: expressions, property links (pick-whip), separate X/Y dimension lanes, live behaviours (float, breath, shake, sway, spin) and their Bake action. Opening an older project bakes them into ordinary keyframes over each clip's range, so it looks the same and stays editable in the keyframe editor. Motion presets, applied motion layers and text motion stay.
+- The Video Editor no longer converts FreeCut project files. OpenPost projects from every earlier version still open and upgrade as before.
+- Auto-split at scene changes is now a single action. It always uses the frame-by-frame detector and confirms cuts with the local scene model only when that model is already downloaded, so splitting never starts a model download. The Fast and Detailed choices are gone.
+- The MOSS voice list no longer offers a voice imitating a real public figure. A saved choice of that voice now generates with the default MOSS voice.
+- The Video Editor no longer offers the MOSS Nano voice engine. Kokoro and Supertonic remain, and a saved MOSS choice falls back to Kokoro.
+- Upscale no longer asks for a footage type. The Animation and 3D render variants are gone; every upscale uses the general model.
+- AI scene captions no longer add a subtitle layer of scene descriptions. Scene descriptions stay available for scene search, and existing scene-caption layers become plain subtitles that keep their text and timing.
+- The CLAP filler-confidence model (164 MB) is no longer downloaded; fillers come from the transcript. Its cached files are removed when you open **Models**.
+
+## [7.42.5] - 2026-11-22
+
+### Fixed
+
+- Mastodon authorization-code exchange now checks instance readiness using the registered instance URL when the request supplies only the server name.
+- Custom AI gateways that reject numeric and array bounds in strict response schemas, including Anthropic's OpenAI-compatible endpoint, now receive those bounds as schema descriptions.
+- Discord and Telegram messages that contain a link keep their channel, chat and mention settings, so the composer no longer reports `channel_id is not supported for Discord message` or hides the destination settings after a link is added.
+- Threads text length now counts one per character and counts only emoji by their UTF-8 bytes, as Meta documents, so Japanese and other non-ASCII posts are no longer rejected as `text_too_long` at about a third of the 500-character limit.
+- The YouTube integration setup guide in the documentation now displays the YouTube title icon.
+
+## [7.42.2] - 2026-11-16
+
+### Fixed
+
+- Facebook Page photo posts, multi-photo posts, and photo stories now send the authored image alt text to Facebook.
+- Removed the stale "All channels" Social Set that the 3.0 upgrade created beside Select all. Its membership froze at upgrade time, so channels connected later were silently excluded; edited sets keep their saved name, defaults, and membership.
+- Deleting a Social Set works for legacy IDs that contain a colon.
+
+### Added
+
+- The mobile app supports securely stored custom proxy headers for self-hosted servers, including connection checks, sign-in, uploads, and media previews. Configure them under Advanced during setup or Proxy headers in the workspace menu.
+- Hover the character counter or open "Issues to review" when a post is over its limit to shorten it with AI. The edit keeps the meaning and wording where it can, and a toast (or Ctrl+Z / Cmd+Z) undoes it.
+
+## [7.41.6] - 2026-11-14
+
+### Fixed
+
+- A failed automatic alt-text generation no longer raises a page alert that can cover composer controls. The media editor shows the failure with a Try again action.
+- Updated SvelteKit to address a security advisory affecting malformed rewritten paths.
+- Bluesky direct messages now reach the account's own PDS. The bsky.social entryway answers chat requests with "Method Not Implemented", so Bluesky-hosted accounts never collected messages.
+- Message collection stops retrying when a provider refuses access (HTTP 403) or does not offer chat for the account (HTTP 501). The account shows a clear status, OpenPost checks again daily, and these refusals no longer add failed job records.
+- Grid view on Posts gives post text the full card width instead of one word per line.
+- The Posts Failed tab lists only delivery job records; Inbox collection failures stay in Inbox.
+- The schedule dialog explains the actual blocker, such as choosing an account, instead of always asking to connect a destination.
+- Media details show MP4 containers as `mp4` and link each post that uses the file.
+
+### Removed
+
+- The Home page and tab are gone from the web app, the phone navigation, and the native app. Opening OpenPost now lands on Posts, and the personal landing preference offers Posts or New post. The full setup checklist that lived on Home is replaced by the next-step line in the composer.
+
+### Added
+
+- Maintained umbrelOS App Store packaging with persistent local storage, independent per-install session and encryption keys, public URL settings, and provider callback and media access through Umbrel's gateway. Official store availability is subject to Umbrel's review.
+
+### Changed
+
+- Ideas is a full page. A build keeps running when you leave the page and can be resumed from any screen.
+- The sidebar shows the next scheduled posts with their count and time, in one navigation list.
+- Inbox pages share one Collection issues control and one search plus Filters row. Features you turned off are no longer counted as issues, and Reviews and Comments have their own empty states.
+- Settings navigation has icons and clearer groups. Instance configuration rows stack on narrow panels and keep environment variable notes quiet.
+- Billing leads with the current plan and usage; payment actions sit together with a quieter cancel action.
+- Notification settings list events first, choose the digest timezone from a list, and keep temporary mutes after the form.
+- Account pickers use one Select all checkbox.
+
+## [7.40.2] - 2026-11-13
+
+### Added
+
+- Self-hosted AI gateways can use `OPENPOST_AI_BASE_URL` with `OPENPOST_AI_API_KEY` and their model settings for post generation, image alt text, meme suggestions and workflow decisions. Custom endpoints omit OpenRouter-specific routing and attribution. Legacy `OPENROUTER_API_KEY` and mounted-secret settings remain supported as fallbacks. (#508)
+
+### Fixed
+
+- Server and CLI builds use Go 1.27.4, fixing the standard library HTTP vulnerability GO-2026-6859.
+- CI retries transient media-tool downloads and waits for SQLite write locks in the Messages recovery fixture.
+
+### Changed
+
+- The mobile app uses the current compatible Expo patch versions.
+
+## [7.39.0] - 2026-11-10
+
+### Added
+
+- Admins can require client review for every post in a workspace (Workspace settings > Client review). While it is on, scheduling, publishing and provider writes refuse any post whose current version has no client approval, including posts created through the API, CLI, MCP and Workflows, and automatic reposts are disabled. Enabling it requires client reviews on the deployment (`OPENPOST_CLIENT_REVIEWS_ENABLED`); disabling it requires a signed-in browser session, so API and CLI tokens cannot turn it off. `GET`/`PATCH /workspaces/{id}/settings` and the app bootstrap expose the new `require_client_review` field.
+
+### Fixed
+
+- The `video_edit` and `image_edit` MCP tools no longer advertise `"required": null` for actions without required value fields (`text.style`, `item.transform`, `page.add`, `page.duplicate`, `page.delete`). MCP clients that validate tool schemas, such as Claude Code, rejected both tools and did not load them.
+- The workspace timezone picker now lists every IANA time zone the browser supports, including Atlantic (America/Halifax) and Newfoundland (America/St_Johns) time. A zone saved through the API stays selectable even when the browser lists it under another name.
+- SQLite upgrades no longer stop at migration 171 because of unrelated historical foreign-key violations in sync-state tables. The engagement table rebuild still validates its own foreign keys and incoming references, preserving existing data.
+
+## [7.38.6] - 2026-11-08
+
+### Fixed
+
+- The Video Editor preview unlocks its audio on the first pointer interaction, so playback started after a preview click keeps sound when the browser has suspended the shared audio context.
+- Feedback, diagnostics and meme requests accept bodies up to their documented limit exactly; the previous allowance of one extra byte is gone.
+- Small account avatars keep one initial so the platform badge no longer covers the second letter.
+
+### Changed
+
+- Interface sounds use the new cuelume cue set. Signature, Velvet and Crisp now map to cuelume's warm, trackpad and mechanical materials, and each sound follows its interface job: selecting, confirming, closing, toggling on or off, deleting and errors.
+- The server is built with Go 1.27.3 on Alpine 3.24.4, with refreshed Go and JavaScript dependencies.
+- Analytics is redesigned around dithered charts: stat cards carry their recent trend, daily visibility and engagement stack by network, followers show the account-wide total over time, the audience donut spotlights an account from its legend, and a network profile compares every network with the strongest one on each measure. Account rows show a follower trend.
+- Charts can be inspected from the keyboard with a live readout, and every chart keeps an accessible data table. Themes without the dither decoration draw flat fills in their own chart colors.
+- Instance administration trends use the same dithered bar charts.
+
+## [7.37.2] - 2026-11-05
+
+### Fixed
+
+- Facebook Reels retain their video ID after publishing, so comments and video analytics use the correct Meta object. Pending Reel publishes also recover correctly from existing checkpoints. Previously published Reels with an incorrect stored ID still need their identity corrected.
+- Keep every channel in the public navigation menu reachable on shorter desktop windows with a bounded, scrollable panel.
+- Nightly and manually started package checks compare SDK, CLI, and n8n changes against the latest published release instead of failing with an empty comparison revision.
+- Updated the mobile app to the compatible Expo SDK 57 patch releases while retaining its Swift concurrency compatibility patch. The new Android app version is 0.2.73.
+
+## [7.37.1] - 2026-11-02
+
+### Fixed
+
+- Restore official YouTube icons in public channel navigation and cards, and keep the account connection row compact while preserving the artwork's colors, proportions and clear space.
+
+## [7.37.0] - 2026-11-02
+
+### Fixed
+
+- Instagram keeps ambiguous `media_publish` errors pending for read-only reconciliation, including Story sequence progress, rather than permitting another publish request.
+- Instagram does not send a publish request for a container already reported as published, even when a later status read is inconsistent.
+- Direct Instagram Login reads older messages through the conversation node and retains its nested pagination cursor.
+- Graph `100/33` guidance describes inaccessible objects and unsupported actions without claiming that a Facebook Page was deleted or asking users to republish a live post.
+- Instagram server diagnostics identify the failed Graph operation and endpoint template, a bounded object ID, and safe provider codes without logging tokens, captions, media URLs, or response bodies.
+- Replayed delivery errors restore their separate provider code and subcode, retaining Meta recovery classification without sending a rejected write again.
+- Publishing through a Discord bot token that the server rejects now reports an administrator action ("update the Discord bot token in the server settings") instead of asking the account owner to reconnect their Discord authorization, which could not fix the problem.
+- Mastodon and Pixelfed connections reject failed profile lookups instead of saving an account with a placeholder identity. This applies to OAuth callbacks and pasted authorization codes.
+- When Instagram accepts a post but the publish response is lost, resuming the destination now recovers the published post's ID by matching the account's recent published media against the authored caption and media type. Post links and analytics work again instead of recording an accepted post with no external ID; ambiguous or empty-caption cases keep the previous behavior rather than guessing.
+- The MCP local media upload widget now resolves the host-exposed tool name before calling the upload-ticket tool, so it works behind MCP gateways that prefix tool names (such as Cloudflare MCP Server Portals) and falls back to the direct connection name when the host does not report one. Failures now show a clear message instead of a silent error.
+- Meta analytics preserve permission, token, rate-limit, and unavailable-object errors instead of treating them as missing metrics. Requests where every metric fails also retain their error.
+- Restored centered headlines on the homepage, Contact, and Channels pages.
+- Enforced the Hosted X spending limit before looking up photo-tag handles, including accounting for uncached lookups.
+- Limited reconnect notifications to accounts with confirmed credential failures, and kept temporary provider outages from hiding or repeating those alerts.
+- Kept mobile Posts view preferences scoped to the active Workspace while its saved preference loads.
+- The Video Editor color picker samples the first paused preview frame immediately, so picking a color works even when the preview renders before the normal sampling interval has elapsed.
+- Telegram video posts and albums retain their analyzed dimensions instead of appearing square.
+- Bluesky image and video posts include known aspect ratios, including media attached to quote posts. Publishing retains analyzed dimensions and duration through direct, ordinary, resumable, and thread uploads.
+- TikTok connections with Display API disabled now request only basic profile fields. Connections also recover from HTTP scope denials for optional username access without hiding invalid-token failures.
+- YouTube profile checks use the authorized channel API without requiring Google profile or email permissions.
+- Provider setup guides match the requested TikTok, YouTube, and Threads scopes.
+- Consume published direct changelog entries so later release announcements no longer repeat old fixes, while preserving notes added after the release tag.
+- Phones: the workspace shell now defines the mobile bottom navigation's height and clearance variables, so page content no longer slides under the semi-transparent fixed nav and shows through behind its passive icons.
+- Image Editor: the Line tool no longer shows a remove (×) glyph, the tablet ellipse marquee no longer shows a pending (clock) glyph, and the desktop "More" menu can no longer open phone-style sheets stacked over the persistent panes.
+- Image Editor: "Resize page" and "Rename page" no longer share the same pencil icon.
+- Video Editor: the transcript inspector tab no longer scrolls inside its own nested box within the scrolling inspector.
+- Recorder: the local-space estimate no longer adds a "plus 20% working headroom" clause on top of a figure that already includes it.
+- Composer: the schedule dialog announces failed time parsing to screen readers, the post-publish feedback uses the shared success notice, and the publication link respects base-path deployments.
+- Publications: status and analytics delta colors use semantic theme tokens so organization themes render correctly; the failed-load state keeps the page chrome; loading defaults to the localized message everywhere.
+- Media library: the active-filter count badge no longer spends the focal action color on a passive chip.
+- Marketing: hero headings step down again on phones, so accented phrases such as "For your next post." and "Choose for the job." stay inside 320px screens.
+- Image Editor: the phone "More actions" Layer section explains destructive rasterizing again, matching the desktop menu.
+- Docs: the copy button announces "Copied" after copying, and the 404 figure includes screen-reader context; marketing FAQs share one keyboard focus treatment; the image dropzone limit hint derives from the actual limit; the media converter dropzone shows drag feedback.
+- Developers: removed 10 duplicate byte-size formatters and consolidated media-duration formatting and editor control-height tokens onto their shared owners.
+- Video analysis now accounts for non-square pixels before rotation, so anamorphic videos retain their display aspect ratio in publishing metadata and media validation.
+- Video Editor clip menus close after trimming, so the next clip can be trimmed without reopening a stale menu.
+- X destinations with "Tag people" now validate photo tags before publishing: at most 10 people per post, entries must be X handles or numeric user IDs, and tags require a photo attachment. OpenPost resolves handles to numeric X user IDs when publishing and caches the result per workspace, so retries do not repeat paid lookups. Over-limit lists are rejected at authoring readiness as well.
+- Clarify which YouTube data OpenPost accesses and stores, how users can request deletion, and the refresh or deletion duties that apply to downloaded reports and shared copies. Include source-fetch dates in post and grouped exports.
+- Expire cached YouTube analytics, imports and comments before their 30-day deadline, and clear those caches when a destination is disconnected or its grant revoked. Refresh authorized channel profiles independently of analytics, expire stale profiles and abandoned channel selections, and remove copied notification data, cached avatars and revoked authorization metadata.
+- Use current official YouTube artwork at its minimum display size on connection cards, with text attribution in compact controls instead of undersized marks.
+- Keep revocations effective when cleanup retries, preserve comment operation receipts across reconnection, and fence expired import cursors without changing account opt-in or activation.
+
+### Changed
+
+- When a connected account's credentials break, OpenPost now notifies the person who connected the account and the workspace administrators once per failure, in addition to the per-post failure notification for the post's author. Repeated failures for the same broken account no longer create a separate notification for every scheduled post.
+- Simplified Analytics on web and mobile by removing recommendation cards and repeated explanations. Web reporting actions use compact labelled icons, and audience by account appears directly after the trend chart.
+- Analytics reuses the shared account picker with multiple-account and Social Set selection. Totals, charts, rankings, and export defaults follow the same selection while preserving Visibility and provider-specific measurements.
+- Refresh the README, product screenshots, and demos for the Calm interface.
+- New default Calm theme with Manrope, softer surfaces, and a single warm accent. Saved themes are unchanged.
+- Rebuilt navigation around Home, Posts, Inbox, Analytics, Ideas, Studio, Media, Automations, and Accounts, with labelled phone tabs. The app now opens on Home; choose New post under Preferences to open on the composer and show Drafts in the sidebar.
+- Rebuilt Home, onboarding, Posts, Inbox, Analytics, and Settings around one clear job per screen. The composer shows a live preview on wide screens. Accounts is now its own page, and Brand merges Brand kit and App branding.
+- The Image Editor tool rail now fits eight slots: Add, Select (move, marquee, lasso, and magic select variants), Crop, Text, Shape, Draw (pencil, eraser, magic eraser, fill, gradient), Eyedropper, and View (hand, zoom). Every tool keeps its shortcut and stays reachable from its slot's flyout.
+- The Image Editor Edit/Color mode switch and the AI studio's selected states use the same neutral selected color as sidebar navigation instead of the peach selection tint.
+- Back to Studio on the Image Editor start page is now a quiet link at the very top of the page, above the title.
+- Properties on phone-sized screens is now a non-modal bottom sheet without a scrim, so the canvas stays visible and interactive while adjusting properties.
+- Onboarding now asks what you want to do when you open OpenPost instead of how you mostly work. The choices are "Write a new post" (opens the composer and shows Drafts in the sidebar) and "See what's going on" (opens Home with your schedule, inbox, and results), each with a one-line explanation.
+- Settings, composer, workflows, and theme screens now use one shared disclosure control for expandable rows, so chevrons, focus styles, and touch targets stay consistent.
+- Deleting a previous-data restore point in instance backup settings asks for confirmation first.
+- Rebuilt the Reddit post preview around the real card chrome: community and author line with `r/` and `u/` labels, a horizontal vote pill with the score between the arrows, comment and share/save actions, and Reddit's typography, colors, and card border in both schemes.
+- Matched the Lemmy and PieFed post cards to their real interfaces: comment count first, then the compact upvote/score/downvote group, with the published time, community, and creator line placed like the source UI.
+- Rebuilt the Pinterest preview on the real Pin closeup: on wide containers the image sits beside a details column with react, share, and more actions, the red Save button, title, description, author row with Follow, and a comments section; the full page shell adds the related Pins column next to the closeup.
+- Gave TikTok photo posts their own photo-mode chrome: one progress dot per slide at the bottom center instead of the video progress bar.
+- Added the channel view count to the Telegram message footer, matching the Telegram web channel preview.
+- Rebuilt the PeerTube preview on the real watch page: stats line under the title, labeled Like/Dislike/Support/Share/Download actions, the channel row with Subscribe, a "No comments." state, and a page shell with the Other videos rail instead of the generic sidebar.
+- Polished the Pixelfed status card against the real web app: handle header with the time and place line, caption above the action row, pill-shaped actions, and Pixelfed's own fonts, colors, radius, and shadow.
+- Aligned the Facebook post preview with Facebook's own CSS tokens: the real system font stack, the #0866FF rebrand blue, borderless 8px cards with the verified base shadow, exact 15px message typography, and the engagement and action bar metrics in both schemes.
+- Aligned the Discord message preview with the client's documented variable palette: 16px/1.375 message body, corrected text and hover colors in both schemes, the real floating action toolbar, and 4px attachment and embed radii with the verified 400x300 inline cap.
+- Rebuilt the Bluesky card on the real social-app palette and metrics: Inter type, pure-black dark theme, 15px posts with the real content-warning hider, media radii, action row, and hover washes.
+- Rebuilt the Mastodon card on the current indigo flavor design: Inter type, 700px feed metrics, accent-alpha borders and washes, the callout content warning, and the redesigned split action bar; the page shell follows the same palette and column width.
+- Aligned the Instagram card with the production web app: the Optimistic product font, 470px feed metrics, 4px radius, the real Stories ring (production five-stop gradient with the band-and-gap geometry, fixed for every ring consumer), and the current dark background.
+- Aligned the YouTube watch card with the live watch page: 20px/400 title, the joined like/dislike pill with its divider, 36px action pills, the description box and Sort-by chip, the signed-out channel row without the bell, and the icon-only guide rail on the page shell.
+- Aligned the X card with the live client: the Chirp font stack, 15px posts and name row, 12px cell padding, 18.75px action icons with the verified per-action hover tints, and the lights-out palette; the page shell follows the same tokens.
+- Aligned the Threads card with the live app: 15px/600 usernames, 15px/1.4 bodies, 13px timestamps, and the verified system font stack.
+- Aligned the LinkedIn card with LinkedIn's own tokens: the real cool-gray surfaces and hairlines, 14px/600 names with 12px metadata, the #378fe9 like dot, the teal Author pill on replies, 12px comment typography, and the real two-row engagement layout with the count line above the divider; the page shell follows the palette.
+- Aligned the Google Business card with Google's tokens: Google Sans and Google Sans Text, the resting #1a73e8 action blue (not the pressed state), 14px/500 weight rules, and the corrected dark palette; the page shell follows with real hairlines and fonts, and event ranges use the real dash separator.
+- Hardened every phone shell from visual review: bottom navigation now pins to the frame bottom across the X, Bluesky, LinkedIn, Facebook, Instagram, YouTube, and TikTok shells, the Reddit feed spans the full phone width, Facebook gained its missing mobile navigation, and the composer Post button, channel headers, and dark covers render correctly in both schemes.
+- Built out the /dev/null preview from the real dev-null.sh interface: the commit card now shows the commit hash chip, star/quote/reply actions, and the site's Geist theme in both schemes, and the full page preview renders the real Log layout with the icon rail, the bordered commit column, and the GitHub sign-in aside instead of the generic fallback.
+- Video Editor: clip actions now have one canonical home per surface. The top-bar overflow "Clip" section is gone (Split, delete, and ripple delete stay in the timeline and inspector clip menus), "Add crossfade" is available from the timeline clip context menu, and empty timeline space offers Add track like the toolbar and track menus do.
+- Video Editor: double-clicking a timeline marker now opens its details instead of deleting it; delete stays on the explicit button and context menu.
+- Video Editor: modified Appearance, Crop, Playback, Anchor, and Corner pin groups are now marked "Modified" instead of the meaningless "Active" when collapsed.
+- Video Editor: the phone inspector pane toggle is now labeled "Properties" so it no longer collides with the "Edit" workspace tab.
+- Video Editor: phones now switch panes from one bottom dock above the timeline instead of stacked top tabs, the desktop tool rail shows every content panel without an overflow menu, and the source monitor no longer floats over the preview.
+- Video Editor: audio EQ, effects, ducking, and noise reduction sit beside the other audio controls in Properties instead of nested inside Advanced.
+- Video Editor: the audio EQ, effects, and ducking panels use the editor's shared disclosure and toggle controls, one consistent on/off pill style, and editor theme tokens instead of mixed app-theme styles; the mixer drawer no longer shows a duplicated "Track EQ" header, and fader drags announce their value to screen readers.
+- Video Editor: every content browser has search (shapes, timers, and text templates join effects, stickers, backgrounds, and scenes), and the scrub fields across color, transform, crop, and playback share one numeric-scrub control with PageUp/PageDown and Home/End keyboard support, unit suffixes, and display scaling. Speech cleanup, transitions, text motion, motion presets, local music, and settings sliders use the shared rows, and the Image Editor's color sliders use them instead of a private component.
+- Editors and start pages: the storage destination choice now reads "OpenPost cloud" / "This device" instead of the past-tense status strings; the Recorder keeps the toggle visible and labeled while recording.
+- Quick Cut: panels use the shared editor disclosure and scrub controls, the empty state says to open a video (there is no create action), and playback shortcuts plus Escape keep working in repurpose mode.
+- Image Editor: the tablet tool rail now behaves like the desktop rail (click activates the remembered variant; menus open on repeat click and arrow keys), the page strip is resizable with a stable reset, and touch targets meet the 44px minimum.
+- Image Editor: properties sliders (opacity, rotation, curve, adjustments, lens) share the standard editor slider row with typed and scrubbable values.
+- Image Editor: Color workspace adjustment and wheel-ring controls use the standard editor slider row (one label, track, value field, and reset line), keeping the mixed-value placeholder, reset buttons, and 0-100 display scale.
+- Composer and workspace copy now use the product terms consistently: "variant" instead of "rendition" or "account versions", and "account" instead of "channel" for connectable destinations.
+- Message catalog: trailing "..." normalized to "…", labels no longer end with periods, and the video editor agent error prefix no longer apologizes. Broken machine-generated Quick Cut translations ("Cut in", "Cut export" shown as literal text in French, Portuguese, Spanish, German, and Japanese) are replaced with correct translations, and Quick Cut strings that silently dropped their second sentence are restored across nine locales.
+- Posts and Media share one search control and the same tabbed filter chrome; status and delta colors follow semantic theme tokens.
+- Mobile: Media tab shows the standard full-page error state on first-load failure, More drill-ins use the native stack header, empty states fall back to a fitting icon, and the media placeholder and drawer scrim follow the theme.
+- Public site: one heading system and section rhythm across marketing pages, shared FAQ keyboard focus, dropzone drag feedback, and limits derived from the actual configured size.
+
+### Added
+
+- Read and answer dev/null comments and nested replies from Inbox using existing SSH connections.
+- Add an automatic first comment to dev/null posts.
+- Instagram destinations now enforce Meta's 1000-character alt-text maximum on image posts, including carousel image children. Scheduling, publishing, and API or MCP submissions that project longer alt text onto an Instagram image destination fail readiness and publish validation with a clear message instead of silently truncating. Alt text on Reels, Stories, and video carousel children is never sent to Meta and stays unvalidated. The Instagram destination settings dialog caps the alt-text input at the limit and shows the provider hint; the media library and other destinations keep accepting longer descriptions.
+- Instagram connections through Facebook Login now support Meta's Unified Login for newly created Meta apps: provider app entries accept a `config_id`, and the consent dialog is built from the Facebook Login for Business configuration instead of explicit scopes. Apps created before Meta's change keep working unchanged; end-to-end verification against a fresh Meta app is tracked separately (#495).
+
+### Improved
+
+- Run development servers from multiple checkouts with separate local URLs, ports, databases, and media.
+
+## [7.35.4] - 2026-10-30
+
+### Fixed
+
+- Instagram Story publishing omits the unsupported `alt_text` parameter and records a rejected media container as a definite failure with the provider error visible, instead of leaving the publication processing until reconciliation expires.
+- Resuming an Instagram Story create checkpoint now retries container creation when Meta never returned a container id.
+- `openpost publication create --content-profile story` no longer writes a `post_type` setting that server validation rejects.
+- Release recording now removes the changelog entries that shipped with the tag instead of repeating them in every later release, while keeping entries added after the tag.
+
+## [7.35.3] - 2026-10-30
+
+### Fixed
+
+- Self-hosted instance administrators can record certification evidence for Telegram bot publishing. Recording derived the expected contract from the managed-production flag, while readiness decisions and the certification context derived it from the provider's mandatory certification policy, so every Telegram, Pinterest and Google Business Profile evidence append on a self-hosted instance was rejected with "provider readiness evidence was rejected". Both paths now share one contract derivation.
+
+## [7.35.2] - 2026-10-30
+
+### Fixed
+
+- Prevent a delayed GitHub run status from failing release CI coordination. Retry pending tag status briefly and retain main CI when tag liveness cannot be confirmed, while keeping full release qualification required.
+- Restore public site delivery after CI reruns retain an earlier successful public build, while keeping artifacts tied to their original successful execution.
+- Self-hosted instance administrators can record certification evidence for Telegram bot publishing. Recording derived the expected contract from the managed-production flag, while readiness decisions and the certification context derived it from the provider's mandatory certification policy, so every Telegram, Pinterest and Google Business Profile evidence append on a self-hosted instance was rejected with "provider readiness evidence was rejected". Both paths now share one contract derivation.
+
+## [7.35.1] - 2026-10-30
+
+### Fixed
+
+- Fixed posts being blocked by a `caption_mentions is not supported` error even without mentions. Caption reset markers and authored caption metadata no longer count as unsupported provider settings, and null settings no longer block publishing.
+- Keep Instagram connection choices and other multiline actions readable at desktop and touch sizes, with their labels, descriptions, and setup notices inside the button.
+- Restore LinkedIn Page follower and post analytics with current follower parameters and correctly encoded API requests.
+- Keep browser worker source maps private and verify their upload before frontend packaging.
+- AI draft workflows preserve complete writing instructions separately from the short outcome, so release-post instructions longer than 200 characters no longer fail before generation.
+- Self-hosted instance administrators can record certification evidence for Telegram bot publishing. Recording derived the expected contract from the managed-production flag, while readiness decisions and the certification context derived it from the provider's mandatory certification policy, so every Telegram, Pinterest and Google Business Profile evidence append on a self-hosted instance was rejected with "provider readiness evidence was rejected". Both paths now share one contract derivation.
+
+### Added
+
+- Analytics now combines supported post impressions and video views into an inspectable Visibility total, with the same calculations, account performance and ranked posts on web and mobile.
+- Evidence-backed next actions identify strong posts to build on and connections needing attention. Suggestions use stored results and each account's own history.
+- dev/null analytics now collects public follower, following, and commit counts, plus stars and replies on published commits. Missing counters remain unavailable, and views are not reported. Profile refresh also recognizes the current public API handle field.
+
+### Changed
+
+- Analytics distinguishes posts from their published destination outputs, adds month-to-date and last-month ranges, and includes Visibility in exports while keeping original provider metrics available.
+- Automated repository updates require the OpenPost bot identity. Changelog-only main pushes skip duplicate GitHub CI while the public changelog continues deploying; release recording and fragment cleanup remain one commit.
+
+### Improved
+
+- Balance application browser test shards using recorded durations, retain marketing test timings, and avoid unused browser downloads in application test jobs.
+
+### CI/CD
+
+- Deploy verified public-site artifacts with retained rollback bytes and coordinate duplicate release qualification.
+- Build marketing and documentation through one task graph and reuse verified generated documentation inputs.
+- Process private browser source maps without uploading build-only server symbols for static web and marketing builds.
+
+## [7.34.2] - 2026-10-29
+
+### Fixed
+
+- Releases can run from an exact published-main snapshot when another worktree owns the local main branch, while still rejecting other branches and unpublished detached revisions.
+- Self-hosted instance administrators can record certification evidence for Telegram bot publishing. Recording derived the expected contract from the managed-production flag, while readiness decisions and the certification context derived it from the provider's mandatory certification policy, so every Telegram, Pinterest and Google Business Profile evidence append on a self-hosted instance was rejected with "provider readiness evidence was rejected". Both paths now share one contract derivation.
+
+## [7.34.1] - 2026-10-29
+
+### Fixed
+
+- Show LinkedIn organization Page logos when choosing accounts and refreshing connected profiles, including the required image URN encoding.
+- Self-hosted instance administrators can record certification evidence for Telegram bot publishing. Recording derived the expected contract from the managed-production flag, while readiness decisions and the certification context derived it from the provider's mandatory certification policy, so every Telegram, Pinterest and Google Business Profile evidence append on a self-hosted instance was rejected with "provider readiness evidence was rejected". Both paths now share one contract derivation.
+
+### Changed
+
+- Releases keep unchanged Android, CLI, SDK and n8n downloads on their existing versions, with verified links in the release notes. App browser checks prepare earlier, and Android builds reuse Gradle and native compiler caches.
+
+## [7.34.0] - 2026-10-29
+
+### Fixed
+
+- Keep the Image Editor Alt-drag origin ghost above the page background and behind its multi-selection, including while animated layers re-sync.
+- Keep a newly applied Image Editor page background behind the layers that already exist instead of placing it above them until reload.
+- Keep a newly added Image Editor layer above a selected layer that belongs to a group, and draw the layer-tree drop line below an expanded group's full subtree.
+- Anchor Image Editor range selection at a newly added layer so the next shift-click starts from the new layer instead of the previous selection.
+- Insert Video Editor shapes, timers, Motion generated layers, and saved library text overlays above occupied video tracks instead of hiding them behind existing clips.
+- Keep automatic Video Editor placement on visible tracks, and let media and nested sequences share a track with non-exclusive adjustment layers and transform controllers.
+- Scene insertion and regular Video Editor adjustment layers now choose visible tracks and use the same non-exclusive occupancy rule as other placement paths.
+- Avoid duplicate default Video Editor track names when a matching track is hidden and source insert creates a new visible track.
+- Self-hosted instance administrators can record certification evidence for Telegram bot publishing. Recording derived the expected contract from the managed-production flag, while readiness decisions and the certification context derived it from the provider's mandatory certification policy, so every Telegram, Pinterest and Google Business Profile evidence append on a self-hosted instance was rejected with "provider readiness evidence was rejected". Both paths now share one contract derivation.
+
+### Changed
+
+- Run affected checks on main and pull requests while keeping complete release qualification on tags and nightly runs. Separate mobile source feedback from Android packaging and preserve production release gates.
+- Select shared package consumers through declared dependencies, avoid unrelated public-site builds, and retain browser test timing reports for regression and selection audits.
+- Check unpushed changes locally before releases; retain full local rehearsal as an explicit command.
+
+### Added
+
+- LinkedIn Community Management authentication uses the approved Profile API and individual Page lookups for Development Tier integrations. Self-hosted installations retain OpenID Connect as the default and can opt into Community Management with `OPENPOST_LINKEDIN_AUTH_MODE=community_management`.
+
+## [7.33.0] - 2026-10-29
+
+### Fixed
+
+- Self-hosted instance administrators can record certification evidence for Telegram bot publishing. Recording derived the expected contract from the managed-production flag, while readiness decisions and the certification context derived it from the provider's mandatory certification policy, so every Telegram, Pinterest and Google Business Profile evidence append on a self-hosted instance was rejected with "provider readiness evidence was rejected". Both paths now share one contract derivation.
+
+### Changed
+
+- Make long account lists searchable and responsive across the composer, Social Sets, workflows, repost settings, analytics exports, and native destination selection. Keep selection controls reachable and preserve hidden selections while filtering.
+- Label creation-menu actions New image and New video, and keep the sidebar arrow button square.
+
+## [7.32.2] - 2026-10-28
+
+### Fixed
+
+- The native Ideate flow now chooses destinations through the same shared destination chooser as the post composer: the same `Social Set` drawer title, checkbox rows with account avatars and platform labels, default-first set chips, shared loading, offline and error states, a `Done` action that stays disabled until a destination is selected, and one summary label format. Set members whose account is gone stay visible as explicit, removable rows instead of being silently dropped, and the build request still sends only publishable ids in the order chosen.
+- Image Editor tool shortcuts work on non-Latin keyboard layouts while preserving Latin layout mappings, text entry, IME composition and browser shortcuts.
+- Prepare translations once per component-browser shard instead of repeating compilation in every isolated test process.
+- Run local type, policy, lint and test checks before release pushes, keep the candidate revision fixed, and resume existing tags after main advances. Report local preparation separately from remote CI and deployment.
+- Bound CI browser/media setup and report canceled job steps and timeout annotations with recovery on the same revision.
+- Reuse public-site build-test results with their declared inputs, run the suite once per check, and keep documentation builds on their committed external-source snapshot.
+- Keep shared UI builds ahead of both web and marketing type checks in one dependency graph.
+- Keep valid sessions signed in when a save requires reauthentication; clear the session only when the server explicitly rejects its credential.
+- Prevent disabled editor knobs from committing keyboard edits while they retain focus.
+- Handle Quick Cut cancellation after output starts without leaking an unhandled rejection.
+- Facebook and Instagram direct messages keep their sent time. Graph returns `created_time` and `updated_time` with an offset without a colon (`+0000`), which the messaging adapters rejected, so collected messages were stored in the year 1: conversations showed year 1 as their last activity and no reply window was recorded.
+- Instagram and Facebook direct messages that share a post or reel, reply to a story, mention the account in a story, or attach an image without a declared type no longer appear empty in the Inbox. The Meta messaging adapters did not request the `shares` and `story` message fields, read image attachments from `image_data.src`, and ignored the story on a story reply delivered by webhook. These messages now show a link to the shared content.
+- Posts and threads no longer reject authored mention metadata as an unsupported provider setting, including after clearing selected mentions. This fixes Bluesky, Mastodon, LinkedIn, and other destinations carrying empty mention metadata. Selected mentions still require a matching network and account authority.
+- Bound local task steps and CI jobs so a hung build or a missing binary fails in minutes instead of blocking a run for hours.
+- Stop every process in a timed-out task step, not only the direct command, and keep a changelog entry beside a documentation change from enabling the complete CI matrix.
+- Facebook comments keep an attached photo, video, or link, and Threads replies keep their own image, video, or audio, so the Inbox shows the attachment instead of text only.
+- Preserve composer appearance, text and editing behavior after the mention editor migration. Pointer editing stays free of outlines while keyboard focus remains visible. Mention suggestions stay within phone viewports. Empty or failed searches allow caret movement, Mac editing shortcuts work, single-post saves retain annotations and whitespace, description edits clear removed identities, and native readiness reflects later thread edits.
+- Direct messages the social network cannot describe show a short explanation instead of an empty bubble.
+- Collected direct messages that were stored without content keep their text and attachments once the provider describes them again, instead of staying blank because the remote message already existed. Only blank, not deleted messages change, and a repair does not notify.
+- Threads mentions keep their activity time. Graph and Threads return offsets without a colon (`2026-10-24T10:00:00+0000`), and provider timestamps now share one parser that accepts every layout the providers send.
+- Keep the Image Editor stable when merging or flattening animated layers.
+- Preserve source text and selected mentions when editing or resetting joined video captions.
+- Update Go HTML and JOSE dependencies to address reported security vulnerabilities.
+- Include required model assets in public-site CI checks and isolate the file-watcher regression probe from dependency scanning.
+- Retain hidden discovery files when reusing public-site CI artifacts, and update the patched query-string dependency. Keep the unpatched deepmerge advisory confined to the reviewed development graph, with checks against dependency drift and runtime imports.
+- Prebundle GIF encoding before component tests so dependency discovery cannot reload an active test runner.
+- Isolate route tests from media component tests in bounded browser sessions.
+- Self-hosted instance administrators can record certification evidence for Telegram bot publishing. Recording derived the expected contract from the managed-production flag, while readiness decisions and the certification context derived it from the provider's mandatory certification policy, so every Telegram, Pinterest and Google Business Profile evidence append on a self-hosted instance was rejected with "provider readiness evidence was rejected". Both paths now share one contract derivation.
+
+### Added
+
+- Image Editor can import animated GIF layers, preview playback, select, duplicate and delete frames, edit timing and looping, and export the composed design as GIF. Editable projects retain the original GIF and frame decisions. Decoding and encoding run in bounded, cancellable browser workers.
+- Image Editor offers reversible anamorphic flare, starburst, mist, prism and shaped bokeh effects derived from image highlights, with strength, threshold, size and direction controls and matching canvas/export rendering.
+- Build comment campaigns in Workflows with post or Reel targeting, included and excluded keywords, reply priority, and daily run limits.
+- Send a saved Instagram private reply when someone requests a resource, then optionally acknowledge it publicly after Instagram accepts the message. Saved responses work without AI.
+- Prepare or automatically send AI replies from approved product information, review and edit replies in Inbox, and hand off questions that need a person.
+- Inspect reply delivery and stop pending automatic replies from Inbox or the workflow. Repeated events and matching rules do not duplicate sends, and private campaigns send once per person per post.
+- Save reusable Workspace mentions and insert them with @ from the shared composer. Each saved mention has its own network text or supported native identity. Each insertion keeps its mappings, so editing or deleting the library entry leaves existing posts unchanged.
+
+### Changed
+
+- Reduce component-test loading overhead while preserving real translations, file isolation and coverage runs.
+- Remove verified duplicate test execution and unused test-only code, strengthen weak assertions, and document checks that future tests must protect.
+- Add local checks for affected owners with explicit omitted gates and a full-preflight fallback for shared or uncertain changes.
+- Check formatting before costly preflight generation and builds.
+- Avoid package version increases for excluded test-only edits while rejecting compiled tests in npm payloads.
+- Instagram comment webhooks can collect comments on media published outside OpenPost, using the receiving account's current authorization.
+- Run the public artifact contract in a dedicated CI job, reuse the docs and marketing artifacts that job needs, persist the local Turbo cache across jobs, and keep changelog-only pull requests out of the full matrix.
+- The composer keeps image restore out of the main flow: "Use original image" now lives in each destination's three-dots menu instead of floating under the post editor, and restoring a shared image from a destination tab still replaces that attachment for every account while keeping per-account settings, alt text, and captions intact.
+
+### Operator notes
+
+- Comment campaigns require account comment permissions and collection. Instagram private replies require a professional account and provider-approved access. External Instagram media require the comments webhook. This release does not provision Meta app approval or subscriptions.
+- Apply migration 175 before running new web and worker binaries. Pause comment workflows and stop pending automatic replies before downgrading; retain the added receipts and opt-out records.
+
+## [7.31.1] - 2026-10-26
+
+### Added
+
+- Instance administrators can download a full backup of a self-hosted instance and restore it from **Settings → Instance → Backup and restore**. The backup is one ZIP file with a consistent snapshot of the SQLite database and every uploaded media file. A restore is checked first, applied on the next start only after explicit confirmation, and keeps the replaced data as a restore point that can be deleted from the same page. Exports protect local media against concurrent deletion; interrupted restores recover from a durable journal without consuming their staged input. Backups need the default SQLite database, local media storage, and a single server process; the encryption key is not included and must match.
+
+### Fixed
+
+- Keep release image-index publication running after successful image builds when proven artifacts replace upstream build jobs.
+
+## [7.30.4] - 2026-10-25
+
+### Added
+
+- Analytics now offers last-year, all-time, and custom date ranges, with matching exports and mobile date controls. Older published posts retain their original dates and can be inspected without changing their publication history.
+
+### Fixed
+
+- Appearance settings only show a loading indicator for the selected tab.
+
+## [7.29.4] - 2026-10-24
+
+### Fixed
+
+- LinkedIn text posts and root-plus-comment posts accept inherited and custom links without changing the selected format. X quotes containing a link retain the quote access check instead of reporting an unsupported setting.
+- Links no longer block X, Threads, Mastodon, or Pixelfed threads. Pixelfed also accepts URL text alongside media and generated text cards.
+- Threads keeps links in the caption when a text or GIF attachment is selected, rather than adding a conflicting link card. Explicit conflicting cards still require correction.
+- Keep connected-account profile pictures in OpenPost storage so Facebook, Instagram, Threads, and other provider image links cannot expire underneath them. New connections and reconnects save pictures locally, and Refresh profile repairs existing expired pictures without reconnecting the account. Failed downloads preserve the previous picture.
+- Add, remove, and edit image alt text from account previews, including Stories, carousel images, and attachments beyond a preview's visible limit. Account changes preserve shared images and thread segments.
+- Keep image descriptions, tags, and focal points when preparing or restoring images. Editing image settings creates an account variant without changing its text.
+- Show readable image size limits and a direct media editing action when reviewing publishing issues.
+- Text posts with a link in them publish to Threads, Mastodon and other providers that take a native link again. Publish checks rejected the link the composer had attached with "url is not supported for Threads post" (or Mastodon post), so posts without media that contained a URL were blocked.
+- Preserve native LinkedIn hashtags while keeping URLs, ordinary hash characters, and user-supplied markup safely escaped.
+- Respect Mastodon instance image byte and pixel limits during capability validation and image preparation.
+- Avoid oversized intermediate images when creating previews of very narrow or tall media, including fitted images and text-card avatars.
+- The TypeScript SDK reports its installed package version in HTTP request headers.
+- Plain-text clients retain unchanged selected mentions and safely remap surrounding edits. Ambiguous edits fail atomically, and publication revisions include identity changes.
+- Canonical-only edits refresh inherited destination text while keeping independent legacy variants. Structured CLI creation retains every source when a destination joins a thread.
+- Added web and native mention editors with keyboard suggestions, stable selections, structured copying, undo and exact thread text. Updated API, CLI, MCP, SDK and n8n contracts, plus authoring guides.
+- Native AI assist keeps generated destination text in the fields people review, and rendition summaries mirror their first saved output.
+- Show a visible keyboard focus indicator on tab panels, including appearance settings.
+- Keep keyboard focus on the correct thread part after reordering post editors.
+- Explain exhausted YouTube daily upload quotas and ask users to reschedule instead of repeatedly retrying them as short-term rate limits.
+
+### Added
+
+- Optimize PNG attachments automatically in the web composer without quality loss. Fit oversized images for one account when resizing or quality reduction is needed, while retaining the original.
+- Mark all matching Inbox comments read across every page on web, mobile, and the API. The action respects the current filters and shared Workspace read state.
+- Collect incoming Bluesky, Mastodon and Threads mentions independently of posts created in OpenPost. Collect Google Business reviews, including anonymous and rating-only reviews, with durable pagination and account permission checks.
+- Google Business owner replies use durable, serialized operations and expose moderation state separately from submission acceptance. Review collection preserves existing Inbox read and archive state.
+- Web, mobile, API, CLI, SDK and MCP expose incoming mentions and reviews with matching filters, shared read state and inspectable action receipts. Mobile can explicitly select a fitted image copy for one account without replacing the original.
+- Fit images to connected destination limits through the API and MCP, using the same server operation as the composer. Each ready copy retains its original and must be selected explicitly. Animated images are rejected instead of flattened.
+- Selected people and company mentions carry stable provider identities through publication segments, destination versions and joined threads. HTTP, MCP and typed contracts support the same UTF-8 byte annotations and account-scoped lookup for Bluesky, Mastodon and LinkedIn company pages.
+
+### Security
+
+- Update Echo to v4.16.1 for fixes to WebSocket proxy handling and bounded request-body middleware.
+- Update the application's Zod validation dependency to 4.6.7. Check the remaining legacy toolchain dependencies and unused SvelteKit APIs before admitting their advisory exceptions in release audits.
+- Update Undici and serialize-javascript in the build toolchain for newly disclosed denial-of-service, integrity-check and serialization issues. Re-review the dependency admission while retaining its exact lockfile and editor-boundary checks.
+
+### Changed
+
+- Update the pinned SEO audit toolkit to v2.5.0, including bounded fetches, browser request isolation, and hardened Google OAuth handling.
+- Social account connection choices show mainstream networks first, with smaller networks later and dev/null last in the built-in provider list.
+- Explain TikTok Direct Post approval restrictions in self-hosting guides and the provider app form, including internal-use ineligibility and private-only posting before audit.
+
+## [7.27.2] - 2026-10-22
+
+### Fixed
+
+- Give generated Paraglide output a single writer: marketing no longer regenerates `apps/web/src/lib/paraglide`, web's Vite plugin passes the same options as `generate:i18n`, and `check-i18n` fails when the two drift apart. The web locale strategy keeps `preferredLanguage`, so first-time visitors still get `Accept-Language` detection.
+- Generate translation declarations without the upstream TypeScript emit that dominates `check -- frontend-marketing` on the full catalog. `generate:i18n` and the Vite plugin now share the fast declarations in `scripts/paraglide-declarations.mjs`; typed message inputs, locale options, and plural variants are unchanged.
+- Show the destination account photo on delivery cards, publication history rows, and workflow approval rows from the server-projected destination identity, with the platform badge preserved. Destinations whose account is unavailable retain their delivery details with a platform fallback.
+- Preserve the recorder's observed system-audio status when a screen recording contains microphone audio. An encoded audio track no longer implies that system sound was shared.
+- Message retries retain one operation identity, outbound echoes converge with queued sends, and uncertain provider outcomes remain inspectable.
+- New incoming messages reopen archived conversations, unread controls retain a visible indicator, and replies dispatch independently of slow media jobs.
+- Mobile Inbox uses quieter filters, compact conversation rows, grouped timestamps and smaller moderation controls. Swipe to archive with Undo keeps the list focused on conversations.
+- Inbox rows announce their latest message or comment text to screen readers, not just names and read state.
+- Outlined native text fields retain their bottom border with the theme's original subtle color.
+- X messaging now shares durable REST quota admission across OAuth1 and OAuth2 and rejects send responses that lack a message ID.
+- Animated memes honor the requested output height, matching static meme rendering.
+- Prepare the application TypeScript configuration before marketing builds import shared application modules, so fresh checkouts build reliably without regenerating application translations.
+- Keep images added to a post sharp. The composer tile showed the small library thumbnail stretched across the editor column; it now shows the original image and uses the thumbnail only as a fallback.
+- Let Ideate find topic ideas for every supported publishing platform, including Social Sets with more than five platforms.
+- Reattach files from the media library and restore removed attachments after a reload, including temporary files. Preserve each attachment's publishing permission.
+- Discard topic-search results when the idea, accounts, or voice has changed during the search.
+- Show the media library grid at the 400px thumbnail tier and the inspector and approval preview at the original image, so large previews are no longer stretched from a 150px square crop.
+- Keep saved text-card images visible when a publication stores only sparse card settings, instead of losing them after a save.
+- Clear the media picker grid when the workspace changes, so another workspace's media cannot be selected while the new list loads.
+- Restore the Quick Cut cloud-conflict heading, so the notice is reachable by heading navigation again.
+- Save edited attachment alt text on destination media rows that already exist in the native composer.
+- Request the 400px tier for the native draft attachment thumbnails instead of each full original.
+- Keep the media conversion limits out of the marketing tool route bundle, so tool pages no longer load the conversion engine before hydration.
+- Render saved memes at 1080px so the composer and social feeds no longer upscale the 600px preview size; animated GIFs keep 600px to bound their size.
+- Import the original Pixabay photo when available, then the 1920px full HD and 1280px large copies, and report the delivered file's dimensions and media type.
+- Encode thumbnails as transparent PNG for uploads with alpha and serve the matching content type, so transparent images no longer get a black background.
+- Stop stretching extension screenshots beyond their captured width.
+- Show image tiles in the media picker at the 400px thumbnail tier instead of upscaling the 150px one.
+- Keep generated text card footers clear of the last line of body copy. Long posts no longer draw the page arrow into the text on full pages.
+
+### Added
+
+- Mobile Inbox with separate Chats and Comments, existing-chat replies, account filters, search, archive recovery, saved drafts, public thread context, and safe retry receipts.
+- Native Posts, Inbox, Analytics, Media and More navigation, with Calendar and Queue retained under Posts.
+- Foreground Inbox updates shared by web and mobile, incremental Bluesky chat logs, signed Meta message intake, leased Mastodon streams, and lazy network message history.
+- Separate X OAuth2 authorization for legacy direct messages, preserving OAuth1 publishing, with signed event receipts and explicit operator budget controls for paid X Activity subscriptions.
+
+### Security
+
+- Update DOMPurify and the documentation framework to patched releases covering the latest upstream security advisories.
+
+### Changed
+
+- Add FeedHive to the "best social media tools for solo founders" guide with its verified plan limits, agent access, and pricing source.
+- Simplify the Ideate dialog with attachment previews, clearer topic-search controls, and grouped generation actions.
+
+## [7.26.0] - 2026-10-22
+
+### Added
+
+- Export Analytics from the web app as CSV, Excel with charts, or JSON. Choose the timezone, group rows by post, day, week, month, platform, or account, filter platforms and metrics, and pick which table to download. Unmeasured provider metrics stay empty instead of becoming zero. The same export is available at `GET /analytics/export`.
+- Select individual connected accounts using their avatar, platform, and handle. Every exported table respects the selection; missing measurements stay empty, and grouped reports exclude averages and reporting-period values that cannot be summed by publication date.
+- Notify the people who can approve when a workflow parks a draft for approval, and notify them and the author when that wait expires. Both transitions were silent before: a draft could sit in the approval queue, and later disappear from it, without anyone being told. The notification links straight to the waiting run, which now opens on that run. The audience is the roles that satisfy the approve level — administrators and clients — derived from the access matrix rather than restated, so a client, who can decide an approval without being able to administer the workspace, is told about the wait that is theirs to resolve. The author is skipped when others can decide, and told when nobody else can.
+- Remind the approvers three days before a wait expires. An expiry notice alone arrives thirty days after anyone last thought about the draft, which is too late to act on; the reminder is the only notice that arrives while the reader can still do something about it.
+- Resolve the approval notices once the wait is decided. Approving or cancelling left every other approver holding an item that said "waiting for your approval" with a button that answered with an error; the row now keeps its place in the history but stops claiming something untrue.
+- Russian interface language, selected from preferences or the browser language, including localized number and date formatting and offline recovery.
+
+### Fixed
+
+- Remove the impressions summary from web and mobile Analytics, and stop the web page from scrolling into empty space below its content.
+- Emit approval notifications after the transaction that changes the run, not inside it. A failed notification write used to roll the park back: a recipient whose stored preferences would not decode, or a workspace lookup that found no row, left the run behind its lease, so the sweep re-enqueued it and the step replayed and failed again — a loop in which the run never parked. Notification failures are now logged and the run keeps its state.
+- Expire stale approvals per run instead of per batch. `expireApprovals` returned on the first error, so one run that could not be expired stopped every other wait in the batch from expiring, once a minute.
+- Restore the revision to the expiry compare-and-set. The guard had been narrowed to the state alone, which still yields one winner but no longer matches the contract that a writer only replaces the row it read.
+- Carry the workspace in the notification link. The run inspector resolves a run against the workspace the viewer is in, so an approver arriving from another workspace landed on an empty inspector.
+- Read the deep link reactively. The requested run was captured once at mount, so clicking a second approval notification while the page was already open did nothing.
+- Persist approval notification intents with the run transition and retry delivery through database jobs. Recheck the current run and recipient permissions under the workspace fence, so delayed requests cannot reopen decided waits.
+- Visit every eligible reminder batch, resolve notices for their original recipients after role changes, preserve read timestamps, and remove obsolete review actions from history. Post links open the post detail directly.
+- Point the npm CLI installer to the current release so new installs receive the patched Go toolchain.
+- A capability cache write failure no longer marks a verified destination as incompatible.
+- Text-card projection no longer rewrites caller-owned segments, which would race when destinations resolve together.
+- Keep images added to a post sharp. The composer tile showed the small library thumbnail stretched across the editor column; it now shows the original image and uses the thumbnail only as a fallback.
+- Explain which stage of a social account connection failed and preserve safe provider error codes and trace IDs in Settings and server logs, without exposing tokens or raw provider responses. (#459)
+- Accept a single wrapped Instagram direct-login profile and keep its professional account ID separate from the authorization subject. Preserve selected destination IDs when saving connections for every provider.
+- Show the media library grid at the 400px thumbnail tier and the inspector and approval preview at the original image, so large previews are no longer stretched from a 150px square crop.
+- Keep saved text-card images visible when a publication stores only sparse card settings, instead of losing them after a save.
+- Clear the media picker grid when the workspace changes, so another workspace's media cannot be selected while the new list loads.
+- Restore the Quick Cut cloud-conflict heading, so the notice is reachable by heading navigation again.
+- Save edited attachment alt text on destination media rows that already exist in the native composer.
+- Request the 400px tier for the native draft attachment thumbnails instead of each full original.
+- Keep the media conversion limits out of the marketing tool route bundle, so tool pages no longer load the conversion engine before hydration.
+- Render saved memes at 1080px so the composer and social feeds no longer upscale the 600px preview size; animated GIFs keep 600px to bound their size.
+- Import the original Pixabay photo when available, then the 1920px full HD and 1280px large copies, and report the delivered file's dimensions and media type.
+- Encode thumbnails as transparent PNG for uploads with alpha and serve the matching content type, so transparent images no longer get a black background.
+- Stop stretching extension screenshots beyond their captured width.
+- Show image tiles in the media picker at the 400px thumbnail tier instead of upscaling the 150px one.
+- Update the Vitest mocker and URI parsing dependencies to their patched releases.
+- Keep generated text card footers clear of the last line of body copy. Long posts no longer draw the page arrow into the text on full pages.
+
+### Changed
+
+- Collapse the two approval notification topics into one `workflow_approval` topic with three states. The preferences page offered two switches for one mechanism, and neither described what actually happened.
+- Composer destination checks keep the previous readiness answer usable while a refresh runs. Readiness warnings and publish actions no longer disappear and reappear during ordinary typing, and submitting still resolves accuracy first.
+- Required destination pickers for multiple accounts now load together instead of one account at a time, and one account's option request can no longer discard another account's result.
+- Capability resolution no longer cancels the in-flight request immediately while typing, so completed provider work can populate the capability cache.
+- Capability resolution sends per-account segment overrides only for accounts that actually customize text, media, alt text, a poll, or an AI attachment requirement.
+- Destination capability resolution runs a bounded number of accounts in parallel, preserving response order and the first error in request order.
+- One resolve request now shares provider-scoped readiness facts across destinations and operations, caches the capability catalog, and reuses certification digests for canonical capabilities.
+- Provider capability cache keys follow the inputs each adapter declares, so unrelated destination settings no longer re-fetch provider state. Entries are bounded.
+- Load camera, stock, and upload tools when the upload dialog opens, keeping Media browsing within its JavaScript budget.
+- Remove the duplicate Send feedback entry from the profile menu; Help & feedback remains.
+
+## [7.23.0] - 2026-10-20
+
+### Added
+
+- Connect Instagram Business and Creator accounts directly without a Facebook Page, or choose the existing Facebook Login connection. Instance administrators can configure both methods independently. The connection dialog explains their requirements and availability.
+- Connect dev/null accounts with an SSH private key and publish commits, replies, and image posts from OpenPost. Publishing signs each commit with the key on your GitHub account, exactly like the official dev/null commit script. New dev/null accounts need approval before posts go public, and dev/null allows 10 commits a minute.
+- Render account and workspace identity in the mobile app, including avatars and labels on drafts, the composer, analytics, and media previews.
+- Show per-destination publishing readiness in the mobile composer before publishing.
+- Publish the enforced media upload limits from the server and validate mobile attachments against them, with the limits guide generated from the same constants.
+
+### Changed
+
+- Give every account picker one shared row and one select-all header: account checkboxes are now named for the account (readiness issues stay linked as descriptions instead of changing the name), and partial destination selections show an indeterminate state. Selection contracts are unchanged.
+- Load mobile media previews as thumbnails and show a placeholder when a preview cannot be loaded.
+- Derive marketing tool limits and provider capability claims from the same catalogues the product enforces.
+
+### Fixed
+
+- Ellipsize long account names and handles on delivered Instagram and Pixelfed text cards instead of clipping them mid-word with no ellipsis, matching the preview. Existing cards re-render on the next save.
+- Fixed a startup crash when publish-now jobs were pending at restart. Authorization recovery now compares timestamps with the original receipt at database precision, preserving retry dispatch times and interrupted provider operations. Jobs with invalid authorization are failed individually instead of blocking startup. No manual database edits are needed for valid pending jobs. (#455)
+- Restore the desktop sidebar's compact spacing: the planner calendar, drafts, and footer navigation sit at their original 8px inset instead of the doubled paddings introduced with the sidebar planning change.
+- Open a workflow step's inspector on the first node click instead of sometimes requiring a second click.
+- Recover LinkedIn Organization Page lookups when the provider rejects optional profile projections.
+- Save mobile posts whose destination account was disconnected.
+- Show the planned time in the web publication detail header.
+- Key text-card previews by account identity and retry failed avatars, and derive the avatar placeholder from the card colour.
+- Name Google Business and fediverse software correctly, and align the mobile and web handle rules on one allowlist.
+- Toggle both directions of the any-source checkbox in repost policies.
+- Keep the calendar's all-accounts filter mode visible and show the account photo on calendar surfaces.
+- Add referrer policy and lazy loading to preview avatars, and show the verified badge in the full-page preview.
+- Render the Inbox counterpart avatar through the shared control and announce the selected account in the account filter label.
+- Show the account photo in the workflow source-account picker.
+- Accept videos up to the server limit on mobile and validate attachments by type.
+- Derive the review fallback plan prices from the catalog.
+- Honour reduced motion in every settings pending spinner.
+- Keep destructive dialogs open while their action is pending.
+- Show the account photo in consent and analytics account lists, and on delivery and history destination rows.
+- Use content-shaped loading for media results and history.
+- Bound provider response bodies through the shared read helper.
+- Make the published SDK response types and the CLI's `--json` output match the served contract.
+- Settle a mutation 401 in the API client instead of at each call site.
+- Make the composer destination row match the control it renders.
+- Derive the mobile analytics account filter from the authorized overview.
+
+### Maintenance
+
+- Prepare the Android package at 0.2.63 (65) for the mobile identity, readiness, and media-preview changes in this release.
+- Consolidate shared web and native controls on one owner per concern, including the badge tone API, form field, section heading, overflow menu, empty state, inline notice, account row and select-all, async action button, clipboard helper, byte-size formatter, monogram rule, color picker and telemetry consent in `@openpost/ui`, and the editor media and audio primitives in `@openpost/editor-shared`.
+- Route shared server behavior through one owner, including the Discord webhook sender, bounded avatar fetch, credentialed-redirect policy, settings-map coercion, server-side text counter, provider feature table, and text-card option values.
+- Gate the hand-written SDK, CLI, and n8n surfaces against the served spec, and guard platform text limits and counting rules across TypeScript and Go.
+- Restore README asset and screenshot refreshes, stabilize native gallery capture, and update the pinned Alpine image and GitHub Actions group.
+
+## [7.22.9] - 2026-10-17
+
+### Fixed
+
+- Opening or editing generated mobile drafts no longer crashes when a destination segment has empty settings.
+- Removed the duplicate Ideate shortcut from the mobile draft header. Ideate remains available beside quick capture.
+- The bottom Ideate button opens the AI workspace even before you enter an idea, preserving the shortcut removed from the header.
+- Drafts remain available in the desktop sidebar across Posts, Inbox, Analytics, Media, and other workspace pages. The list fills the available space and scrolls through all drafts.
+- Changing pages or languages with sidebar drafts no longer causes background composer-import errors.
+
+### Changed
+
+- The sidebar calendar is visible by default, with workspace navigation below the drafts. Turn off Sidebar calendar in Preferences to use the compact layout. Existing saved choices are preserved.
+
+## [7.22.4] - 2026-10-17
+
+### Changed
+
+- Keep Google provider authorization limited to the scopes OpenPost requests instead of merging unrelated grants from a reused OAuth client.
+
+### Fixed
+
+- Enforce verified Instagram collaborator and Trial Reel combinations before publishing, while preserving older Story drafts by omitting their unsupported collaborator values.
+- Reject TikTok photo uploads whose shorter side exceeds 1080 pixels when stored dimensions are available.
+- Recover from Instagram's exact media-container propagation delay without retrying the wider publication flow.
+- Report actionable Instagram collaborator, first-comment, and video-limit failures without exposing provider response text.
+- Collect regular Facebook video views through the supported metric without double-counting Reel plays.
+- Explain YouTube thumbnail failures that require channel phone verification while preserving the already published video.
+
+## [7.22.2] - 2026-10-16
+
+### Fixed
+
+- Publish video posts with a selected cover frame when MCP or API media settings are omitted, including existing posts with null settings.
+- Record destination and post failures after publishing panics, preserving diagnostics and checking saved provider receipts before any retry.
+- Allow deletion of failed posts when no delivery is active or unresolved.
+- Handle null JSON objects in legacy messaging settings and legacy publication-job migration without panicking.
+- Keep joined-source and inherited text-card attachment settings as objects when refreshing existing posts.
+- Protect unsaved scheduled-post edits when navigating away from the composer.
+- Connect and refresh LinkedIn Organization Pages when LinkedIn rejects optional profile projections.
+
+### Maintenance
+
+- Update compatible Expo SDK 57 patches and use the shared app icon for iOS validation.
+- Refresh product screenshots and make automated screenshot and README asset refreshes more reliable.
+- Document the sidebar-calendar browser preference and align navigation checks with the current post and workspace controls.
+- Give the public-site determinism check enough time to build both sites twice and verify their complete outputs on CI.
+
+### Added
+
+- Browse posts in a masonry grid and use the draft gallery to search, select, and schedule drafts.
+- Show or hide the sidebar calendar through personal preferences.
+
+## [7.21.1] - 2026-10-14
+
+### Added
+
+- Italian interface translations, language selection, regional formatting, and offline recovery copy in the web app.
+
+### Fixed
+
+- Backup restore drills count the current Publication inventory and clean up their temporary database after failed restores.
+
+### Maintenance
+
+- Remove the README demo-maintenance note and the retired VitePress link-checking branch. Point the superseded composer proposal to the maintained Ideate and review contracts.
+- Remove obsolete web dependency declarations after the shared UI extraction and keep theme-icon generator dependencies with repository tooling.
+
+## [7.20.8] - 2026-10-14
+
+### Fixed
+
+- Facebook Reels and video Stories finish completed uploads before waiting for processing, and recognize already published videos from older checkpoints without sending finish again.
+- Pending publications stay in progress without repeated failure events. Automatic provider reconciliation is bounded and retains unresolved receipts for manual checks.
+- YouTube waits for confirmed processing before reporting a video published, and preserves provider schedules. X processing checks stop at media expiry and yield without repeating uploads.
+- Preserve the first day's Analytics trend change when its previous measurement falls on the same UTC date as the selected range's start.
+- Calendar week headers wrap long timezone names within their column, keeping the full name readable without overlapping the first day.
+- Image Editor cancels exports and previews while document fonts are still loading. Multi-page exports continue when animation frames pause in a background tab, and export task yields remain cancellable.
+- Curved text finishes reshaping after an intervening group edit and refreshes its stroke from the new glyphs, preserving the editing caret.
+- Cancelling or closing the Image Editor reliably stops a pending magic scan. Cancelled previews cannot apply edits, and an older scan cannot hide a replacement scan's progress controls.
+- Protect unsaved Quick Cut projects during failed downloads, offer a project backup before refreshing, and cancel pending imports and export continuations when leaving the editor.
+- Keep late waveform results from a previous source out of the current Quick Cut timeline.
+- Reject theme manifests with trailing JSON or malformed data so corrupt stored themes use the complete Workshop recovery theme.
+- Imported video animation lanes are ordered at load time while retaining each keyframe's value, identity, easing, and preset attribution.
+- Keep video upload editing actions visible on small screens. Cancel pending file reads and active edits cleanly, and prevent an older file's encoder check from changing the current file's crop controls.
+- Refresh a workflow inspector when a newer run summary arrives before its first complete snapshot. Late list responses cannot make older run details appear current, including results recorded after cancellation.
+- Restored Dependabot coverage for the server and Directus example Dockerfiles. Repository checks now reject stale automation paths and Docker dependency ignore rules.
+- LinkedIn Organization Page connections no longer request member analytics permissions unless separately enabled with `OPENPOST_LINKEDIN_MEMBER_ANALYTICS_ENABLED=true` and approved by LinkedIn. Thanks to [@Heavyarms83](https://github.com/Heavyarms83) in [#335](https://github.com/getopenpost/openpost/pull/335).
+- Updated native app dependencies to the compatible Expo 57.0.29 patch set while retaining the Swift compiler compatibility fix.
+- Pending provider receipts continue reconciling when another destination has a longer rate-limit delay, without repeating an accepted write.
+- Performance index migrations follow the already published security and client-review migrations, so upgrades and fresh installations apply without version collisions.
+
+### Performance
+
+- Read the latest stored Analytics measurements and pre-range trend baselines through a workspace-scoped rendition index, avoiding full-history transfers and repeated historical sorts. Preserve workspace and account filters, missing measurements, and insights across the complete filtered post inventory.
+- Video Editor preview and export reuse the active sequence's item index when resolving transform parents, property links, and expressions. Large timelines no longer rebuild the complete lookup for each visible clip; paused edits continue to update immediately.
+- Resolve built-in workspace themes from a catalogue validated once per server process. Requests copy only the selected theme, preserving independent manifests, custom-theme validation, and complete Workshop recovery.
+- Calendar date ranges use an index on each post's actual calendar occurrence, avoiding scans and sorts over unrelated history. Authored schedules, published timestamps, workspace boundaries, and stable pagination retain their existing behavior.
+- Calendar week view groups posts by their local hour once per data or timezone change, preserving daylight-saving transitions and existing post order while avoiding repeated time formatting for every grid cell.
+- Filmstrip previews display decoded frames before JPEG cache encoding finishes. Replacing large filmstrips checks retained bitmaps once instead of repeatedly scanning every frame.
+- Image Editor galleries render visible previews through the shared thumbnail queue instead of retaining a live editor canvas for every card. Recent local designs load cover-page media for browsing; opening a design still restores media for every page.
+- Color adjustment gestures reuse layer lookups when checking nested group locks. Large grouped image selections update faster while keeping inherited locks and undo behavior.
+- Video Editor history checks simple timeline settings, tracks, and markers before serializing clip and sequence data, avoiding that work when recording those edits. Full undo and redo snapshots remain intact.
+- Accelerated the Image Editor's CPU color-grading fallback by reusing exact channel mappings and preparing color-wheel parameters once per render. Pixel rounding, effect order, alpha, and the GPU path are preserved.
+- Image Editor keeps unchanged child artwork, masks, and stroke decorations when a group is hidden, locked, or renamed. Inherited visibility and editing controls still update immediately.
+- Speed up Image Editor selection in deeply grouped artwork by indexing parent layers once per page update and stopping topmost selection at its first visible hit. Preserve group locking, inherited visibility, stacking order, and transparent-pixel selection.
+- Video Editor reuses linked clip lookups and indexes occupied track boundaries when moving large selections, retaining synchronized audio, collision checks, locked tracks, and undo behavior.
+- The Image Editor reads only the newest local designs needed for its recent-design list. Older document payloads stay in browser storage until needed, while load-more order and designs saved at the same time retain their existing behavior.
+- Accelerated large Image Editor magic selections and fills with scanline traversal and worker execution that no longer pauses between progress updates. Scans use less temporary memory and retain the same pixel matching and connectivity rules.
+- Media library usage summaries count distinct post references in the database instead of loading every matching post into the server. Reused media retains accurate usage and deletion protection with substantially less response processing and memory allocation.
+- Video Editor playback prepares audio ownership, processing requirements, and transition handles when their inputs change. Frame updates reuse those bounds while keeping clip edits, mute changes, media readiness, and existing audio graphs responsive.
+- Source audio waveforms reuse their sampled peaks and drawing during playback, redraw cleanly when the display scale changes, and discard results from previously selected sources.
+- Reuse bounded color parsing results while validating theme contrast and editing palettes. Every manifest edit is still checked, including alpha compositing, focus visibility, and Dither texture contrast.
+- Video Editor media and Color previews share thumbnail read and URL ownership. Pending reads survive clip moves without duplication, completed imports load their previews once, and removed or refreshed sources cannot publish outdated thumbnails.
+- Video animation evaluation now finds scalar, vector, and color keyframe segments with binary search, improving playback and export evaluation for long or densely baked animation lanes.
+- Video Editor, Quick Cut, and mobile project browsers now load lightweight Cloud Video Project summaries instead of complete timelines. Opening a project still loads its full document. Summary reads preserve Workspace permissions, Trash, editor-family filtering, and mutation refreshes; mobile clients retain compatibility with older self-hosted servers.
+- Cloud Video Project, revision, and conflict reads validate and return stored documents directly, reducing response CPU time and temporary allocations while preserving the existing API schema. Stored numeric values no longer lose precision during response encoding.
+- Load video inspection and editing code when a video is opened or edited, reducing the Media page's initial JavaScript download.
+- Workflow validation discovers sample fields and branch-scoped variables once per edit, keeping larger sample payloads responsive while preserving variable visibility within each branch.
+
+### Fixes
+
+- Video Editor filmstrip eviction now releases decoded images and object URLs while preserving thumbnails still in use. Cache cleanup discards and releases pending thumbnail loads, preventing stale thumbnails from returning after cleanup.
+- Source previews keep usable space in short panels and on phones. Audio waveforms remain visible while the source controls scroll, and the source name and touch-sized close button stay reachable.
+
+### Improved
+
+- Open image designs with many grouped layers faster by preparing group destinations when a layer menu opens.
+- Open Quick Cut with less JavaScript by loading source inspection, waveforms, and export processing when needed.
+- Load workflow history and connected accounts when their views need them, and pause hidden history polling. Keep navigation available during loading and offer retry controls for failed history requests.
+- Build workflow diagram catalogues once per graph, and avoid validating run payloads for compact previews. Full editor and run canvases retain their validation warnings.
+- Load workflow run cards without transferring every run's source data, inputs, and outputs. Opening a run retrieves its complete saved snapshot, with loading and retry feedback.
+
+### Changed
+
+- Existing installations using LinkedIn member analytics must set `OPENPOST_LINKEDIN_MEMBER_ANALYTICS_ENABLED=true` and restart OpenPost to retain collection after upgrading. The setting defaults to false, independently of Organization Page support. Reconnect accounts only if their existing authorization lacks `r_member_profileAnalytics` or `r_member_postAnalytics`. Stored metrics are preserved.
+
+### Added
+
+- Native clients can inspect submitted post versions and review history, then approve their assigned version or request changes. Review previews show destination accounts, segment titles, descriptions, provider settings, and first comments. Protected videos and audio play in the app; other attachments open through the device's file controls.
+- Shared recovery pages give the app, public site, documentation, and native app a consistent route back to work, including offline recovery.
+- Self-hosting documentation includes an UmbrelOS installation guide.
+
+### Upgrade notes
+
+- Android advances to version 0.2.59 (61). Database migrations 159 and 160 add analytics and calendar lookup indexes.
+
+## [7.19.1] - 2026-10-13
+
+### Added
+
+- Invite clients to connect and reconnect social accounts and decide assigned approvals. Clients cannot author, publish, disconnect accounts, or administer the workspace.
+- Workspace summaries expose `can_connect` and `can_approve` separately from editing rights, and the interface follows those capabilities.
+- Client invitations open account connections after acceptance.
+- Client-role support incorporates [PR #332](https://github.com/getopenpost/openpost/pull/332) by Digital Media Group.
+- Create a source-backed series within Ideate, select concepts to generate, edit each post, and explicitly save selected drafts.
+- Preview exact dates for selected drafts, then confirm them with safe partial retries and workspace-local timing.
+- Send individual posts to a named client for required approval. Submitted versions and decisions remain inspectable, and content changes require another review.
+
+### Changed
+
+- Improved Ideate's four post alternatives to prioritize source-supported reader value, honest openings and payoffs, feasible media briefs, meaningful variety, and earned humor without inventing tutorial details or platform-performance claims.
+- Web Ideate uses one resumable dialog from navigation and the composer. The old route opens that dialog. Ordinary solo-founder drafting and publishing remain unchanged.
+- Scheduled usage is reserved atomically with delivery jobs across individual and batch scheduling.
+
+### Upgrade notes
+
+- Apply additive migration 158 and upgrade every publishing process before enabling `OPENPOST_CLIENT_REVIEWS_ENABLED`. Existing reviews remain enforced when new review admission is disabled. See `docs/development/client-reviews-and-series.md` for rollout and rollback instructions.
+
+## [7.18.5] - 2026-10-13
+
+### Fixed
+
+- Upload production browser source maps for the app, website, and documentation so new error reports can show readable source locations.
+
+## [7.18.4] - 2026-10-13
+
+### Added
+
+- Update the Privacy Policy to disclose separate native analytics consent.
+- Add optional native app analytics with per-server consent, screen and device context, selected product actions, and sanitized JavaScript errors.
+- Measure video project and export outcomes, documentation search and successful code copies, AI build outcomes, live Workflow successes and failures, hosted waitlist joins, and REST write responses.
+- Create four complete posts from one idea, with native account previews, editable memes and screenshot templates, durable edits, reusable voice profiles, and explicit missing screenshot or demo requirements.
+- Reuse configured Workflow decision models for bounded source and template checks, and route standalone meme suggestions through the complete semantic catalogue.
+- Add native mobile Ideate with four compact options, context attachments, voice defaults, rendered visuals, resumable generation, and explicit draft selection.
+- YouTube: per-post `publish_at` sets YouTube's public release time (`status.publishAt`) separately from OpenPost's upload schedule. It requires Private and an RFC 3339 timestamp with a timezone. Past times publish immediately.
+
+### Fixed
+
+- Preserve known public page paths on direct entry and reload, including mobile browsers, and keep unknown URLs and private route values out of analytics.
+- Observe Huma server errors and terminal worker failures even when their status write fails. Count expired approvals and exhausted build jobs after their state change commits.
+- Recover temporary analytics configuration and SDK download failures, prevent SDK faults from interrupting product actions, and discard queued events when consent or the signed-in user changes.
+- Repair production PostHog reports, production URLs, internal/test exclusions, conversion goals, and Workspace-based activation measurement.
+- Use the same author instructions, source evidence, voice profiles, and platform guidance throughout AI post planning, drafting, and review. Preserve explicitly requested post formats across destinations.
+- Repair invalid AI output with the specific validation failure, and distinguish rejected reviews from generation timeouts in build diagnostics.
+- Updated the browser extension pages for Feed Limiter and YouTube Localizer, added extension-specific privacy policies, and redirected the former X Timeline Blocker page to Feed Limiter.
+- Keep public appearance controls disabled until the page is interactive so the first theme switch is not lost on a slow connection.
+- YouTube: explicit No answers for "Made for kids" and "Synthetic media" are sent as `false`. Both controls distinguish Yes, No, and Not specified. Absent and null disclosures remain omitted, preserving YouTube's audience defaults.
+
+## [7.17.5] - 2026-10-11
+
+### Fixed
+
+- Give the race-instrumented backend suites an explicit package time allowance so the expanded rendering integration tests can finish in CI.
+- Preserve composer loading, legacy link cards, joined captions, and Social Set formats when a saved destination has empty settings.
+- Keep idea discovery available when a Workspace has future scheduled posts, while still using those posts to avoid repetitive suggestions.
+- Keep Image Editor save failures readable beside AI controls, with responsive feedback in both appearance modes.
+- Allow the fal image-generation key to be saved securely in administrator settings and applied when the server restarts.
+- Resolve Pixelfed runtime configuration by its instance, consistently with provider registration.
+
+### Added
+
+- Generate images, edit the selected image layer and fill selected areas in Image Editor through fal, with GPT Image 2.5 Flare as the default. Review results before applying them and undo any application.
+- Save image requests and provider receipts across restarts, recover uploads without generating again, and record each user's fal costs in the existing AI usage ledger. No image-specific credit limits are enforced.
+- Turn text posts into customizable Instagram and Pixelfed image cards, with account identity, Feed and Story layouts, and optional cards before carousel attachments.
+- Reuse styles through Social Set defaults, preview cards in the composer or MCP, and retain exact publishing images separately from authored attachments.
+
+### Self-hosting
+
+- Configure `FAL_KEY` on the server and worker to enable AI images for signed-in users with Workspace edit access. Migration 155 adds durable image requests and provider attribution to AI usage.
+
+## [7.16.5] - 2026-10-11
+
+### Fixed
+
+- Upload stored images and videos to X through the publisher's lazy media reader instead of failing before contacting X.
+
+## [7.16.4] - 2026-10-10
+
+### Added
+
+- Add internal account labels and calendar filtering by individual connected accounts.
+
+### Changed
+
+- Schema migration 154 adds an optional internal label to connected accounts. Existing accounts keep their provider names and selectors.
+- Collect X post analytics daily and account for estimated user and post read costs before provider calls, including unresolved exposure in the Hosted X budget.
+- Schema migration 153 preserves existing delivery receipts while adding the user-action state for TikTok inbox drafts. Older binaries do not understand that state; a downgrade requires the pre-upgrade database backup.
+
+### Fixed
+
+- Prevent later events for an old billing subscription from replacing a newer checkout.
+- Keep Instagram containers pending when Meta is still preparing them, and treat missing processing status as unknown. Explain Trial Reel limits.
+- Preserve Facebook video upload IDs through interrupted transfers and processing. Confirm video publication after the finish acknowledgement.
+- Keep TikTok inbox delivery separate from publication, retain its receipt for reconciliation, and use photo URLs for photo posts. Resolve public identities from provider receipts instead of captions. Preserve structured OAuth errors.
+- Resume X media processing from its saved media ID and explain depleted X developer credits. Check Bluesky email verification before video uploads while keeping text and image posting available.
+- Exclude provider-confirmed Facebook and TikTok identity aliases from native imports. Defer ambiguous import pages within a bounded 30-day identity window.
+- MCP post validation and scheduling now use the configured public-media verifier, allowing reachable signed HTTPS media to pass validation while still rejecting inaccessible media.
+- Simplified Analytics with one warnings and data-notes disclosure, compact insights, quieter chart controls, and table-style post results on smaller desktop windows.
+- Check JSX and TSX formatting before commits and pushes, including mobile screens and documentation components.
+
+## [7.15.7] - 2026-10-10
+
+### Fixed
+
+- Preserve video proportions in exports, frame captures, and nested compositions when clips and project canvases have different aspect ratios. Prevent extra black bars from being baked into decoded clips, including reversed clips.
+- Fit the complete project into a differently proportioned export resolution without stretching video, text, or shapes, while keeping off-canvas content clipped.
+- Preserve layer scaling, canvas clipping, and transparency when exporting resized PNG and WebP image sequences.
+- Retain video transparency during export, preview proxy generation, cached seeking, and freeze-frame extraction.
+- Scale clip and adjustment-layer blur, default text size, and text padding with the project when rendering at a different resolution.
+- Apply animated clip effects in preview and animated adjustment-layer effects in both preview and export.
+- Render simultaneous transitions on separate visible tracks, and prevent conflicting transition windows on the same track from hiding each other.
+- Preserve nested audio reversal, fades, volume keyframes, speed ramps, and the frame rate retained by existing composition clips.
+- Keep pixel-based GPU effects consistent across export resolutions and preview quality levels, including full-picture pixel sorting at reduced quality.
+- Remove incomplete image-sequence files after failed writes and honor cancellation during encoding, finalization, and ZIP saving.
+- Keep nested audio crossfades aligned through speed ramps, reverse playback, and trimmed exports.
+- Preserve translucent edge colors through GPU blurs and effect chains without dark halos.
+- Reuse one image decode across transition participants and release every decoded bitmap after export.
+- Preserve GIF and Lottie animation timing through splits and start trims, including reversed clips and transition handles.
+- Prepare transition windows once per timeline change to reduce playback and export work on long timelines.
+- Publish the final playhead frame when pausing or reaching playback boundaries after delayed animation frames.
+- Share pending media reads and cancel revoked reads before they can create stale preview URLs.
+- Cancel queued decoder prewarming on teardown and release frames that arrive from an earlier preview session.
+- Release pending media sources when closing the preview, including file reads that finish after teardown.
+- Isolate proxy subscribers so cancellation, retry, and source relinking cannot return an older encode or cancel another caller.
+- Refresh preview frames when a source or proxy changes, cancel obsolete source reads, and replace failed decoder workers. Reuse unchanged source bytes while prewarming successive frames.
+- Preserve nested clip audio ownership through unlinking, movement, deletion, and dissolution. Upgrade existing projects without changing their current sound ownership.
+- Keep trailing silence in audio exports so the output spans the complete selected range.
+- Retain active animated-image frames during cache eviction so transitions and later exports cannot use closed bitmaps.
+- Serialize overlapping frame renders and coalesce nested-preview requests to the latest frame. Refresh paused source timing edits and recover the latest preview after an obsolete source fails.
+- Keep ordinary and nested audio preview connections alive through playback and volume edits, without recreating browser media sources.
+- Preserve audio-effect connections when setting up the rack or changing EQ filters, apply effects in nested previews, and reuse audio-processing workers when only gain changes.
+- Preserve every filtered sample across noise-reduction chunks, stop cancelled processing between chunks, and recover pending previews after worker failure or disposal.
+- Apply noise reduction consistently to nested clips, composition overrides, and reverse shuttle playback, cancelling obsolete filtering work.
+- Follow nested speed ramps and shuttle rates in preview audio. Preserve continuous processed playback across rate changes and update reversal direction even when the source position stays near the same point.
+- Follow authored speed ramps during reverse shuttle, replace queued audio after direction changes, and recover at the current source position after scheduling delays. Play short source-boundary tails instead of dropping them.
+- Keep authored-reverse audio synchronized during faster forward shuttle without repeatedly restarting its native source.
+- Move playing audio onto its destination mixer track immediately, including authored-reverse and reverse-shuttle playback. Reuse prepared direct and nested audio when only the track changes.
+- Keep reversed audio within the authored trim and preserve silence outside the file. Reuse covering reversed samples across trim edits, copy only the selected window, and cap the reversed sample cache at 32 MiB.
+- Bound retained decoded preview audio to 64 MiB while sharing pending decodes and cached reversed windows. Oversized active audio is released when its callers finish.
+- Stop queued exports from starting after the render runner shuts down, including jobs waiting on an active render to cancel.
+- Handle late loading failures after cancellation, including work cancelled before the caller starts waiting.
+- Video transitions and image or video color scopes fall back to CPU rendering when a graphics driver exposes WebGPU but cannot upload canvas images. Transitions also verify rendered pixels before enabling acceleration and recover from a lost GPU device, preventing blank output.
+- Grid scopes keep drawing when graphics acceleration starts or falls back to CPU, including when the first image sample arrives after initialization.
+- Disposed effect renderers release their native graphics contexts so repeated editing sessions cannot exhaust the browser's context limit and interrupt an active preview.
+- Keep Image Editor chat drafts and history when closing the assistant or resizing the window.
+- Keep chat shortcuts from changing canvas layers, and close nested menus before chat with Escape.
+- Avoid sending assistant requests while confirming composed text.
+- Ignore replies from a previous project, and keep the composer available while assistant preferences refresh.
+- Make Image Editor curve controls readable with full channel names and editing instructions. Compact curve controls now expose full names to assistive technology, and selected labels use the theme's readable text color.
+- Preserve minimum control widths in the Image Editor inspector, including touch targets.
+- Changing a color adjustment while viewing Before now shows the edited result immediately, preserving the normal undo history.
+- Page-wide Before and After comparisons keep the artwork visible and reuse loaded media instead of briefly clearing the canvas.
+- Cancel layer renaming with Escape without saving the discarded name. Keep focus on the next control when a layer or page rename saves on blur.
+- Keep layer names readable on phones and touch screens by placing reorder controls in the Layers header.
+- Move layers past sibling groups in one step, without counting their children as neighboring layers.
+- Preserve stacking when grouping or ungrouping layers, including selections across groups. Keep children inside their surviving ancestor when ungrouping nested selections.
+- Keep Image Editor text color and alignment beside font and size controls, including on phones.
+- Keep Fit to canvas accurate when the window changes size during text editing.
+- Replace the previous layer targets when drawing a new pixel selection.
+- Undo in-progress image and page color adjustments without removing earlier edits or losing redo.
+- Cancel pending image and custom-font downloads when an export is cancelled or a render is replaced. Ignore late media responses after closing the editor instead of reporting missing files.
+- Keep unused translations out of startup JavaScript by passing only the shared controls' seven localized messages to their provider.
+- Update the server and CLI to Go 1.26.9 and the server's HTTP networking dependency to include the October security fixes. Production image builds and hosted database checks use digest-pinned Docker Official Images from their public ECR mirror to avoid Docker Hub's anonymous pull quota.
+
+### Marketing
+
+- Continue formatted posts, previews and thread parts into an editable OpenPost draft. Selected local files upload after sign-in; failed uploads can resume. Publishing remains a separate action.
+- Clarify the free-tools directory and thread splitter, improve the ZimaOS setup snippet, and recover known documentation URLs missing the `/docs` prefix. Keep Markdown copies available to readers and agents while excluding them from search results.
+
+### Improvements
+
+- Extract shared Svelte controls, themes, icons and styles into a portable `@openpost/ui` package. OpenPost and marketing share its implementation; docs use its palette tokens and mobile derives native theme manifests from its catalogue.
+- Keep YouTube Localizer as a standalone repository and migrate its interface to Svelte with the fixed orange Dither theme.
+
+### Added
+
+- Add YouTube Localizer and X Timeline Blocker to the free-tools directory, with extension pages, installation links and screenshot previews.
+- Edit signed-in Image Editor designs through the in-app assistant. Hosted access requires an active paid plan; configured self-hosted assistants retain their existing access.
+
+### Improved
+
+- Image Editor color tools now open directly from Adjustments, Curves, Color Wheels, and Scopes. Before and After remain available while scrolling through controls.
+- Color editing remembers the selected tool, layer or page scope, and curve channel when moving between editing workspaces or screen sizes. Short landscape screens place color controls beside the canvas.
+- Only the visible color panel runs its scopes. Resizing keeps the selected scope layout and Before/After comparison without duplicate graphics work in a hidden panel.
+- Recalculate nested group bounds in one children-first pass instead of repeatedly scanning every layer.
+
+### Maintenance
+
+- Browser component tests now use full Chromium by default, matching application browser tests. Mobile upload tests share one filesystem fixture so their results do not depend on test discovery order. The reverse-audio continuity fixture now uses its recording's actual nine-second duration.
+
 ## [7.14.4] - 2026-10-07
 
 ### Documentation

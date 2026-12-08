@@ -23,14 +23,21 @@ const (
 	checkCadence    = 15 * time.Minute
 	warningCooldown = 6 * time.Hour
 	requestTimeout  = 10 * time.Second
+	// accountsPerRun bounds provider profile checks per job so a burst of
+	// upcoming schedules cannot hold the worker for minutes. Accounts with
+	// the soonest scheduled destination are checked first; the rest follow
+	// on later runs.
+	accountsPerRun = 100
 )
 
 type TokenSource interface {
 	GetValidAccessToken(context.Context, string) (string, error)
 }
 
+// NotificationRecorder stores typed outcomes atomically with the state change
+// that produced them.
 type NotificationRecorder interface {
-	Record(context.Context, notifications.Outcome) error
+	RecordWithDB(context.Context, bun.IDB, notifications.Outcome) error
 }
 
 type Service struct {
@@ -56,13 +63,10 @@ func (s *Service) SetProvider(name string, adapter platform.Adapter) {
 }
 
 func (s *Service) Schedule(ctx context.Context, runAt time.Time) error {
-	job, err := jobregistry.NewJob(JobType, `{}`, runAt)
-	if err != nil {
-		return err
-	}
-	job.ScopeID = "system"
-	job.DedupeKey = "upcoming-destinations"
-	_, err = s.db.NewInsert().Model(job).On("CONFLICT DO NOTHING").Exec(ctx)
+	_, _, err := jobregistry.Enqueue(ctx, s.db, jobregistry.Spec{
+		Type: JobType, Payload: `{}`, RunAt: runAt,
+		Identity: jobregistry.Identity{ScopeID: "system", DedupeKey: "upcoming-destinations"}, Coalesce: true,
+	})
 	return err
 }
 
@@ -75,21 +79,31 @@ func (s *Service) HandleJob(ctx context.Context, jobType string) error {
 	if err != nil {
 		return err
 	}
-	seen := make(map[string]struct{}, len(candidates))
 	var checkErr error
-	for _, candidate := range candidates {
-		if _, ok := seen[candidate.SocialAccountID]; ok {
-			continue
-		}
-		seen[candidate.SocialAccountID] = struct{}{}
-		if !candidate.PreflightCheckedAt.IsZero() && candidate.PreflightCheckedAt.After(now.Add(-checkCadence)) {
-			continue
-		}
-		if err := s.checkCandidate(ctx, candidate, now); err != nil {
+	for _, group := range groupByAccount(candidates) {
+		if err := s.checkAccount(ctx, group, now); err != nil {
 			checkErr = errors.Join(checkErr, err)
 		}
 	}
 	return checkErr
+}
+
+// groupByAccount collects every upcoming destination of an account, keeping
+// the soonest-first order of both accounts and their publications. One
+// provider check then covers every publication that depends on the account.
+func groupByAccount(candidates []upcomingCandidate) [][]upcomingCandidate {
+	index := make(map[string]int, len(candidates))
+	var groups [][]upcomingCandidate
+	for _, candidate := range candidates {
+		position, ok := index[candidate.SocialAccountID]
+		if !ok {
+			position = len(groups)
+			index[candidate.SocialAccountID] = position
+			groups = append(groups, nil)
+		}
+		groups[position] = append(groups[position], candidate)
+	}
+	return groups
 }
 
 type upcomingCandidate struct {
@@ -109,9 +123,36 @@ type upcomingCandidate struct {
 	IsActive            bool      `bun:"is_active"`
 }
 
+const upcomingRunAt = "COALESCE(rendition.schedule_override, publication.actual_run_at, publication.scheduled_at)"
+
+// upcomingDestinations selects scheduled destinations in the window whose
+// account is due for a check.
+func (s *Service) upcomingDestinations(start, end time.Time) *bun.SelectQuery {
+	return s.db.NewSelect().TableExpr("renditions AS rendition").
+		Join("JOIN publications AS publication ON publication.id = rendition.publication_id").
+		Join("JOIN social_accounts AS account ON account.id = rendition.social_account_id AND account.workspace_id = publication.workspace_id").
+		Where("rendition.status = ?", models.RenditionStatusScheduled).
+		Where("publication.status = ?", models.PublicationStatusScheduled).
+		Where(upcomingRunAt+" > ?", start).
+		Where(upcomingRunAt+" <= ?", end).
+		Where("(account.preflight_checked_at IS NULL OR account.preflight_checked_at <= ?)", start.Add(-checkCadence))
+}
+
 func (s *Service) upcomingCandidates(ctx context.Context, start, end time.Time) ([]upcomingCandidate, error) {
+	var accountIDs []string
+	if err := s.upcomingDestinations(start, end).
+		ColumnExpr("account.id").
+		GroupExpr("account.id").
+		OrderExpr("MIN("+upcomingRunAt+") ASC, account.id ASC").
+		Limit(accountsPerRun).
+		Scan(ctx, &accountIDs); err != nil {
+		return nil, fmt.Errorf("list upcoming scheduled accounts: %w", err)
+	}
+	if len(accountIDs) == 0 {
+		return nil, nil
+	}
 	var candidates []upcomingCandidate
-	err := s.db.NewSelect().TableExpr("renditions AS rendition").
+	err := s.upcomingDestinations(start, end).
 		ColumnExpr("account.id AS social_account_id").
 		ColumnExpr("account.workspace_id AS workspace_id").
 		ColumnExpr("account.platform AS platform").
@@ -125,13 +166,8 @@ func (s *Service) upcomingCandidates(ctx context.Context, start, end time.Time) 
 		ColumnExpr("publication.id AS publication_id").
 		ColumnExpr("publication.revision AS publication_revision").
 		ColumnExpr("publication.created_by AS recipient_user_id").
-		ColumnExpr("COALESCE(rendition.schedule_override, publication.actual_run_at, publication.scheduled_at) AS run_at").
-		Join("JOIN publications AS publication ON publication.id = rendition.publication_id").
-		Join("JOIN social_accounts AS account ON account.id = rendition.social_account_id AND account.workspace_id = publication.workspace_id").
-		Where("rendition.status = ?", models.RenditionStatusScheduled).
-		Where("publication.status = ?", models.PublicationStatusScheduled).
-		Where("COALESCE(rendition.schedule_override, publication.actual_run_at, publication.scheduled_at) > ?", start).
-		Where("COALESCE(rendition.schedule_override, publication.actual_run_at, publication.scheduled_at) <= ?", end).
+		ColumnExpr(upcomingRunAt+" AS run_at").
+		Where("account.id IN (?)", bun.List(accountIDs)).
 		OrderExpr("run_at ASC, publication.id ASC, account.id ASC").
 		Scan(ctx, &candidates)
 	if err != nil {
@@ -140,9 +176,12 @@ func (s *Service) upcomingCandidates(ctx context.Context, start, end time.Time) 
 	return candidates, nil
 }
 
-func (s *Service) checkCandidate(ctx context.Context, candidate upcomingCandidate, now time.Time) error {
+// checkAccount checks one account once and reports a confirmed failure to
+// every publication in the group that depends on it.
+func (s *Service) checkAccount(ctx context.Context, group []upcomingCandidate, now time.Time) error {
+	candidate := group[0]
 	if !candidate.IsActive {
-		return s.handleFailure(ctx, candidate, now, fmt.Errorf("account is disconnected"))
+		return s.handleFailure(ctx, group, now, fmt.Errorf("account is disconnected"))
 	}
 	adapter := s.provider(candidate)
 	if adapter == nil || s.tokens == nil {
@@ -150,13 +189,13 @@ func (s *Service) checkCandidate(ctx context.Context, candidate upcomingCandidat
 	}
 	token, err := s.tokens.GetValidAccessToken(ctx, candidate.SocialAccountID)
 	if err != nil {
-		return s.handleFailure(ctx, candidate, now, err)
+		return s.handleFailure(ctx, group, now, err)
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	profile, err := adapter.GetProfile(checkCtx, token)
 	if err != nil {
-		return s.handleFailure(ctx, candidate, now, err)
+		return s.handleFailure(ctx, group, now, err)
 	}
 	if profile == nil || strings.TrimSpace(profile.ID) == "" {
 		return s.recordCheck(ctx, candidate.SocialAccountID, now, "unknown", false)
@@ -173,35 +212,54 @@ func (s *Service) provider(candidate upcomingCandidate) platform.Adapter {
 	return s.providers[key]
 }
 
-func (s *Service) handleFailure(ctx context.Context, candidate upcomingCandidate, now time.Time, err error) error {
+func (s *Service) handleFailure(ctx context.Context, group []upcomingCandidate, now time.Time, err error) error {
+	candidate := group[0]
 	failure, confirmed := confirmedUserActionFailure(err)
 	if !confirmed {
 		return s.recordCheck(ctx, candidate.SocialAccountID, now, "unknown", false)
 	}
-	if updateErr := s.recordCheck(ctx, candidate.SocialAccountID, now, failure, false); updateErr != nil {
-		return updateErr
+	warnCreators := s.notifications != nil &&
+		(candidate.PreflightWarnedAt.IsZero() || !candidate.PreflightWarnedAt.After(now.Add(-warningCooldown)))
+	return s.recordConfirmedFailure(ctx, group, now, failure, warnCreators)
+}
+
+// warnScheduledCreatorsWithDB tells the creator of every at-risk publication in
+// the group inside the caller's transaction so a transient persistence error
+// rolls back preflight_checked_at and keeps the warnings immediately retryable.
+func (s *Service) warnScheduledCreatorsWithDB(ctx context.Context, tx bun.Tx, group []upcomingCandidate, now time.Time) error {
+	candidate := group[0]
+	warned := make(map[string]struct{}, len(group))
+	for _, destination := range group {
+		if strings.TrimSpace(destination.RecipientUserID) == "" {
+			continue
+		}
+		occurrence := fmt.Sprintf("%d:%s", destination.PublicationRevision, destination.RunAt.UTC().Format(time.RFC3339Nano))
+		key := destination.PublicationID + "\x00" + occurrence
+		if _, ok := warned[key]; ok {
+			continue
+		}
+		warned[key] = struct{}{}
+		outcome, err := notifications.NewAccountNeedsAttentionOutcome(notifications.AccountAttentionFacts{
+			RecipientUserID:    destination.RecipientUserID,
+			WorkspaceID:        destination.WorkspaceID,
+			AccountID:          destination.SocialAccountID,
+			PublicationID:      destination.PublicationID,
+			Provider:           destination.Platform,
+			AccountLabel:       firstPreflightValue(destination.AccountUsername, destination.ProviderAccountID, destination.Platform),
+			ScheduledAtRisk:    true,
+			ScheduleOccurrence: occurrence,
+		})
+		if err != nil {
+			return err
+		}
+		if err := s.notifications.RecordWithDB(ctx, tx, outcome); err != nil {
+			return err
+		}
 	}
-	if s.notifications == nil || strings.TrimSpace(candidate.RecipientUserID) == "" ||
-		(!candidate.PreflightWarnedAt.IsZero() && candidate.PreflightWarnedAt.After(now.Add(-warningCooldown))) {
+	if len(warned) == 0 {
 		return nil
 	}
-	outcome, outcomeErr := notifications.NewAccountNeedsAttentionOutcome(notifications.AccountAttentionFacts{
-		RecipientUserID:    candidate.RecipientUserID,
-		WorkspaceID:        candidate.WorkspaceID,
-		AccountID:          candidate.SocialAccountID,
-		PublicationID:      candidate.PublicationID,
-		Provider:           candidate.Platform,
-		AccountLabel:       firstPreflightValue(candidate.AccountUsername, candidate.ProviderAccountID, candidate.Platform),
-		ScheduledAtRisk:    true,
-		ScheduleOccurrence: fmt.Sprintf("%d:%s", candidate.PublicationRevision, candidate.RunAt.UTC().Format(time.RFC3339Nano)),
-	})
-	if outcomeErr != nil {
-		return outcomeErr
-	}
-	if err := s.notifications.Record(ctx, outcome); err != nil {
-		return err
-	}
-	_, err = s.db.NewUpdate().Model((*models.SocialAccount)(nil)).
+	_, err := tx.NewUpdate().Model((*models.SocialAccount)(nil)).
 		Set("preflight_warned_at = ?", now).
 		Where("id = ? AND workspace_id = ?", candidate.SocialAccountID, candidate.WorkspaceID).
 		Exec(ctx)
@@ -217,11 +275,91 @@ func firstPreflightValue(values ...string) string {
 	return "Connected account"
 }
 
+// recordConfirmedFailure stores a confirmed credential failure, claims the
+// account's credential failure generation on healthy-to-failing transitions,
+// and records both transition and creator warnings in one transaction so a
+// transient DB failure never drops alerts or locks out retries for 15 minutes.
+func (s *Service) recordConfirmedFailure(ctx context.Context, group []upcomingCandidate, now time.Time, failure string, warnCreators bool) error {
+	candidate := group[0]
+	return s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		result, err := tx.NewUpdate().Model((*models.SocialAccount)(nil)).
+			Set("credential_failure_generation = credential_failure_generation + 1").
+			Where("id = ?", candidate.SocialAccountID).
+			Where("COALESCE(preflight_failure, '') IN ('', 'unknown', 'unsupported')").
+			Exec(ctx)
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if err := recordCheckWithDB(ctx, tx, candidate.SocialAccountID, now, failure, false); err != nil {
+			return err
+		}
+		if affected == 1 {
+			if err := s.recordCredentialFailureTransitions(ctx, tx, candidate); err != nil {
+				return err
+			}
+		}
+		if warnCreators {
+			return s.warnScheduledCreatorsWithDB(ctx, tx, group, now)
+		}
+		return nil
+	})
+}
+
+// recordCredentialFailureTransitions reports a claimed healthy-to-failing
+// credential transition to the people who can reconnect the account: its
+// connector and the active workspace administrators. The existing
+// per-publication creator warning is separate and keeps its own cooldown.
+func (s *Service) recordCredentialFailureTransitions(ctx context.Context, db bun.IDB, candidate upcomingCandidate) error {
+	if s.notifications == nil {
+		return nil
+	}
+	var account models.SocialAccount
+	if err := db.NewSelect().Model(&account).Where("id = ?", candidate.SocialAccountID).Scan(ctx); err != nil {
+		return err
+	}
+	recipients, err := notifications.AccountCredentialFailureRecipients(ctx, db, &account)
+	if err != nil {
+		return err
+	}
+	label := firstPreflightValue(candidate.AccountUsername, candidate.ProviderAccountID, candidate.Platform)
+	for _, recipientID := range recipients {
+		outcome, outcomeErr := notifications.NewAccountCredentialFailureOutcome(notifications.AccountCredentialFailureFacts{
+			RecipientUserID: recipientID,
+			WorkspaceID:     account.WorkspaceID,
+			AccountID:       account.ID,
+			Generation:      account.CredentialFailureGeneration,
+			Provider:        candidate.Platform,
+			AccountLabel:    label,
+		})
+		if outcomeErr != nil {
+			return outcomeErr
+		}
+		if err := s.notifications.RecordWithDB(ctx, db, outcome); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) recordCheck(ctx context.Context, accountID string, now time.Time, failure string, success bool) error {
-	query := s.db.NewUpdate().Model((*models.SocialAccount)(nil)).
+	return recordCheckWithDB(ctx, s.db, accountID, now, failure, success)
+}
+
+func recordCheckWithDB(ctx context.Context, db bun.IDB, accountID string, now time.Time, failure string, success bool) error {
+	query := db.NewUpdate().Model((*models.SocialAccount)(nil)).
 		Set("preflight_checked_at = ?", now).
-		Set("preflight_failure = ?", failure).
 		Where("id = ?", accountID)
+	if !success && (failure == "unknown" || failure == "unsupported") {
+		// An inconclusive check cannot heal confirmed broken credentials. Keep
+		// that episode claimed until a successful provider check resets it.
+		query = query.Set("preflight_failure = CASE WHEN COALESCE(preflight_failure, '') IN ('', 'unknown', 'unsupported') THEN ? ELSE preflight_failure END", failure)
+	} else {
+		query = query.Set("preflight_failure = ?", failure)
+	}
 	if success {
 		query = query.Set("preflight_success_at = ?", now)
 	}
@@ -233,6 +371,17 @@ func confirmedUserActionFailure(err error) (string, bool) {
 	var providerErr *platform.HTTPError
 	if errors.As(err, &providerErr) {
 		code := strings.ToLower(providerErr.Code)
+		// Normalized provider codes name a reconnect or role action even when
+		// their HTTP status alone would be inconclusive.
+		switch {
+		case strings.HasPrefix(code, "meta:missing_page_role:"):
+			return "permission", true
+		case strings.HasPrefix(code, "meta:checkpoint:"),
+			code == "google:invalid_rapt",
+			code == "devnull:signature_rejected",
+			code == "devnull:key_or_user_unknown":
+			return "authentication", true
+		}
 		switch {
 		case providerErr.StatusCode == http.StatusUnauthorized,
 			providerErr.Code == "190",

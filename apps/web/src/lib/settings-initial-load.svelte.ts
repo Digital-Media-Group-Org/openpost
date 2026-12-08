@@ -1,5 +1,5 @@
 import { createContext, onDestroy } from 'svelte';
-import type { SettingsTabID } from '$lib/settings-navigation';
+import type { SettingsTabID } from '#lib/settings-navigation.ts';
 
 export const SETTINGS_INITIAL_LOAD_PARTICIPANT = {
 	notifications: 'notifications.preferences',
@@ -9,6 +9,7 @@ export const SETTINGS_INITIAL_LOAD_PARTICIPANT = {
 	apiTokens: 'developer.tokens',
 	mcpActivity: 'developer.mcp-activity',
 	brand: 'workspace.brand',
+	appBranding: 'workspace.app-branding',
 	accounts: 'workspace.accounts',
 	accountProviders: 'workspace.account-providers',
 	reposts: 'workspace.reposts',
@@ -20,6 +21,7 @@ export const SETTINGS_INITIAL_LOAD_PARTICIPANT = {
 	ownership: 'organization.ownership',
 	instanceOverview: 'instance.overview',
 	instanceStatus: 'instance.status',
+	instanceBackup: 'instance.backup',
 	instanceConfiguration: 'instance.configuration',
 	instancePrompts: 'instance.prompts',
 	instanceUsers: 'instance.users',
@@ -54,13 +56,8 @@ export function getSettingsInitialLoadPlan(
 	scope: SettingsInitialLoadScope
 ): SettingsInitialLoadPlan {
 	switch (tab) {
-		case 'notifications': {
-			const queueScope = scope.workspaceID && scope.canEditQueue ? scope.workspaceID : '';
-			return scopedPlan(tab, `${scope.userID}:${queueScope}`, [
-				SETTINGS_INITIAL_LOAD_PARTICIPANT.notifications,
-				...(queueScope ? [SETTINGS_INITIAL_LOAD_PARTICIPANT.queueReminders] : [])
-			]);
-		}
+		case 'notifications':
+			return scopedPlan(tab, scope.userID, [SETTINGS_INITIAL_LOAD_PARTICIPANT.notifications]);
 		case 'security':
 			return scopedPlan(tab, scope.userID, [
 				SETTINGS_INITIAL_LOAD_PARTICIPANT.security,
@@ -71,6 +68,8 @@ export function getSettingsInitialLoadPlan(
 				SETTINGS_INITIAL_LOAD_PARTICIPANT.apiTokens,
 				SETTINGS_INITIAL_LOAD_PARTICIPANT.mcpActivity
 			]);
+		case 'app-branding':
+			return scopedPlan(tab, scope.workspaceID, [SETTINGS_INITIAL_LOAD_PARTICIPANT.appBranding]);
 		case 'brand':
 			return scopedPlan(tab, scope.workspaceID, [SETTINGS_INITIAL_LOAD_PARTICIPANT.brand]);
 		case 'accounts':
@@ -81,7 +80,15 @@ export function getSettingsInitialLoadPlan(
 		case 'reposts':
 			return scopedPlan(tab, scope.workspaceID, [SETTINGS_INITIAL_LOAD_PARTICIPANT.reposts]);
 		case 'schedule':
-			return scopedPlan(tab, scope.workspaceID, [SETTINGS_INITIAL_LOAD_PARTICIPANT.schedule]);
+			return scopedPlan(
+				tab,
+				`${scope.workspaceID}:${scope.canEditQueue ? 'queue' : ''}`,
+				[
+					SETTINGS_INITIAL_LOAD_PARTICIPANT.schedule,
+					...(scope.canEditQueue ? [SETTINGS_INITIAL_LOAD_PARTICIPANT.queueReminders] : [])
+				],
+				Boolean(scope.workspaceID)
+			);
 		case 'members':
 			return scopedPlan(tab, scope.workspaceID, [SETTINGS_INITIAL_LOAD_PARTICIPANT.members]);
 		case 'plan':
@@ -105,7 +112,8 @@ export function getSettingsInitialLoadPlan(
 		case 'instance':
 			return scopedPlan(tab, scope.userID, [
 				SETTINGS_INITIAL_LOAD_PARTICIPANT.instanceOverview,
-				SETTINGS_INITIAL_LOAD_PARTICIPANT.instanceStatus
+				SETTINGS_INITIAL_LOAD_PARTICIPANT.instanceStatus,
+				SETTINGS_INITIAL_LOAD_PARTICIPANT.instanceBackup
 			]);
 		case 'configuration':
 			return scopedPlan(tab, scope.userID, [

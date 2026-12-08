@@ -1,13 +1,13 @@
-import { client } from '$lib/api/client';
-import type { components } from '$lib/api/types';
+import { client } from '#lib/api/client.ts';
+import type { components } from '#lib/api/types.js';
 import {
 	memeTemplatesQueryOptions,
 	OpenPostQueryError,
 	runWithCallerAbort
 } from '@openpost/query-catalog';
-import { m } from '$lib/paraglide/messages';
-import { mediaQueryAPI } from '$lib/query/media';
-import { queryClient } from '$lib/query/client';
+import { m } from '#lib/paraglide/messages.js';
+import { mediaQueryAPI } from '#lib/query/media.ts';
+import { queryClient } from '#lib/query/client.ts';
 import type {
 	MemeGeneratorAPI,
 	MemePreviewResult,
@@ -97,7 +97,7 @@ function statusFrom(error: Error): number {
 	return error instanceof OpenPostQueryError ? (error.status ?? 0) : 0;
 }
 
-export function memeThumbnailURL({
+function memeThumbnailURL({
 	workspaceId,
 	templateId,
 	catalogRevision

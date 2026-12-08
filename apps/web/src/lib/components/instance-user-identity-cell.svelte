@@ -1,6 +1,7 @@
 <script lang="ts">
-	import type { components } from '$lib/api/types';
-	import * as Avatar from '$lib/components/ui/avatar';
+	import TruncatedText from '#lib/components/truncated-text.svelte';
+	import type { components } from '#lib/api/types.js';
+	import * as Avatar from '#lib/components/ui/avatar/index.ts';
 
 	type InstanceUser = components['schemas']['InstanceUserResponse'];
 
@@ -27,7 +28,7 @@
 		<Avatar.Fallback>{initials}</Avatar.Fallback>
 	</Avatar.Root>
 	<div class="min-w-0">
-		<p class="max-w-52 truncate text-sm font-medium" title={displayName}>{displayName}</p>
-		<p class="max-w-52 truncate text-xs text-muted-foreground" title={user.email}>{user.email}</p>
+		<TruncatedText as="p" text={displayName} class="max-w-52 text-sm font-medium" />
+		<TruncatedText as="p" text={user.email} class="max-w-52 text-xs text-muted-foreground" />
 	</div>
 </div>

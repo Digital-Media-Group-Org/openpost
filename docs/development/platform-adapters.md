@@ -27,6 +27,18 @@ Publishing uses the base `platform.Adapter`. Other features use optional interfa
 
 Keep these interfaces separate. A network can support publishing without supporting every read or moderation action.
 
+## Asynchronous publication and recovery
+
+Upload completion, processing readiness, and publication confirmation are separate provider states. Follow the endpoint's protocol when deciding which state permits the next write. Facebook Reels and video Stories finish the upload before processing begins; Instagram and Threads containers process before publication.
+
+Checkpoint provider-issued receipts through `PublishRequest` and the durable `services/providerwrite` owner. Implement `PublishResumer` for resumable compound writes or `PublishRequestReconciler` and `PublishReconciler` for read-only confirmation. Check provider-confirmed publication before replaying a finalization step from an older checkpoint. A finish acknowledgement or completed upload alone never proves publication.
+
+Automatic publication reconciliation ends 24 hours after the original send, using the persisted `sending_started_at` or the legacy attempt's `created_at`. Polls and worker restarts do not extend that window. TikTok inbox delivery waits for the user and has a 30-day window, matching native-import identity deferral. Provider-owned schedules are exempt from the processing window. Expired outcomes require manual resolution, retain their provider receipts, and never authorize a new upload or publication automatically.
+
+Pending publication checks keep posts and variants in `publishing`; they do not emit failure or retry lifecycle events. Confirmed failures and exhausted reconciliation produce actionable errors.
+
+YouTube upload finalization retains the uploaded video ID while publication waits for `processingStatus=succeeded` or `uploadStatus=processed`. Private and unlisted choices remain valid; an accepted future `publish_at` remains a provider schedule. X media processing makes at most three additional status reads per invocation, within one minute and the stored media expiry, then yields for durable reconciliation without repeating the upload or `FINALIZE`.
+
 ## Provider app configuration
 
 Provider app credentials are normalized into `platform.AppConfig` before startup builds the adapter registry. Self-hosted installs can use legacy env vars or `OPENPOST_PROVIDER_APPS`; hosted/operator-managed installs can store encrypted rows in `provider_apps`.
@@ -69,7 +81,18 @@ The removal APIs have intentionally different effects:
 - `DELETE /api/v1/accounts/{account_id}` disconnects one destination only. It returns a conflict for the final active destination so it cannot leave an unused live grant and refresh job.
 - `DELETE /api/v1/accounts/{account_id}/grant` removes OpenPost's saved credential and disconnects all destinations using it. It does not call the provider's revocation API; clients must describe provider-side revocation separately.
 
-SQLite runs with serialized write access, while PostgreSQL uses the same grant-row update as the refresh/disconnect serialization point. Keep the SQLite concurrency tests and the conditional `OPENPOST_TEST_POSTGRES_URL` integration tests green when changing lease, rotation, disconnect, or migration behavior.
+PostgreSQL uses the same grant-row update as the refresh/disconnect serialization point. Keep the `OPENPOST_TEST_POSTGRES_URL` concurrency tests green when changing lease, rotation, disconnect, or migration behavior.
+
+## Provider settings and their rules
+
+The capability catalogue in `internal/capabilities/` owns every provider setting. The web dialog, mobile readiness, API, CLI and MCP all read it, and the server validates against it. A provider whose settings need more than a few lines keeps them in its own file there (`tiktok.go`). Don't add provider-specific UI for a rule the catalogue can express. Express interactions between settings with the generic fields on `SettingDefinition`:
+
+- `dependencies` shows a setting only while all its conditions match. `conflicts` rejects a value while any of its conditions match.
+- `parent` nests a boolean under another boolean. The parent counts as on while any child is on, so posts saved before the parent existed keep their choices. Clients clear the children when the parent turns off.
+- `disabled_when` with `disabled_reason` blocks turning a setting on. `option_rules` blocks one choice of a select, including choices from an `options_source`.
+- `requires_any_of` with `requires_any_of_message` requires at least one listed boolean while the toggle is on.
+
+Provider copy that must appear verbatim goes in `Capability.Notices`, placed next to a setting, beside the publish action, or after a successful publish. Its `dependencies` decide when it shows. When you retire a setting key, accept it through `legacySettingSupported` so stored posts keep validating.
 
 ## Adding a new platform
 

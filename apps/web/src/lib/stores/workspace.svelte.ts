@@ -1,6 +1,7 @@
-import { browser } from '$app/environment';
-import { client, type Workspace } from '$lib/api/client';
-import { m } from '$lib/paraglide/messages';
+import { browser } from '$app/env';
+import { client, type Workspace } from '#lib/api/client.ts';
+import { m } from '#lib/paraglide/messages.js';
+import { errorStatus, UserFacingError } from '#lib/errors.ts';
 import {
 	appBootstrapQueryOptions,
 	adminQueryKeys,
@@ -19,9 +20,9 @@ import {
 	type AppBootstrap,
 	type AppBootstrapWorkspaceSettings
 } from '@openpost/query-catalog';
-import { appBootstrapQueryAPI } from '$lib/query/bootstrap';
-import { queryClient } from '$lib/query/client';
-import { workspaceSettingsQueryAPI } from '$lib/query/workspace-settings';
+import { appBootstrapQueryAPI } from '#lib/query/bootstrap.ts';
+import { queryClient } from '#lib/query/client.ts';
+import { workspaceSettingsQueryAPI } from '#lib/query/workspace-settings.ts';
 
 export type WorkspaceContextErrorCode =
 	| 'load-workspaces'
@@ -34,9 +35,10 @@ export type WorkspaceContextErrorCode =
 export class WorkspaceContextError extends Error {
 	constructor(
 		readonly code: WorkspaceContextErrorCode,
-		message: string
+		message: string,
+		options?: { cause?: unknown }
 	) {
-		super(message);
+		super(message, options);
 		this.name = 'WorkspaceContextError';
 	}
 }
@@ -51,6 +53,7 @@ interface WorkspaceSettings {
 	slot_start_hour: number;
 	slot_end_hour: number;
 	slot_interval_minutes: number;
+	require_client_review: boolean;
 }
 
 export interface WorkspaceSwitchRequest {
@@ -73,7 +76,8 @@ function defaultWorkspaceSettings(): WorkspaceSettings {
 		random_delay_minutes: 0,
 		slot_start_hour: 5,
 		slot_end_hour: 23,
-		slot_interval_minutes: 15
+		slot_interval_minutes: 15,
+		require_client_review: false
 	};
 }
 
@@ -295,6 +299,7 @@ export class WorkspaceContext {
 		const previousWorkspaces = this.workspaces;
 		this.workspaces = bootstrap.workspaces ?? [];
 		this.pruneRevokedWorkspaceQueries(previousWorkspaces, this.workspaces);
+
 		if (
 			workspaceSelectionRevision !== this.workspaceSwitchRequestSequence ||
 			(selectionIsCurrent && !selectionIsCurrent()) ||
@@ -496,10 +501,7 @@ export class WorkspaceContext {
 						queryKey: adminQueryKeys.usersRoot()
 					}),
 					queryClient.invalidateQueries({ queryKey: developerQueryKeys.all }),
-					queryClient.invalidateQueries({
-						queryKey: organizationQueryKeys.all(),
-						exact: true
-					}),
+					queryClient.invalidateQueries({ queryKey: organizationQueryKeys.all(), exact: true }),
 					...(lostWorkspace?.organization_id
 						? [
 								queryClient.invalidateQueries({
@@ -544,7 +546,8 @@ export class WorkspaceContext {
 			random_delay_minutes: data.random_delay_minutes ?? 0,
 			slot_start_hour: data.slot_start_hour ?? 5,
 			slot_end_hour: data.slot_end_hour ?? 23,
-			slot_interval_minutes: data.slot_interval_minutes ?? 15
+			slot_interval_minutes: data.slot_interval_minutes ?? 15,
+			require_client_review: data.require_client_review ?? false
 		};
 		this.settings = loadedSettings;
 		this.savedSettings = structuredClone(loadedSettings);
@@ -556,6 +559,11 @@ export class WorkspaceContext {
 			color: data.color || '#f97316'
 		};
 		if (browser) localStorage.setItem(STORAGE_KEY, JSON.stringify(this.currentWorkspace));
+	}
+
+	/** Put the edited settings back to what the server last confirmed. */
+	discardSettings() {
+		this.settings = structuredClone($state.snapshot(this.savedSettings));
 	}
 
 	async saveSettings(updates: Partial<WorkspaceSettings>) {
@@ -585,7 +593,8 @@ export class WorkspaceContext {
 			if (error) {
 				throw new WorkspaceContextError(
 					'save-settings',
-					error.detail || m.workspace_settings_save_failed()
+					error.detail || m.workspace_settings_save_failed(),
+					{ cause: error }
 				);
 			}
 			const projectSave = canProjectSave();
@@ -664,10 +673,8 @@ export class WorkspaceContext {
 			if (updates.slot_end_hour !== undefined) this.settings.slot_end_hour = updates.slot_end_hour;
 			if (updates.slot_interval_minutes !== undefined)
 				this.settings.slot_interval_minutes = updates.slot_interval_minutes;
-			this.savedSettings = {
-				...this.savedSettings,
-				...structuredClone(updates)
-			};
+
+			this.savedSettings = { ...this.savedSettings, ...structuredClone(updates) };
 			this.workspaces = this.workspaces.map((workspace) =>
 				workspace.id === workspaceID ? (this.currentWorkspace ?? workspace) : workspace
 			);
@@ -700,9 +707,14 @@ export class WorkspaceContext {
 		});
 		if (stateEpoch !== this.stateEpoch) return false;
 		if (error) {
+			// A 401 here means the password confirmation failed, not missing access.
+			if (errorStatus(error) === 401 && confirmation.currentPassword) {
+				throw new UserFacingError(m.workspace_delete_password_incorrect(), { cause: error });
+			}
 			throw new WorkspaceContextError(
 				'delete-workspace',
-				error.detail || m.workspace_delete_failed()
+				error.detail || m.workspace_delete_failed(),
+				{ cause: error }
 			);
 		}
 		this.workspaces = this.workspaces.filter((workspace) => workspace.id !== workspaceID);
@@ -762,7 +774,8 @@ export class WorkspaceContext {
 		if (error) {
 			throw new WorkspaceContextError(
 				'delete-organization',
-				error.detail || m.organization_delete_failed()
+				error.detail || m.organization_delete_failed(),
+				{ cause: error }
 			);
 		}
 		const deletedWorkspaceIDs = this.workspaces

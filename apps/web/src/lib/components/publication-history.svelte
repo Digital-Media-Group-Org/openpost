@@ -1,19 +1,21 @@
 <script lang="ts">
-	import type { components } from '$lib/api/types';
+	import type { components } from '#lib/api/types.js';
 	import { createInfiniteQuery } from '@tanstack/svelte-query';
 	import { publicationEventsInfiniteQueryOptions } from '@openpost/query-catalog';
-	import { schedulingQueryAPI } from '$lib/query/scheduling';
-	import { Button } from '$lib/components/ui/button';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import PageLoading from '$lib/components/page-loading.svelte';
-	import PlatformIcon from '$lib/components/platform-icon.svelte';
-	import PublicationDeliveryCard from '$lib/components/publication-delivery-card.svelte';
-	import { getLocaleTag } from '$lib/i18n';
-	import { m } from '$lib/paraglide/messages';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { getPlatformName } from '$lib/utils';
+	import { schedulingQueryAPI } from '#lib/query/scheduling.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import PageLoading from '#lib/components/page-loading.svelte';
+	import PlatformIcon from '#lib/components/platform-icon.svelte';
+	import SocialAccountAvatar from '#lib/components/social-account-avatar.svelte';
+	import PublicationDeliveryCard from '#lib/components/publication-delivery-card.svelte';
+	import { toUserMessage } from '#lib/errors.ts';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { getPlatformName } from '#lib/utils.ts';
 	import { SvelteSet } from 'svelte/reactivity';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
 
 	type PublicationHistoryEvent = components['schemas']['PublicationLifecycleEventResponse'];
 	type HistoryActor = components['schemas']['PublicationLifecycleActor'];
@@ -26,16 +28,12 @@
 		workspaceId,
 		headingLevel = 2,
 		showHeading = true,
-		retryingRenditionID = '',
-		onRetry,
 		onManualResolution
 	}: {
 		publicationId: string;
 		workspaceId: string;
 		headingLevel?: 2 | 3;
 		showHeading?: boolean;
-		retryingRenditionID?: string;
-		onRetry?: (renditionID: string) => void | Promise<void>;
 		onManualResolution?: (renditionID: string) => void | Promise<void>;
 	} = $props();
 	let error = $state('');
@@ -90,10 +88,7 @@
 			return;
 		}
 		if (historyInfinite.data) return;
-		error =
-			historyInfinite.error instanceof Error
-				? historyInfinite.error.message
-				: m.activity_failed_load();
+		error = toUserMessage(historyInfinite.error, m.publication_history_load_failed());
 	});
 
 	async function refreshHistory() {
@@ -101,7 +96,7 @@
 		try {
 			await historyInfinite.refetch();
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.activity_failed_load();
+			error = toUserMessage(cause, m.publication_history_load_failed());
 		}
 	}
 
@@ -111,7 +106,7 @@
 		try {
 			await historyInfinite.fetchNextPage();
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.activity_failed_load();
+			error = toUserMessage(cause, m.publication_history_load_failed());
 		}
 	}
 
@@ -161,12 +156,6 @@
 				return '';
 		}
 	}
-
-	async function retryCurrentDestination(renditionID: string) {
-		if (!onRetry) return;
-		await onRetry(renditionID);
-		await refreshHistory();
-	}
 </script>
 
 <section
@@ -202,13 +191,13 @@
 		{#if error}
 			<InlineNotice tone="error" message={error} class="mb-3" />
 		{/if}
-		<ol class="relative space-y-0 border-l border-border pl-5">
+		<ol class="relative space-y-0 border-s border-border ps-5">
 			{#each timelineItems as item (item.id)}
 				{@const event = item.event}
 				{#if item.kind === 'delivery' && event.destination && event.delivery}
 					<li class="relative pb-5 last:pb-0">
 						<span
-							class="absolute top-0.5 -left-[1.7rem] flex size-5 items-center justify-center rounded-full bg-muted text-muted-foreground ring-4 ring-background"
+							class="absolute -start-[1.7rem] top-0.5 flex size-5 items-center justify-center rounded-full bg-muted text-muted-foreground ring-4 ring-background"
 							aria-hidden="true"
 						>
 							<ThemeIcon role="time" class="size-3" />
@@ -216,14 +205,11 @@
 						<p class="text-xs font-medium text-muted-foreground">
 							{m.publication_history_effective_outcome()}
 						</p>
-						<time
-							class="mt-1 block text-xs text-muted-foreground"
-							datetime={item.occurredAt}
-							title={new Date(item.occurredAt).toISOString()}
-						>
+						<time class="mt-1 block text-xs text-muted-foreground" datetime={item.occurredAt}>
 							{exactDateTime(item.occurredAt)}
 						</time>
 						<PublicationDeliveryCard
+							errorMessage={event.error?.message}
 							rendition={{
 								id: event.destination.rendition_id,
 								platform: event.destination.platform,
@@ -232,9 +218,8 @@
 								delivery: event.delivery
 							}}
 							destinationLabel={event.destination.label}
+							accountAvatarUrl={event.destination.avatar_url ?? ''}
 							variant="compact"
-							retrying={retryingRenditionID === event.destination.rendition_id}
-							onRetry={onRetry ? retryCurrentDestination : undefined}
 							{onManualResolution}
 						/>
 					</li>
@@ -242,7 +227,7 @@
 					<li class="relative pb-5 last:pb-0">
 						<span
 							class={[
-								'absolute top-0.5 -left-[1.7rem] flex size-5 items-center justify-center rounded-full ring-4 ring-background',
+								'absolute -start-[1.7rem] top-0.5 flex size-5 items-center justify-center rounded-full ring-4 ring-background',
 								statusTone(event.status)
 							]}
 							aria-hidden="true"
@@ -259,7 +244,12 @@
 							<p class="text-sm font-medium">{event.summary}</p>
 							{#if event.destination}
 								<span class="inline-flex items-center gap-1 text-xs text-muted-foreground">
-									<PlatformIcon platform={event.destination.platform} class="size-3.5" />
+									<SocialAccountAvatar
+										name={event.destination.label}
+										platform={event.destination.platform}
+										avatarUrl={event.destination.avatar_url ?? ''}
+										size="sm"
+									/>
 									{event.destination.label} · {getPlatformName(event.destination.platform)}
 								</span>
 							{:else if event.platform}
@@ -277,7 +267,7 @@
 						<p class="mt-1 text-xs text-muted-foreground">
 							<span>{actorLabel(event.actor)}</span>
 							<span aria-hidden="true"> · </span>
-							<time datetime={event.created_at} title={new Date(event.created_at).toISOString()}>
+							<time datetime={event.created_at}>
 								{exactDateTime(event.created_at)}
 							</time>
 						</p>
@@ -287,10 +277,7 @@
 						{#if event.scheduled_at}
 							<p class="mt-1 text-xs text-muted-foreground">
 								{m.activity_report_scheduled()}:
-								<time
-									datetime={event.scheduled_at}
-									title={new Date(event.scheduled_at).toISOString()}
-								>
+								<time datetime={event.scheduled_at}>
 									{exactDateTime(event.scheduled_at)}
 								</time>
 							</p>

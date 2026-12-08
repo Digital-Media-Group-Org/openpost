@@ -8,7 +8,7 @@
  * off-thread so the UI stays responsive while the model downloads.
  */
 
-import { createLogger } from '../../../workspace-fs/logger';
+import { createLogger } from '@openpost/editor-shared/workspace';
 import type { EmbeddingsOptions } from './embedding-types';
 import { addAbortableWorkerMessageListener } from './worker-message-listener';
 import { localAiRuntimeRegistry } from '../../../local-ai/runtime-registry';
@@ -20,7 +20,6 @@ function createClipWorker(): Worker {
 const log = createLogger('ClipProvider');
 
 export const CLIP_MODEL_ID = 'Xenova/clip-vit-base-patch32';
-export const CLIP_EMBEDDING_DIM = 512;
 
 const INIT_TIMEOUT_MS = 120_000;
 

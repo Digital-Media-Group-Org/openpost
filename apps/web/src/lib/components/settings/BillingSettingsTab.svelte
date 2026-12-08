@@ -1,43 +1,47 @@
 <script lang="ts">
+	import { toUserMessage } from '#lib/errors.ts';
 	import { onDestroy } from 'svelte';
 	import { createQuery } from '@tanstack/svelte-query';
 	import { get } from 'svelte/store';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { client } from '$lib/api/client';
-	import type { components } from '$lib/api/types';
-	import { getLocaleTag } from '$lib/i18n';
-	import { checkoutPathForPlan, hostedPlanFromSearchParams } from '$lib/billing';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { client } from '#lib/api/client.ts';
+	import type { components } from '#lib/api/types.js';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { formatBytes as formatByteSize } from '#lib/byte-size.ts';
+	import { checkoutPathForPlan, hostedPlanFromSearchParams } from '#lib/billing.ts';
 	import {
 		billingPortalBody,
 		requiresBillingRecovery,
 		type BillingPortalPurpose
-	} from '$lib/billing-recovery';
+	} from '#lib/billing-recovery.ts';
 	import {
 		billingPlans as billingPlanDefinitions,
 		type BillingStatus,
 		type ProviderCostSummary
 	} from '../../../routes/settings/settings-data';
-	import { Button } from '$lib/components/ui/button';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import PageLoading from '$lib/components/page-loading.svelte';
-	import SectionHeader from '$lib/components/section-header.svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { resolveAppPath } from '$lib/app-path';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import PageLoading from '#lib/components/page-loading.svelte';
+	import SectionHeader from '#lib/components/section-header.svelte';
+	import AsyncActionButton from '#lib/components/async-action-button.svelte';
+	import Disclosure from '#lib/components/disclosure.svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { resolveAppPath } from '#lib/app-path.ts';
 	import {
 		billingQueryKeys,
 		billingStatusQueryOptions,
 		OpenPostQueryError
 	} from '@openpost/query-catalog';
-	import { billingQueryAPI, invalidateBillingDependencies } from '$lib/query/billing';
-	import { queryClient } from '$lib/query/client';
+	import { billingQueryAPI, invalidateBillingDependencies } from '#lib/query/billing.ts';
+	import { queryClient } from '#lib/query/client.ts';
 	import {
 		registerSettingsInitialLoad,
 		SETTINGS_INITIAL_LOAD_PARTICIPANT
-	} from '$lib/settings-initial-load.svelte';
-	import { auth } from '$lib/stores/auth';
+	} from '#lib/settings-initial-load.svelte.ts';
+	import { auth } from '#lib/stores/auth.ts';
 
 	let billingBusyPlan = $state('');
 	let billingPortalBusy = $state(false);
@@ -145,6 +149,8 @@
 	}
 
 	function providerCostOperationLabel(operation: string) {
+		if (operation === 'post_read') return m.analytics_content_title();
+		if (operation === 'user_read') return m.analytics_accounts_title();
 		if (operation === 'post_create') return m.settings_provider_cost_post_create();
 		if (operation === 'post_create_with_url') {
 			return m.settings_provider_cost_post_create_with_url();
@@ -243,13 +249,13 @@
 						body: billingPortalBody(workspaceID, purpose)
 					});
 			if (!isCurrentRequest()) return;
-			if (err || !data?.url) throw new Error(err?.detail || m.settings_action_failed());
+			if (err || !data?.url) throw new Error(m.settings_action_failed(), { cause: err });
 			billingPortalReturnScope = { workspaceID, organizationID };
 			if (!isCurrentRequest()) return;
 			window.location.assign(data.url);
 		} catch (e) {
 			if (isCurrentRequest()) {
-				billingError = e instanceof Error ? e.message : m.settings_action_failed();
+				billingError = toUserMessage(e, m.settings_action_failed());
 			}
 		} finally {
 			if (isCurrentRequest()) billingPortalBusy = false;
@@ -292,13 +298,8 @@
 	}
 
 	function formatBytes(value: number): string {
-		if (value >= 1_000_000_000) {
-			return `${new Intl.NumberFormat(getLocaleTag(), { maximumFractionDigits: 1 }).format(value / 1_000_000_000)} GB`;
-		}
-		if (value >= 1_000_000) {
-			return `${new Intl.NumberFormat(getLocaleTag(), { maximumFractionDigits: 1 }).format(value / 1_000_000)} MB`;
-		}
-		return `${new Intl.NumberFormat(getLocaleTag()).format(value)} B`;
+		// Billing surfaces quote decimal (SI) sizes, matching plan catalog limits.
+		return formatByteSize(value, { locale: getLocaleTag(), base: 'si' }) ?? '—';
 	}
 
 	function formatDate(value: string): string {
@@ -367,26 +368,18 @@
 
 <svelte:window onfocus={refreshBillingAfterReturn} onpageshow={refreshBillingAfterReturn} />
 
-<SectionHeader
-	title={m.settings_billing()}
-	description={m.settings_billing_body()}
-	themeIconRole="billing"
-	class="mb-4"
->
+<SectionHeader title={m.settings_billing()} class="mb-4">
 	{#snippet actions()}
 		{#if billingStatus?.can_manage_billing && hasBillingSubscription}
-			<Button
+			<AsyncActionButton
 				variant="outline"
-				onclick={() => void openBillingPortal()}
+				label={m.settings_customer_portal()}
+				pendingLabel={m.settings_customer_portal()}
+				icon="external-link"
+				state={billingPortalBusy ? 'pending' : 'idle'}
 				disabled={billingPortalBusy}
-			>
-				{#if billingPortalBusy}
-					<ProtectedIcon icon="loading" class="mr-2 h-4 w-4 animate-spin" />
-				{:else}
-					<ThemeIcon role="external-link" class="mr-2 h-4 w-4" />
-				{/if}
-				{m.settings_customer_portal()}
-			</Button>
+				onclick={() => void openBillingPortal()}
+			/>
 		{/if}
 	{/snippet}
 </SectionHeader>
@@ -429,131 +422,55 @@
 							: m.billing_recovery_notice_member_action()}
 					</p>
 					{#if billingStatus.can_manage_billing}
-						<Button
+						<AsyncActionButton
 							variant="destructive"
 							class="mt-3 w-full sm:w-auto"
-							onclick={() => void openBillingPortal('update_payment_method')}
+							label={m.billing_recovery_update_payment_method()}
+							pendingLabel={m.billing_recovery_update_payment_method()}
+							state={billingPortalBusy ? 'pending' : 'idle'}
 							disabled={billingPortalBusy}
-						>
-							{#if billingPortalBusy}
-								<ProtectedIcon icon="loading" class="mr-2 h-4 w-4 animate-spin" />
-							{/if}
-							{m.billing_recovery_update_payment_method()}
-						</Button>
+							onclick={() => void openBillingPortal('update_payment_method')}
+						/>
 					{/if}
 				</div>
 			</InlineNotice>
 		{/if}
 
-		<div class="mb-4 grid gap-3 lg:grid-cols-2" data-testid="billing-provider-boundary">
-			<div class="rounded-lg border bg-muted/20 p-4">
-				<h3 class="font-semibold">{m.settings_openpost_billing_facts()}</h3>
-				<p class="mt-1 text-sm text-muted-foreground">
-					{m.settings_openpost_billing_facts_body()}
-				</p>
-				{#if billingStatus.billing_contact_email}
-					<dl class="mt-3 text-sm">
-						<dt class="text-muted-foreground">
-							{m.settings_billing_contact()}
-						</dt>
-						<dd class="font-medium break-all">
-							{billingStatus.billing_contact_email}
-						</dd>
-					</dl>
-				{/if}
-			</div>
-			<div class="rounded-lg border bg-background p-4">
-				<h3 class="font-semibold">{m.settings_paddle_manages()}</h3>
-				<p class="mt-1 text-sm text-muted-foreground">
-					{m.settings_paddle_manages_body()}
-				</p>
-				{#if billingStatus.can_manage_billing && hasBillingSubscription}
-					<div class="mt-3 flex flex-wrap gap-2">
-						<Button
-							variant="outline"
-							size="sm"
-							onclick={() => void openBillingPortal('update_payment_method')}
-							disabled={billingPortalBusy}
-						>
-							{m.settings_update_payment_method()}
-						</Button>
-						<Button
-							variant="outline"
-							size="sm"
-							onclick={() => void openBillingPortal('invoices')}
-							disabled={billingPortalBusy}
-						>
-							{m.settings_view_invoices_receipts()}
-						</Button>
-						<Button
-							variant="outline"
-							size="sm"
-							onclick={() => void openBillingPortal('billing_details')}
-							disabled={billingPortalBusy}
-						>
-							{m.settings_update_billing_details()}
-						</Button>
-						<Button
-							variant="destructive"
-							size="sm"
-							onclick={() => void openBillingPortal('cancel_subscription')}
-							disabled={billingPortalBusy}
-						>
-							{m.settings_cancel_subscription()}
-						</Button>
+		<div class="mb-4 rounded-lg border bg-muted/20 p-4" data-testid="billing-plan-usage">
+			<div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+				<div class="min-w-0">
+					<p class="text-xs font-medium text-muted-foreground">{m.settings_current_plan()}</p>
+					<div class="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+						<p class="text-2xl font-semibold">
+							{currentBillingPlan?.name ?? (billingStatus.plan_id || m.settings_no_active_plan())}
+						</p>
+						<p class="text-sm text-muted-foreground">
+							{billingStatusLabel(billingStatus.status ?? '')}
+						</p>
 					</div>
-				{:else if hasBillingSubscription}
-					<p class="mt-3 text-sm font-medium">
-						{m.settings_billing_owner_action()}
-					</p>
-				{/if}
-			</div>
-		</div>
-
-		<div class="mb-4 grid gap-3 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
-			<div class="rounded-lg border bg-muted/20 p-4">
-				<p class="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-					{m.settings_current_plan()}
-				</p>
-				<div class="mt-2 flex flex-wrap items-end gap-x-3 gap-y-1">
-					<p class="text-2xl font-semibold">
-						{currentBillingPlan?.name ?? (billingStatus.plan_id || m.settings_no_active_plan())}
-					</p>
-					<p class="pb-1 text-sm text-muted-foreground">
-						{billingStatusLabel(billingStatus.status ?? '')}
-					</p>
 				</div>
-				{#if billingStatus.current_period_end}
-					<p class="mt-2 text-sm text-muted-foreground">
+				<p class="text-sm text-muted-foreground">
+					{#if billingStatus.current_period_end}
 						{m.settings_billing_period_ends({
 							date: formatDate(billingStatus.current_period_end)
 						})}
 						{#if billingStatus.cancel_at_period_end}
 							· {m.settings_billing_cancels_after_period()}
 						{/if}
-					</p>
-				{:else if hasActiveBillingPlan}
-					<p class="mt-2 text-sm text-muted-foreground">
-						{m.settings_active_plan()}
-					</p>
-				{:else}
-					<p class="mt-2 text-sm text-muted-foreground">
+					{:else if !hasActiveBillingPlan}
 						{m.settings_start_checkout()}
-					</p>
-				{/if}
-			</div>
-
-			<div class="rounded-lg border bg-muted/20 p-4">
-				<p class="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-					{m.settings_usage_month()}
+					{/if}
 				</p>
+			</div>
+			<div class="mt-5 border-t pt-4">
+				<p class="text-xs font-medium text-muted-foreground">{m.settings_usage_month()}</p>
 				{#if monthlyBillingUsageRows.length}
-					<div class="mt-3 grid gap-3 sm:grid-cols-2">
+					<div class="mt-3 grid gap-x-8 gap-y-4 sm:grid-cols-2">
 						{#each monthlyBillingUsageRows as row (row.metric)}
-							<div>
-								<div class="mb-1 flex items-center justify-between gap-2 text-sm">
+							<div class="min-w-0">
+								<div class="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-2 text-sm">
 									<span>{row.label}</span>
-									<span class="text-muted-foreground">
+									<span class="text-muted-foreground tabular-nums">
 										{formatBillingValue(row.metric, row.current)} / {formatBillingValue(
 											row.metric,
 											row.limit
@@ -570,11 +487,59 @@
 						{/each}
 					</div>
 				{:else}
-					<p class="mt-2 text-sm text-muted-foreground">
-						{m.settings_usage_empty()}
+					<p class="mt-2 text-sm text-muted-foreground">{m.settings_usage_empty()}</p>
+				{/if}
+			</div>
+		</div>
+
+		<div class="mb-4 rounded-lg border bg-background p-4" data-testid="billing-provider-boundary">
+			<div class="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
+				<h3 class="font-semibold">{m.settings_paddle_manages()}</h3>
+				{#if billingStatus.billing_contact_email}
+					<p class="text-sm [overflow-wrap:anywhere] text-muted-foreground">
+						{m.settings_billing_contact()}: {billingStatus.billing_contact_email}
 					</p>
 				{/if}
 			</div>
+			{#if billingStatus.can_manage_billing && hasBillingSubscription}
+				<div class="mt-3 flex flex-wrap items-center gap-2">
+					<Button
+						variant="outline"
+						size="sm"
+						onclick={() => void openBillingPortal('update_payment_method')}
+						disabled={billingPortalBusy}
+					>
+						{m.settings_update_payment_method()}
+					</Button>
+					<Button
+						variant="outline"
+						size="sm"
+						onclick={() => void openBillingPortal('invoices')}
+						disabled={billingPortalBusy}
+					>
+						{m.settings_view_invoices_receipts()}
+					</Button>
+					<Button
+						variant="outline"
+						size="sm"
+						onclick={() => void openBillingPortal('billing_details')}
+						disabled={billingPortalBusy}
+					>
+						{m.settings_update_billing_details()}
+					</Button>
+					<Button
+						variant="ghost"
+						size="sm"
+						class="text-destructive hover:text-destructive sm:ms-auto"
+						onclick={() => void openBillingPortal('cancel_subscription')}
+						disabled={billingPortalBusy}
+					>
+						{m.settings_cancel_subscription()}
+					</Button>
+				</div>
+			{:else if hasBillingSubscription}
+				<p class="mt-3 text-sm font-medium">{m.settings_billing_owner_action()}</p>
+			{/if}
 		</div>
 	{:else}
 		<InlineNotice tone="info" message={m.settings_start_checkout()} class="mb-4" />
@@ -587,11 +552,8 @@
 					<div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
 						<div class="max-w-2xl">
 							<h3 class="font-semibold">{m.settings_provider_costs()}</h3>
-							<p class="mt-1 text-sm text-muted-foreground">
-								{m.settings_provider_costs_body()}
-							</p>
 						</div>
-						<div class="shrink-0 text-left sm:text-right">
+						<div class="shrink-0 text-start sm:text-end">
 							<p class="font-medium">
 								{providerCostName(providerCost.provider)}
 							</p>
@@ -642,7 +604,7 @@
 											</p>
 										{/if}
 									</div>
-									<div class="shrink-0 text-right">
+									<div class="shrink-0 text-end">
 										<p class="font-medium">
 											{formatProviderCost(operation.cost_microusd, providerCost.currency)}
 										</p>
@@ -677,7 +639,7 @@
 							class="self-start sm:self-auto"
 						>
 							{m.settings_provider_cost_view_pricing()}
-							<ThemeIcon role="external-link" class="ml-1 h-3.5 w-3.5" />
+							<ThemeIcon role="external-link" class="ms-1 h-3.5 w-3.5" />
 						</Button>
 					</div>
 				</div>
@@ -686,17 +648,22 @@
 	{/if}
 {/if}
 
-<details class="border-t pt-4" open={!hasActiveBillingPlan}>
-	<summary
-		class="cursor-pointer text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-	>
-		{hasActiveBillingPlan ? m.settings_compare_plan() : m.settings_choose_plan()}
-	</summary>
+<Disclosure
+	class="border-t pt-4"
+	open={!hasActiveBillingPlan}
+	summary={hasActiveBillingPlan ? m.settings_compare_plan() : m.settings_choose_plan()}
+>
 	<div class="mt-4 grid gap-3 lg:grid-cols-3">
 		<p class="text-sm text-muted-foreground lg:col-span-3">
 			{m.settings_plan_price_estimate_note()}
 		</p>
 		{#each billingPlans as plan (plan.id)}
+			{@const checkoutLabel =
+				hasActiveBillingPlan && billingStatus?.plan_id === plan.id
+					? m.settings_current_plan()
+					: hasActiveBillingPlan
+						? m.settings_use_portal()
+						: m.settings_choose_named_plan({ plan: plan.name })}
 			<article
 				class={`rounded-lg border p-4 ${plan.featured ? 'border-primary bg-primary/5 shadow-sm' : 'bg-background'}`}
 			>
@@ -705,7 +672,7 @@
 						<h3 class="font-semibold">{plan.name}</h3>
 						<p class="text-sm text-muted-foreground">{plan.description}</p>
 					</div>
-					<div class="text-right">
+					<div class="text-end">
 						<div class="text-xl font-semibold">
 							{formatPlanPrice(plan.monthlyPriceUSD)}
 						</div>
@@ -721,30 +688,22 @@
 						<li>{limit}</li>
 					{/each}
 				</ul>
-				<Button
+				<AsyncActionButton
 					class="w-full"
 					variant={plan.featured ? 'default' : 'outline'}
-					onclick={() => startCheckout(plan.id)}
+					label={checkoutLabel}
+					pendingLabel={checkoutLabel}
+					state={billingBusyPlan === plan.id ? 'pending' : 'idle'}
 					disabled={Boolean(billingBusyPlan) ||
 						hasActiveBillingPlan ||
 						billingRecoveryRequired ||
 						Boolean(billingStatus && !billingStatus.can_manage_billing)}
-				>
-					{#if billingBusyPlan === plan.id}
-						<ProtectedIcon icon="loading" class="mr-2 h-4 w-4 animate-spin" />
-					{/if}
-					{#if hasActiveBillingPlan && billingStatus?.plan_id === plan.id}
-						{m.settings_current_plan()}
-					{:else if hasActiveBillingPlan}
-						{m.settings_use_portal()}
-					{:else}
-						{m.settings_choose_named_plan({ plan: plan.name })}
-					{/if}
-				</Button>
+					onclick={() => startCheckout(plan.id)}
+				/>
 			</article>
 		{/each}
 	</div>
-</details>
+</Disclosure>
 
 {#if billingError}
 	<InlineNotice tone="error" message={billingError} class="mt-4" />

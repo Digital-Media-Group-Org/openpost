@@ -1,13 +1,14 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { Button } from '$lib/components/ui/button';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import MediaTagPicker from '$lib/components/media-tag-picker.svelte';
-	import InspectorAltForm from '$lib/components/inspector-alt-form.svelte';
-	import { getAuthenticatedMediaURL } from '$lib/media-url';
-	import type { MediaTag } from '$lib/media-tags';
-	import { m } from '$lib/paraglide/messages';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import MediaTagPicker from '#lib/components/media-tag-picker.svelte';
+	import GridAltEditor from '#lib/components/grid-alt-editor.svelte';
+	import MediaThumbnail from '#lib/components/media-thumbnail.svelte';
+	import { getAuthenticatedMediaURL } from '#lib/media-url.ts';
+	import type { MediaTag } from '#lib/media-tags.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
 	import {
 		formatSize,
 		formatVideoDuration,
@@ -16,7 +17,7 @@
 		isVideo,
 		mediaSourceLabel,
 		type MediaItem
-	} from '$lib/media-presentation';
+	} from '#lib/media-presentation.ts';
 
 	interface Props {
 		media: MediaItem;
@@ -25,8 +26,12 @@
 		altText?: string;
 		altSaving: boolean;
 		formatDate: (dateStr: string) => string;
-		onToggleTag: (mediaID: string, tagID: string, selected: boolean) => void;
-		onCreateTag: (mediaID: string, name: string) => void;
+		onToggleTag: (
+			mediaID: string,
+			tagID: string,
+			selected: boolean
+		) => void | Promise<boolean | void>;
+		onCreateTag: (mediaID: string, name: string) => void | Promise<boolean | void>;
 		onSaveAlt: () => void;
 		onRetryAnalysis: (media: MediaItem) => void;
 	}
@@ -43,6 +48,15 @@
 		onSaveAlt,
 		onRetryAnalysis
 	}: Props = $props();
+
+	// FFmpeg reports MP4 and QuickTime through one demuxer family ("mov,mp4,...")
+	// and records its first name. Prefer the uploaded type's own name.
+	function displayContainer(container: string | null | undefined, mimeType: string) {
+		if (!container) return '';
+		const subtype = mimeType.split('/')[1]?.toLowerCase();
+		if (container === 'mov' && subtype === 'mp4') return 'mp4';
+		return container;
+	}
 </script>
 
 <div class="grid items-start gap-6 py-2 md:grid-cols-[18rem_minmax(0,1fr)]">
@@ -50,9 +64,10 @@
 		class="overflow-hidden rounded-xl bg-muted/20 ring-1 ring-foreground/10 md:sticky md:top-0"
 	>
 		{#if isImage(media.mime_type)}
-			<img
-				src={getAuthenticatedMediaURL(media.thumbnail_url || media.url)}
-				alt={media.alt_text || media.original_filename}
+			<MediaThumbnail
+				item={media}
+				still={media.url}
+				fallbackAlt={media.original_filename}
 				class="aspect-[4/3] size-full object-contain"
 			/>
 		{:else if isVideo(media.mime_type)}
@@ -70,8 +85,8 @@
 			</div>
 		{/if}
 		<figcaption class="border-t px-3 py-2 text-xs text-muted-foreground">
-			{media.width || '—'} × {media.height || '—'} ·
-			{formatSize(media.size)}
+			<bdi dir="ltr">{media.width || '-'} × {media.height || '-'}</bdi> ·
+			<bdi>{formatSize(media.size)}</bdi>
 		</figcaption>
 	</figure>
 	<div class="min-w-0 space-y-5">
@@ -117,7 +132,11 @@
 				<div>
 					<dt class="text-xs text-muted-foreground">{m.media_video_format()}</dt>
 					<dd class="mt-0.5">
-						{[media.container_format, media.video_codec, media.audio_codec]
+						{[
+							displayContainer(media.container_format, media.mime_type),
+							media.video_codec,
+							media.audio_codec
+						]
 							.filter(Boolean)
 							.join(' · ') || '—'}
 					</dd>
@@ -151,7 +170,7 @@
 						{@const tag = tags.find((item) => item.id === tagID)}
 						{#if tag}
 							<span class="rounded-full bg-secondary px-2.5 py-1 text-xs font-medium"
-								>#{tag.name}</span
+								><bdi>{tag.name}</bdi></span
 							>
 						{/if}
 					{/each}
@@ -167,12 +186,15 @@
 				</dd>
 			</div>
 		</dl>
-		<InspectorAltForm
-			bind:altText
-			savedAltText={media.alt_text}
-			{altSaving}
+		<GridAltEditor
+			mediaId={media.id}
+			value={altText}
+			savedValue={media.alt_text}
+			saving={altSaving}
 			{canEdit}
-			{onSaveAlt}
+			variant="panel"
+			onChange={(next) => (altText = next)}
+			onCommit={onSaveAlt}
 		/>
 	</div>
 </div>

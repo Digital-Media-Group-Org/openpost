@@ -1,21 +1,97 @@
+import { captureTelemetryEvent } from '@openpost/telemetry';
+import { m } from '#lib/paraglide/messages.js';
+import { toUserMessage } from '#lib/errors.ts';
 import { projectForRenderJob } from './render-queue-job';
+import { estimateExportSeconds } from './export-fixes';
+import { recordExportSpeed } from './export-speed';
 import type { RenderExportProgress } from '../media/render-export';
 import { renderQueueStore, type RenderQueueJob, type RenderQueueStore } from './render-queue-store';
+import type { ExportPathReport, RenderExportResult } from '../media/persist-rendered-export';
+
+function pathReport(artifact: RenderExportResult): ExportPathReport {
+	return {
+		renderPath: artifact.renderPath,
+		fallbackReason: artifact.fallbackReason,
+		reencodedSeconds: artifact.reencodedSeconds
+	};
+}
 
 export type QueueExecutionResult =
-	| { kind: 'artifact'; savedPath: string; outputLabel: string; fileSize: number }
-	| { kind: 'directory'; savedPath: string; outputLabel: string; fileSize: number }
-	| { kind: 'external-directory'; savedPath: null; outputLabel: string; fileSize: number }
-	| { kind: 'download'; savedPath: null; outputLabel: string; fileSize: number };
+	| {
+			kind: 'artifact';
+			savedPath: string;
+			outputLabel: string;
+			fileSize: number;
+			result?: ExportPathReport;
+			/** Workspace Media id when the job was sent to a post. */
+			mediaId?: string;
+	  }
+	| {
+			kind: 'directory';
+			savedPath: string;
+			outputLabel: string;
+			fileSize: number;
+	  }
+	| {
+			kind: 'external-directory';
+			savedPath: null;
+			outputLabel: string;
+			fileSize: number;
+	  }
+	| {
+			kind: 'download';
+			savedPath: null;
+			outputLabel: string;
+			fileSize: number;
+	  };
 
 export type RenderQueueExecutor = (
 	job: RenderQueueJob,
-	options: { signal: AbortSignal; onProgress: (progress: RenderExportProgress) => void }
+	options: {
+		signal: AbortSignal;
+		onProgress: (progress: RenderExportProgress) => void;
+	}
 ) => Promise<QueueExecutionResult>;
+
+/**
+ * Folders picked for image-sequence jobs in this session. A picked folder
+ * cannot be persisted, so a job restored after a reload writes a ZIP instead.
+ */
+export const sequenceDirectoryHandles = new Map<string, FileSystemDirectoryHandle>();
+
+/** Upload a finished file to Workspace Media when the job is for a post. */
+async function deliver(
+	job: RenderQueueJob,
+	artifact: RenderExportResult,
+	options: {
+		signal: AbortSignal;
+		onProgress: (progress: RenderExportProgress) => void;
+	}
+): Promise<string | undefined> {
+	if (job.destination !== 'post' || !job.workspaceId) return undefined;
+	const totalFrames = Math.max(0, job.settings.range.endFrame - job.settings.range.startFrame);
+	options.onProgress({
+		phase: 'uploading',
+		progress: 0.99,
+		framesDone: totalFrames,
+		totalFrames
+	});
+	const { sendToOpenPost } = await import('../send-to-openpost');
+	const uploaded = await sendToOpenPost({
+		workspaceId: job.workspaceId,
+		blob: artifact.blob,
+		fileName: artifact.fileName,
+		signal: options.signal
+	});
+	return uploaded.mediaId;
+}
 
 async function executeRenderJob(
 	job: RenderQueueJob,
-	options: { signal: AbortSignal; onProgress: (progress: RenderExportProgress) => void }
+	options: {
+		signal: AbortSignal;
+		onProgress: (progress: RenderExportProgress) => void;
+	}
 ): Promise<QueueExecutionResult> {
 	const { renderVideoExport, renderAudioExport, renderImageSequenceExport } =
 		await import('../media/render-execution');
@@ -29,6 +105,7 @@ async function executeRenderJob(
 		const artifact = await renderAudioExport(project, {
 			format: job.settings.format,
 			range,
+			plan: job.plan,
 			signal: options.signal,
 			onProgress: options.onProgress
 		});
@@ -36,7 +113,9 @@ async function executeRenderJob(
 			kind: 'artifact',
 			savedPath: artifact.relPath,
 			outputLabel: artifact.fileName,
-			fileSize: artifact.blob.size
+			fileSize: artifact.blob.size,
+			result: pathReport(artifact),
+			mediaId: await deliver(job, artifact, options)
 		};
 	}
 	if (
@@ -50,8 +129,10 @@ async function executeRenderJob(
 				: job.settings.format === 'webp-sequence'
 					? 'webp'
 					: 'jpeg';
+		const directory = sequenceDirectoryHandles.get(job.id);
 		const { result } = await renderImageSequenceExport({
 			project,
+			destination: directory ?? 'zip',
 			options: {
 				format,
 				width: job.settings.width,
@@ -112,6 +193,7 @@ async function executeRenderJob(
 		height: job.settings.height,
 		subtitleMode: job.settings.subtitleMode,
 		range,
+		plan: job.plan,
 		signal: options.signal,
 		onProgress: options.onProgress
 	});
@@ -119,8 +201,29 @@ async function executeRenderJob(
 		kind: 'artifact',
 		savedPath: artifact.relPath,
 		outputLabel: artifact.fileName,
-		fileSize: artifact.blob.size
+		fileSize: artifact.blob.size,
+		result: pathReport(artifact),
+		mediaId: await deliver(job, artifact, options)
 	};
+}
+
+/** Teaches the dialog's estimate how long this export took against its model. */
+function learnExportSpeed(
+	job: RenderQueueJob,
+	report: ExportPathReport,
+	fileSize: number,
+	started: number
+): void {
+	const fps = Math.max(1, job.snapshot.fps);
+	const modelled = estimateExportSeconds({
+		kind: report.renderPath,
+		estimatedBytes: fileSize,
+		durationSeconds: (job.settings.range.endFrame - job.settings.range.startFrame) / fps,
+		width: job.settings.width,
+		height: job.settings.height,
+		fps
+	});
+	recordExportSpeed(report.renderPath, modelled, (performance.now() - started) / 1000);
 }
 
 export class RenderQueueRunner {
@@ -153,11 +256,6 @@ export class RenderQueueRunner {
 		else this.queue.cancel(jobId);
 	}
 
-	clearAll(): void {
-		for (const controller of this.#controllers.values()) controller.abort();
-		this.queue.clearAll();
-	}
-
 	#schedule(): void {
 		if (!this.#unsubscribe || this.#scheduled || this.#running) return;
 		this.#scheduled = true;
@@ -174,23 +272,41 @@ export class RenderQueueRunner {
 		this.#running = true;
 		const controller = new AbortController();
 		this.#controllers.set(job.id, controller);
+		const started = performance.now();
 		try {
 			const result = await this.execute(job, {
 				signal: controller.signal,
 				onProgress: (progress) => this.queue.updateProgress(job.id, progress)
 			});
+			const pathResult = result.kind === 'artifact' ? result.result : undefined;
+			if (pathResult) learnExportSpeed(job, pathResult, result.fileSize, started);
+			captureTelemetryEvent('video export completed', {
+				format: job.settings.format,
+				variant_count: 1,
+				editor: 'video',
+				render_path: pathResult?.renderPath
+			});
 			this.queue.markCompleted(job.id, {
 				savedPath: result.savedPath,
 				outputLabel: result.outputLabel,
-				fileSize: result.fileSize
+				fileSize: result.fileSize,
+				result: pathResult,
+				mediaId: result.kind === 'artifact' ? result.mediaId : undefined
 			});
 		} catch (error) {
 			if (error instanceof DOMException && error.name === 'AbortError') {
 				this.queue.markCancelled(job.id);
 			} else {
-				this.queue.markFailed(job.id, error instanceof Error ? error.message : String(error));
+				captureTelemetryEvent('video export failed', {
+					editor: 'video',
+					format: job.settings.format,
+					error_kind: 'export_failed'
+				});
+				// The queue shows this sentence with Retry, so it never carries raw exception text.
+				this.queue.markFailed(job.id, toUserMessage(error, m.video_editor_export_failed()));
 			}
 		} finally {
+			sequenceDirectoryHandles.delete(job.id);
 			this.#controllers.delete(job.id);
 			this.#running = false;
 			this.#schedule();

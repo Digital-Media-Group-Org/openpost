@@ -1,35 +1,36 @@
 <script lang="ts">
+	import { toUserMessage } from '#lib/errors.ts';
 	import { onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
-	import { auth } from '$lib/stores/auth';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { client } from '$lib/api/client';
+	import { auth } from '#lib/stores/auth.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { client } from '#lib/api/client.ts';
 	import {
 		apiTokensQueryOptions,
 		developerQueryKeys,
 		mcpActivityQueryOptions,
 		OpenPostQueryError
 	} from '@openpost/query-catalog';
-	import { developerQueryAPI } from '$lib/query/developer';
-	import { queryClient } from '$lib/query/client';
-	import { getLocaleTag } from '$lib/i18n';
-	import { getOptionalUnsavedChanges } from '$lib/unsaved-changes.svelte';
-	import { showToast } from '$lib/toast';
-	import { writeClipboardText } from '$lib/clipboard';
-	import * as Select from '$lib/components/ui/select';
-	import { Button } from '$lib/components/ui/button';
-	import AsyncActionButton from '$lib/components/async-action-button.svelte';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import DestructiveConfirmDialog from '$lib/components/destructive-confirm-dialog.svelte';
-	import type { DestructiveActionOutcome } from '$lib/destructive-action-outcome';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import PageLoading from '$lib/components/page-loading.svelte';
-	import SectionHeader from '$lib/components/section-header.svelte';
+	import { developerQueryAPI } from '#lib/query/developer.ts';
+	import { queryClient } from '#lib/query/client.ts';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { getOptionalUnsavedChanges } from '#lib/unsaved-changes.svelte.ts';
+	import { showToast } from '#lib/toast.ts';
+	import { writeClipboardText } from '#lib/clipboard.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import AsyncActionButton from '#lib/components/async-action-button.svelte';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import DestructiveConfirmDialog from '#lib/components/destructive-confirm-dialog.svelte';
+	import type { DestructiveActionOutcome } from '#lib/destructive-action-outcome.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import PageLoading from '#lib/components/page-loading.svelte';
+	import SectionHeader from '#lib/components/section-header.svelte';
 	import {
 		apiTokenCustomExpiryMax,
 		apiTokenCustomExpiryMin,
-		apiTokenExpiresAt,
+		apiTokenExpiryRequest,
 		apiTokenScopeOptions as apiTokenScopes,
 		isAPITokenScope,
 		type APITokenScope,
@@ -37,12 +38,12 @@
 		type APITokenExpiryPreset,
 		type MCPActivityItem
 	} from '../../../routes/settings/settings-data';
-	import { m } from '$lib/paraglide/messages';
+	import { m } from '#lib/paraglide/messages.js';
 	import {
 		registerSettingsInitialLoad,
 		SETTINGS_INITIAL_LOAD_PARTICIPANT
-	} from '$lib/settings-initial-load.svelte';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
+	} from '#lib/settings-initial-load.svelte.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
 	import ConnectedApplicationsSettings from './ConnectedApplicationsSettings.svelte';
 
 	const authState = $derived($auth);
@@ -152,6 +153,7 @@
 	function apiTokenExpiryLabel() {
 		if (apiTokenExpiryPreset === '30') return m.settings_token_expiry_30_days();
 		if (apiTokenExpiryPreset === '365') return m.settings_token_expiry_one_year();
+		if (apiTokenExpiryPreset === 'never') return m.settings_never();
 		if (apiTokenExpiryPreset === 'custom') return m.settings_token_expiry_custom();
 		return m.settings_token_expiry_90_days();
 	}
@@ -190,7 +192,7 @@
 				apiTokens = [];
 				loadedAPITokensUserID = '';
 			}
-			apiTokensLoadError = e instanceof Error ? e.message : m.settings_tokens_load_failed();
+			apiTokensLoadError = toUserMessage(e, m.settings_tokens_load_failed());
 		} finally {
 			if (requestSequence === apiTokensRequestSequence) {
 				apiTokensRequestUserID = '';
@@ -229,7 +231,7 @@
 				mcpActivity = [];
 				loadedMCPActivityUserID = '';
 			}
-			mcpActivityError = e instanceof Error ? e.message : m.settings_action_failed();
+			mcpActivityError = toUserMessage(e, m.settings_action_failed());
 		} finally {
 			if (requestSequence === mcpActivityRequestSequence) {
 				mcpActivityRequestUserID = '';
@@ -261,8 +263,8 @@
 			return;
 		}
 		const workspaceID = apiTokenWorkspaceScope === 'current' ? selectedWorkspaceID : '';
-		const expiresAt = apiTokenExpiresAt(apiTokenExpiryPreset, apiTokenCustomExpiry);
-		if (!expiresAt) {
+		const expiry = apiTokenExpiryRequest(apiTokenExpiryPreset, apiTokenCustomExpiry);
+		if (!expiry) {
 			apiTokenError = m.settings_token_expiry_description();
 			apiTokenBusy = false;
 			return;
@@ -271,13 +273,13 @@
 			name,
 			scope: apiTokenScope,
 			workspace_id: workspaceID,
-			expires_at: expiresAt
+			...expiry
 		};
 		try {
 			const { data, error: err } = await client.POST('/api-tokens', {
 				body
 			});
-			if (err || !data) throw new Error(err?.detail || m.settings_action_failed());
+			if (err || !data) throw new Error(m.settings_action_failed(), { cause: err });
 			if (get(auth).user?.id !== userID) return;
 			await queryClient.invalidateQueries({
 				queryKey: developerQueryKeys.apiTokens()
@@ -289,7 +291,7 @@
 			await loadAPITokens(userID);
 		} catch (e) {
 			if (isCurrentCreation()) {
-				apiTokenError = e instanceof Error ? e.message : m.settings_action_failed();
+				apiTokenError = toUserMessage(e, m.settings_action_failed());
 			}
 		} finally {
 			if (isCurrentCreation()) apiTokenBusy = false;
@@ -347,7 +349,7 @@
 			const { error: err } = await client.DELETE('/api-tokens/{id}', {
 				params: { path: { id: tokenID } }
 			});
-			if (err) throw new Error(err.detail || m.settings_action_failed());
+			if (err) throw new Error(m.settings_action_failed(), { cause: err });
 			if (get(auth).user?.id !== userID) return false;
 			await queryClient.invalidateQueries({
 				queryKey: developerQueryKeys.apiTokens()
@@ -373,7 +375,7 @@
 				authState.user?.id === userID &&
 				activeDeveloperUserID === userID
 			) {
-				apiTokenError = e instanceof Error ? e.message : m.settings_action_failed();
+				apiTokenError = toUserMessage(e, m.settings_action_failed());
 			}
 			return false;
 		} finally {
@@ -517,19 +519,10 @@
 	});
 </script>
 
-<SectionHeader
-	title={m.settings_tokens_heading()}
-	description={m.settings_tokens_body()}
-	themeIconRole="code"
-	class="mb-4"
-/>
+<SectionHeader title={m.settings_tokens_heading()} class="mb-4" />
 
-{#if apiTokenScope === 'api:read'}
-	<InlineNotice tone="info" message={m.settings_token_scope_api_read_boundary()} class="mb-4" />
-{:else if apiTokenScope === 'api:write'}
+{#if apiTokenScope === 'api:write'}
 	<InlineNotice tone="warning" message={m.settings_token_scope_api_write_boundary()} class="mb-4" />
-{:else if apiTokenScope === 'mcp:read'}
-	<InlineNotice tone="info" message={m.settings_token_scope_mcp_read_boundary()} class="mb-4" />
 {:else if apiTokenScope === 'mcp:full'}
 	<InlineNotice tone="warning" message={m.settings_token_scope_mcp_full_boundary()} class="mb-4" />
 {/if}
@@ -549,7 +542,7 @@
 	<InlineNotice tone="error" message={apiTokenError} class="mb-4" />
 {/if}
 
-<div class="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_220px_220px_190px_auto]">
+<div class="mb-4 grid gap-3 sm:grid-cols-2">
 	<div class="space-y-2">
 		<Label for="api-token-name">{m.settings_token_name()}</Label>
 		<Input
@@ -574,7 +567,7 @@
 			<Select.Content>
 				{#each apiTokenScopeOptions as option (option.value)}
 					<Select.Item value={option.value}>
-						<div class="flex flex-col gap-0.5 text-left">
+						<div class="flex flex-col gap-0.5 text-start">
 							<span>{option.label}</span>
 							<span class="text-xs text-muted-foreground">{option.description}</span>
 						</div>
@@ -596,7 +589,7 @@
 			<Select.Content>
 				{#each apiTokenWorkspaceOptions as option (option.value)}
 					<Select.Item value={option.value}>
-						<div class="flex flex-col gap-0.5 text-left">
+						<div class="flex flex-col gap-0.5 text-start">
 							<span>{option.label}</span>
 							<span class="text-xs text-muted-foreground">{option.description}</span>
 						</div>
@@ -619,6 +612,7 @@
 				<Select.Item value="30">{m.settings_token_expiry_30_days()}</Select.Item>
 				<Select.Item value="90">{m.settings_token_expiry_90_days()}</Select.Item>
 				<Select.Item value="365">{m.settings_token_expiry_one_year()}</Select.Item>
+				<Select.Item value="never">{m.settings_never()}</Select.Item>
 				<Select.Item value="custom">{m.settings_token_expiry_custom()}</Select.Item>
 			</Select.Content>
 		</Select.Root>
@@ -632,12 +626,20 @@
 				(apiTokenWorkspaceScope === 'current' && !workspaceCtx.currentWorkspace)}
 		>
 			{#if apiTokenBusy}
-				<ProtectedIcon icon="loading" class="mr-2 h-4 w-4 animate-spin" />
+				<ProtectedIcon
+					icon="loading"
+					class="me-2 h-4 w-4 animate-spin motion-reduce:animate-none"
+				/>
 			{/if}
 			{m.settings_create_token()}
 		</Button>
 	</div>
 </div>
+{#if apiTokenExpiryPreset === 'never'}
+	<p class="mb-4 max-w-md text-xs leading-5 text-muted-foreground">
+		{m.settings_token_expiry_never_description()}
+	</p>
+{/if}
 {#if apiTokenExpiryPreset === 'custom'}
 	<div class="mb-4 max-w-xs space-y-2">
 		<Label for="api-token-custom-expiry">{m.settings_token_custom_expiry()}</Label>
@@ -648,9 +650,6 @@
 			min={apiTokenCustomExpiryMin()}
 			max={apiTokenCustomExpiryMax()}
 		/>
-		<p class="text-xs leading-5 text-muted-foreground">
-			{m.settings_token_expiry_description()}
-		</p>
 	</div>
 {/if}
 
@@ -771,17 +770,14 @@
 <div class="mt-6 border-t pt-6">
 	<div class="mb-4 flex items-center justify-between gap-3">
 		<div>
-			<h3 class="flex items-center gap-2 text-sm font-semibold">
-				<ThemeIcon role="analytics" class="h-4 w-4 text-muted-foreground" />
-				{m.settings_mcp_activity()}
-			</h3>
-			<p class="mt-1 text-sm text-muted-foreground">
-				{m.settings_mcp_activity_body()}
-			</p>
+			<h2 class="text-base font-semibold">{m.settings_mcp_activity()}</h2>
 		</div>
 		<Button variant="outline" size="sm" onclick={retryMCPActivity} disabled={mcpActivityLoading}>
 			{#if mcpActivityLoading}
-				<ProtectedIcon icon="loading" class="mr-2 h-4 w-4 animate-spin" />
+				<ProtectedIcon
+					icon="loading"
+					class="me-2 h-4 w-4 animate-spin motion-reduce:animate-none"
+				/>
 			{/if}
 			{m.common_refresh()}
 		</Button>

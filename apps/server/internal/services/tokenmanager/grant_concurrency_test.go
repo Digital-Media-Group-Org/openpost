@@ -2,25 +2,19 @@ package tokenmanager
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"io"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/platform"
 	"github.com/openpost/backend/internal/services/crypto"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/pgdialect"
-	"github.com/uptrace/bun/dialect/sqlitedialect"
-	"github.com/uptrace/bun/driver/pgdriver"
 )
 
 type blockingRefreshAdapter struct {
@@ -63,23 +57,15 @@ func (a *blockingRefreshAdapter) Publish(context.Context, string, string, *platf
 	return platform.PublishResult{}, nil
 }
 
-func newGrantSQLiteDB(t *testing.T) *bun.DB {
+func newGrantTestDB(t *testing.T) *bun.DB {
 	t.Helper()
-	sqlDB, err := sql.Open("sqlite3", fmt.Sprintf("file:%s?mode=memory&cache=shared", uuid.NewString()))
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
-	db := bun.NewDB(sqlDB, sqlitedialect.New())
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	createGrantConcurrencyTables(t, db)
+	db := testdb.NewNoFK(t)
+	seedGrantConcurrencyOrganization(t, db)
 	return db
 }
 
-func createGrantConcurrencyTables(t *testing.T, db *bun.DB) {
+func seedGrantConcurrencyOrganization(t *testing.T, db *bun.DB) {
 	t.Helper()
-	for _, model := range []interface{}{(*models.Organization)(nil), (*models.Workspace)(nil), (*models.OAuthGrant)(nil), (*models.SocialAccount)(nil), (*models.Job)(nil)} {
-		_, err := db.NewCreateTable().Model(model).IfNotExists().Exec(t.Context())
-		require.NoError(t, err)
-	}
 	now := time.Now().UTC()
 	_, err := db.NewInsert().Model(&models.Organization{ID: "org-1", Name: "Tokens", CreatedAt: now, UpdatedAt: now}).Exec(t.Context())
 	require.NoError(t, err)
@@ -184,31 +170,12 @@ func exerciseConcurrentSiblingRefresh(t *testing.T, db *bun.DB) {
 	require.Empty(t, target.AccountID)
 }
 
-func TestConcurrentSiblingRefreshRotatesGrantOncePostgres(t *testing.T) {
-	dsn := os.Getenv("OPENPOST_TEST_POSTGRES_URL")
-	if dsn == "" {
-		t.Skip("OPENPOST_TEST_POSTGRES_URL is not configured")
-	}
-	sqlDB := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dsn)))
-	sqlDB.SetMaxOpenConns(1)
-	db := bun.NewDB(sqlDB, pgdialect.New())
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	require.NoError(t, db.PingContext(t.Context()))
-	schema := fmt.Sprintf("oauth_grant_refresh_%d", time.Now().UnixNano())
-	_, err := db.ExecContext(t.Context(), `CREATE SCHEMA "`+schema+`"`)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, cleanupErr := db.ExecContext(context.Background(), `DROP SCHEMA IF EXISTS "`+schema+`" CASCADE`)
-		require.NoError(t, cleanupErr)
-	})
-	_, err = db.ExecContext(t.Context(), `SET search_path TO "`+schema+`"`)
-	require.NoError(t, err)
-	createGrantConcurrencyTables(t, db)
-	exerciseConcurrentSiblingRefresh(t, db)
+func TestConcurrentSiblingRefreshRotatesGrantOnce(t *testing.T) {
+	exerciseConcurrentSiblingRefresh(t, newGrantTestDB(t))
 }
 
 func TestRevocationWinsRefreshCompareAndSwap(t *testing.T) {
-	db := newGrantSQLiteDB(t)
+	db := newGrantTestDB(t)
 	encryptor := crypto.NewTokenEncryptor("grant-concurrency-secret")
 	seedSharedGrant(t, db, encryptor)
 	adapter := &blockingRefreshAdapter{started: make(chan struct{}), release: make(chan struct{})}

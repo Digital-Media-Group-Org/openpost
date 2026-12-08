@@ -1,49 +1,62 @@
 <script lang="ts">
-	import { auth } from '$lib/stores/auth';
-	import { ThemeIcon, ProtectedIcon } from '$lib/themes/icons';
+	import { auth } from '#lib/stores/auth.ts';
+	import { ThemeIcon, ProtectedIcon } from '#lib/themes/icons/index.ts';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { resolveAppPath } from '$lib/app-path';
-	import { Button } from '$lib/components/ui/button';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import PasswordField from '$lib/components/password-field.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import PurchaseChoiceError from '$lib/components/purchase-choice-error.svelte';
-	import StandaloneShell from '$lib/components/standalone-shell.svelte';
-	import HostedWaitlist from '$lib/components/hosted-waitlist.svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { onboardingPathForPlan } from '$lib/billing';
-	import PurchaseChoiceSummary from '$lib/components/purchase-choice-summary.svelte';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import PasswordField from '#lib/components/password-field.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import PurchaseChoiceError from '#lib/components/purchase-choice-error.svelte';
+	import StandaloneShell from '#lib/components/standalone-shell.svelte';
+	import HostedWaitlist from '#lib/components/hosted-waitlist.svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import { onboardingPathForPlan } from '#lib/billing.ts';
+	import PurchaseChoiceSummary from '#lib/components/purchase-choice-summary.svelte';
 	import {
 		applyPurchaseChoice,
 		resolvePurchaseChoice,
 		type PurchaseChoice,
 		type PurchaseChoiceErrorCode
-	} from '$lib/purchase-choice';
-	import { safeSameOriginRedirect } from '$lib/redirects';
-	import { trackPublicImageEditorEvent } from '$lib/image-editor/public-telemetry';
+	} from '#lib/purchase-choice.ts';
+	import { safeSameOriginRedirect } from '#lib/redirects.ts';
+	import { trackPublicImageEditorEvent } from '#lib/image-editor/public-telemetry.ts';
 	import { captureTelemetryEvent } from '@openpost/telemetry';
 	import { onDestroy, onMount } from 'svelte';
-	import type { AuthConfiguration } from '$lib/api/client';
-	import type { OIDCProvider } from '$lib/api/client';
-	import AuthProviderButtons from '$lib/components/auth-provider-buttons.svelte';
+	import type { AuthConfiguration } from '#lib/api/client.ts';
+	import type { OIDCProvider } from '#lib/api/client.ts';
+	import AuthProviderButtons from '#lib/components/auth-provider-buttons.svelte';
 	import {
 		PASSWORD_MAX_CHARACTERS,
 		PASSWORD_MIN_CHARACTERS,
 		passwordCharacterCount
-	} from '$lib/password-policy';
+	} from '#lib/password-policy.ts';
 	import {
 		authConfigurationQueryOptions,
 		authQueryKeys,
 		oidcProvidersQueryOptions
 	} from '@openpost/query-catalog';
-	import { authQueryAPI } from '$lib/query/auth';
-	import { queryClient } from '$lib/query/client';
+	import { authQueryAPI } from '#lib/query/auth.ts';
+	import { queryClient } from '#lib/query/client.ts';
+	import {
+		invitationTokenFromRedirect,
+		loadInvitationPreview,
+		type InvitationPreview
+	} from '#lib/invitations.ts';
 
 	let email = $state('');
+	let invitation = $state.raw<InvitationPreview | null>(null);
+	// An invitation link still admits its invitee when public registration is closed.
+	const invitationToken = invitationTokenFromRedirect(page.url);
+	const passwordRegistrationAllowed = (configuration: AuthConfiguration | null) =>
+		Boolean(
+			configuration?.registration_enabled ||
+			(invitationToken && configuration && !configuration.waitlist_enabled)
+		);
 	let password = $state('');
 	let confirmPassword = $state('');
 	let error = $state('');
@@ -64,9 +77,6 @@
 	const hostedSignup = $derived(authConfiguration?.purchase_choice_required !== false);
 	const passwordLength = $derived(passwordCharacterCount(password));
 	const passwordHasMinimum = $derived(passwordLength >= PASSWORD_MIN_CHARACTERS);
-	const passwordWithinMaximum = $derived(
-		passwordLength > 0 && passwordLength <= PASSWORD_MAX_CHARACTERS
-	);
 	const passwordsMatch = $derived(confirmPassword.length > 0 && confirmPassword === password);
 
 	async function loadConfiguration() {
@@ -101,7 +111,10 @@
 				error = m.auth_config_load_failed();
 			} else if (configurationResult) {
 				authConfiguration = configurationResult;
-				if (!configurationResult.registration_enabled && !configurationResult.waitlist_enabled) {
+				if (
+					!passwordRegistrationAllowed(configurationResult) &&
+					!configurationResult.waitlist_enabled
+				) {
 					error = m.auth_registration_disabled();
 				}
 				if (
@@ -130,7 +143,7 @@
 
 	async function loadPurchaseChoice() {
 		const requestSequence = ++purchaseChoiceRequestSequence;
-		const sourceURL = new URL(page.url);
+		const sourceURL = new URL(page.url.href);
 		const route = `${sourceURL.pathname}${sourceURL.search}`;
 		const isCurrentRequest = () =>
 			active &&
@@ -152,9 +165,8 @@
 			if (target.href !== sourceHref) {
 				if (!isCurrentRequest()) return;
 				await goto(resolveAppPath(`${target.pathname}${target.search}`), {
-					replaceState: true,
-					keepFocus: true,
-					noScroll: true
+					replace: true,
+					reset: false
 				});
 			}
 		} catch {
@@ -170,7 +182,17 @@
 
 	onMount(() => {
 		void loadConfiguration();
+		void loadInvitation();
 	});
+
+	// An invitee signs up with the invited address and joins without creating a workspace.
+	async function loadInvitation() {
+		if (!invitationToken) return;
+		const preview = await loadInvitationPreview(invitationToken).catch(() => null);
+		if (!active || !preview || preview.status !== 'pending') return;
+		invitation = preview;
+		email = preview.email;
+	}
 
 	onDestroy(() => {
 		active = false;
@@ -179,21 +201,22 @@
 	});
 
 	function registrationTarget() {
+		const redirect = safeSameOriginRedirect(page.url, '');
+		if (redirect.startsWith('/invite?')) return redirect;
 		const planID = purchaseChoice?.plan_id ?? page.url.searchParams.get('plan');
 		const billingPeriod =
 			purchaseChoice?.billing_period ?? page.url.searchParams.get('billing_period');
 		const onboardingPath = onboardingPathForPlan(planID, billingPeriod);
-		const onboardingURL = new URL(onboardingPath || '/onboarding', page.url);
+		const onboardingURL = new URL(onboardingPath || '/onboarding', page.url.href);
 		if (purchaseChoice) applyPurchaseChoice(onboardingURL, purchaseChoice);
 		const onboarding = `${onboardingURL.pathname}${onboardingURL.search}`;
-		const redirect = safeSameOriginRedirect(page.url, '');
 		if (!redirect) return onboarding;
 		const separator = onboarding.includes('?') ? '&' : '?';
 		return `${onboarding}${separator}redirect=${encodeURIComponent(redirect)}`;
 	}
 
 	function oidcReturnTarget() {
-		const target = new URL(registrationTarget(), page.url);
+		const target = new URL(registrationTarget(), page.url.href);
 		target.searchParams.set('source', 'signup');
 		return `${target.pathname}${target.search}`;
 	}
@@ -214,7 +237,7 @@
 			error = m.auth_config_load_failed();
 			return;
 		}
-		if (!authConfiguration.registration_enabled) {
+		if (!passwordRegistrationAllowed(authConfiguration)) {
 			error = m.auth_registration_disabled();
 			return;
 		}
@@ -261,7 +284,8 @@
 			email,
 			password,
 			acceptedLegal,
-			purchaseChoiceToken: selectedPurchaseChoice?.token
+			purchaseChoiceToken: selectedPurchaseChoice?.token,
+			invitationToken: invitationToken || undefined
 		});
 		if (!isCurrentRequest()) return;
 
@@ -308,27 +332,24 @@
 	<HostedWaitlist privacyURL={authConfiguration.privacy_url} loginHref={loginTarget()} />
 {:else}
 	<StandaloneShell
-		title={hostedSignup ? m.auth_register_heading() : m.auth_register_selfhost_heading()}
-		description={hostedSignup
-			? m.auth_register_description()
-			: m.auth_register_selfhost_description()}
+		title={invitation
+			? m.invite_landing_heading({ workspace: invitation.workspace_name })
+			: hostedSignup
+				? m.auth_register_heading()
+				: m.auth_register_selfhost_heading()}
+		description={invitation
+			? m.invite_register_description({ inviter: invitation.inviter_name })
+			: hostedSignup
+				? m.auth_register_description()
+				: undefined}
 		logoHref="/"
 	>
-		{#if hostedSignup}
-			<div
-				class="mb-5 grid grid-cols-3 gap-2 border-y py-3 text-center text-[11px] leading-4 text-muted-foreground"
-			>
-				<span>{m.auth_register_proof_trial()}</span>
-				<span>{m.auth_register_proof_channels()}</span>
-				<span>{m.auth_register_proof_cancel()}</span>
-			</div>
-		{/if}
 		{#if purchaseChoiceLoading}
 			<div
 				class="mb-4 flex items-center justify-center gap-2 rounded-lg border p-4 text-sm text-muted-foreground"
 				role="status"
 			>
-				<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+				<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
 				{m.purchase_choice_loading()}
 			</div>
 		{:else if purchaseChoice}
@@ -377,6 +398,7 @@
 					id="email"
 					bind:value={email}
 					required
+					readonly={Boolean(invitation)}
 					autocomplete="email"
 					placeholder={m.auth_email_placeholder()}
 				/>
@@ -395,7 +417,7 @@
 			<div id="password-rules" class="rounded-md border bg-muted/20 p-3 text-sm">
 				<p class="font-medium">{m.auth_password_rules_heading()}</p>
 				<ul class="mt-2 space-y-2" aria-live="polite">
-					{#each [{ met: passwordHasMinimum, label: m.auth_password_rule_minimum() }, { met: passwordWithinMaximum, label: m.auth_password_rule_maximum() }, { met: passwordsMatch, label: m.auth_password_rule_match() }] as rule (rule.label)}
+					{#each [{ met: passwordHasMinimum, label: m.auth_password_rule_minimum() }, { met: passwordsMatch, label: m.auth_password_rule_match() }] as rule (rule.label)}
 						<li class="flex items-center gap-2" class:text-muted-foreground={!rule.met}>
 							{#if rule.met}
 								<ThemeIcon role="check" class="size-4 text-emerald-600 dark:text-emerald-400" />
@@ -450,14 +472,14 @@
 				disabled={isLoading ||
 					configurationLoading ||
 					!authConfiguration ||
-					!authConfiguration.registration_enabled ||
+					!passwordRegistrationAllowed(authConfiguration) ||
 					purchaseChoiceLoading ||
 					(Boolean(authConfiguration?.purchase_choice_required) && !purchaseChoice) ||
 					(Boolean(authConfiguration?.legal_acceptance_required) && !acceptedLegal)}
 				class="w-full gap-2"
 			>
 				{#if isLoading}
-					<ProtectedIcon icon="loading" class="h-4 w-4 animate-spin" />
+					<ProtectedIcon icon="loading" class="h-4 w-4 animate-spin motion-reduce:animate-none" />
 					{m.auth_register_loading()}
 				{:else}
 					{m.auth_register_submit()}

@@ -4,8 +4,8 @@
  * boundary — projects never sync.
  */
 
-import { uploadMediaFile } from '$lib/media-upload-client';
-import { createLogger } from './workspace-fs/logger';
+import { uploadMediaFile } from '#lib/media-upload-client.ts';
+import { createLogger } from '@openpost/editor-shared/workspace';
 
 const logger = createLogger('SendToOpenPost');
 
@@ -22,8 +22,9 @@ export async function sendToOpenPost(options: {
 	workspaceId: string;
 	blob: Blob;
 	fileName: string;
+	signal?: AbortSignal;
 }): Promise<SendResult> {
-	const { workspaceId, blob, fileName } = options;
+	const { workspaceId, blob, fileName, signal } = options;
 	try {
 		const file = new File([blob], fileName, { type: blob.type || 'video/mp4' });
 		const result = await uploadMediaFile({
@@ -33,7 +34,8 @@ export async function sendToOpenPost(options: {
 			source: 'video_editor_export' as 'upload',
 			assetKind: 'library',
 			retentionClass: 'library',
-			prepareVideo: false
+			prepareVideo: false,
+			signal
 		});
 		return { mediaId: result.id, fileName };
 	} catch (error) {

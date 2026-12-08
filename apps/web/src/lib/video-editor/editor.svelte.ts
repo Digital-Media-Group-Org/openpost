@@ -2,12 +2,13 @@
  * Editor session: binds one project to the timeline store, media pool,
  * and autosave. One instance per open editor route.
  *
- * Playback uses the preview Clock; frame changes update the timeline store's
- * currentFrame so all panels stay in sync.
+ * Playback uses the preview Clock; frame changes move the playhead signals
+ * (preview/playhead.svelte.ts): a frame-rate signal for the preview and a
+ * parked frame for every other panel.
  */
 
 import { registerCloudExportProject } from './workspace-fs/export-storage';
-import { createLogger } from './workspace-fs/logger';
+import { createLogger } from '@openpost/editor-shared/workspace';
 import { getMediaForProject } from './workspace-fs/project-media';
 import { getProject, ProjectNotFoundError, updateProject } from './workspace-fs/projects';
 import type { AnimationPreset, Project, ProjectFontAsset } from './project/types';
@@ -15,6 +16,7 @@ import { cloneAnimationPreset, normalizeAnimationPresets } from './project/anima
 import { timelineStore } from './timeline/stores/timeline-store.svelte';
 import { commandHistory } from './timeline/commands/command-store.svelte';
 import { Clock } from './preview/clock';
+import { playhead } from './preview/playhead.svelte';
 import { resumeAudioMixer } from './audio/audio-mixer';
 import { mediaPool } from './media/pool.svelte';
 import { sceneBrowser } from './media/scene-search/scene-browser.svelte';
@@ -32,7 +34,8 @@ import { getNextShuttleRate, type ShuttleDirection } from './preview/shuttle';
 import { unsupportedProjectSchemaVersion } from './project/project-editability';
 import { migrateProjectDocument } from './project/defaults';
 import { loadProjectFontAssets } from './typography/project-font-assets';
-import { m } from '$lib/paraglide/messages';
+import { m } from '#lib/paraglide/messages.js';
+import { toUserMessage } from '#lib/errors.ts';
 import {
 	CloudVideoProjectConflictError,
 	CloudVideoProjectRepository,
@@ -48,7 +51,7 @@ interface ReactiveTransportState {
 const logger = createLogger('EditorSession');
 
 class EditorSession {
-	private projectState = $state<Project | null>(null);
+	private projectState = $state.raw<Project | null>(null);
 	private unsubscribePlayhead: (() => void) | null = null;
 	loading = $state(true);
 	loadError = $state('');
@@ -56,6 +59,8 @@ class EditorSession {
 	saveError = $state('');
 	saveConflict = $state(false);
 	projectDirty = $state(false);
+	/** When the project was last stored in this session, for the status chip. */
+	lastSavedAt = $state<number | null>(null);
 	missingFontAssetIds = $state<string[]>([]);
 	motionPresetApplication = $state<{
 		mode: MotionPresetApplyMode;
@@ -83,15 +88,19 @@ class EditorSession {
 		() => timelineStore.isDirty || this.projectDirty,
 		() => this.saveNow(),
 		(error) => {
-			this.saveError = error instanceof Error ? error.message : String(error);
+			this.saveError = toUserMessage(error, m.video_editor_save_failed_detail());
 			logger.error('periodic save failed', error);
 			if (error instanceof ProjectNotFoundError) return 'stop';
 		}
 	);
 
+	// Memoised so readers get a stable object and hot paths never re-spread it.
+	private projectView = $derived(
+		this.projectState ? { ...this.projectState, metadata: sequenceStore.rootResolution } : null
+	);
+
 	get project(): Project | null {
-		if (!this.projectState) return null;
-		return { ...this.projectState, metadata: sequenceStore.rootResolution };
+		return this.projectView;
 	}
 
 	set project(project: Project | null) {
@@ -108,9 +117,12 @@ class EditorSession {
 	}
 
 	constructor() {
-		this.clock.on('framechange', (frame) => timelineStore._setCurrentFrame(frame));
+		this.clock.on('framechange', (frame) => playhead.set(frame, this.clock.isPlaying));
 		this.clock.on('play', () => (this.transport.playing = true));
-		this.clock.on('pause', () => (this.transport.playing = false));
+		this.clock.on('pause', () => {
+			playhead.park();
+			this.transport.playing = false;
+		});
 		this.clock.on('ratechange', () => (this.transport.rate = this.clock.playbackRate));
 		this.clock.on('ended', () => {
 			this.clock.setRate(1);
@@ -135,7 +147,7 @@ class EditorSession {
 	}
 
 	get fps(): number {
-		return this.project ? timelineStore.fps : 30;
+		return this.projectState ? timelineStore.fps : 30;
 	}
 
 	async load(projectId: string, cloudWorkspaceId = ''): Promise<void> {
@@ -196,15 +208,16 @@ class EditorSession {
 				animationPresets: normalizeAnimationPresets(project.animationPresets)
 			};
 			this.cloudProject = cloudProject;
+			this.lastSavedAt = project.updatedAt > 0 ? project.updatedAt : null;
 			commandHistory.clearHistory();
 			sequenceStore.load(project.timeline ?? { tracks: [], items: [] }, project.metadata);
 			const savedView = readSequenceView(projectId, cloudWorkspaceId);
-			const editSequence = savedView?.editSequenceId
-				? sequenceStore.compositionById.get(savedView.editSequenceId)
-				: null;
-			this.editSequenceId =
-				editSequence && editSequence.editorKind !== 'composite-2d' ? editSequence.id : null;
-			sequenceStore.switchTo(savedView?.activeSequenceId ?? null);
+			const restoredSequenceId =
+				savedView?.editSequenceId !== undefined
+					? savedView.editSequenceId
+					: (savedView?.activeSequenceId ?? null);
+			if (restoredSequenceId) sequenceStore.promoteToTab(restoredSequenceId);
+			sequenceStore.switchTo(restoredSequenceId);
 			if (savedView?.currentFrame !== undefined)
 				timelineStore._setCurrentFrame(savedView.currentFrame);
 			if (savedView?.zoomLevel !== undefined) timelineStore._setZoomLevel(savedView.zoomLevel);
@@ -213,6 +226,8 @@ class EditorSession {
 			this.restoredLeftPanel = savedView?.leftPanel;
 			timelineStore._setSnapEnabled(editorSettings.snapByDefault);
 			timelineStore._setMaxUndoHistory(editorSettings.maxUndoHistory);
+			// Loading the stored timeline is not an edit; only later changes need saving.
+			timelineStore._clearDirty();
 			this.syncTimelineClock();
 			const media =
 				this.cloudProject && this.cloudRepository
@@ -224,6 +239,7 @@ class EditorSession {
 				logger.warn(`Could not restore ${this.missingFontAssetIds.length} project font asset(s)`);
 			}
 			await mediaRecovery.scan(media, timelineStore.items);
+			this.requestPoster(project);
 			this.configurePeriodicAutosave();
 			if (migration?.migrated) {
 				this.projectDirty = true;
@@ -236,16 +252,12 @@ class EditorSession {
 		}
 	}
 
-	editSequenceId: string | null = null;
 	restoredLeftPanel: string | undefined;
 
 	rememberActiveSequence(sequenceId: string | null, leftPanel?: string): void {
 		if (!this.projectId || this.loading || this.loadError || this.isPlaying) return;
-		if (sequenceStore.activeSequence?.editorKind !== 'composite-2d')
-			this.editSequenceId = sequenceId;
 		writeSequenceView(this.projectId, this.cloudWorkspaceId, {
 			activeSequenceId: sequenceId,
-			editSequenceId: this.editSequenceId,
 			currentFrame: timelineStore.currentFrame,
 			zoomLevel: timelineStore.zoomLevel,
 			scrollPosition: timelineStore.scrollPosition,
@@ -311,6 +323,11 @@ class EditorSession {
 		this.periodicAutosave.configure(editorSettings.autoSaveIntervalMinutes);
 	}
 
+	/** Edits that are not yet stored: unsaved, saving, or a save that failed. */
+	get hasUnsavedWork(): boolean {
+		return timelineStore.isDirty || this.projectDirty || this.saving || this.saveError !== '';
+	}
+
 	async flushAutosave(): Promise<void> {
 		if (!this.saveRequested && !timelineStore.isDirty && !this.projectDirty) return;
 		await this.saveNow();
@@ -355,6 +372,33 @@ class EditorSession {
 		this.scheduleAutosave();
 	}
 
+	/** Splits and trims snap to source keyframes in this project; the Quick trim preset turns it on. */
+	get snapCutsToKeyframes(): boolean {
+		return this.projectState?.snapCutsToKeyframes === true;
+	}
+
+	setSnapCutsToKeyframes(enabled: boolean): void {
+		if (!this.projectState || this.snapCutsToKeyframes === enabled) return;
+		this.projectState = {
+			...this.projectState,
+			snapCutsToKeyframes: enabled || undefined
+		};
+		this.projectDirty = true;
+		this.scheduleAutosave();
+	}
+
+	/** The project opens in Quick trim until the person leaves it for the full editor. */
+	get quickTrim(): boolean {
+		return this.projectState?.quickTrim === true;
+	}
+
+	setQuickTrim(enabled: boolean): void {
+		if (!this.projectState || this.quickTrim === enabled) return;
+		this.projectState = { ...this.projectState, quickTrim: enabled || undefined };
+		this.projectDirty = true;
+		this.scheduleAutosave();
+	}
+
 	renameProject(name: string): void {
 		if (!this.projectState || this.projectState.name === name) return;
 		this.projectState = { ...this.projectState, name };
@@ -382,6 +426,24 @@ class EditorSession {
 		return this.saveLoop;
 	}
 
+	/** Keeps the start page poster current; it renders at idle time and only when its content changed. */
+	private requestPoster(project: Project): void {
+		const projectId = this.projectId;
+		const workspaceId = this.cloudWorkspaceId;
+		if (!projectId) return;
+		void import('./project/project-poster-runtime')
+			.then((poster) =>
+				poster.requestProjectPoster(
+					workspaceId
+						? poster.cloudProjectPosterTarget(workspaceId, projectId)
+						: poster.localProjectPosterTarget(projectId),
+					project,
+					{ busy: () => this.isPlaying }
+				)
+			)
+			.catch((error) => logger.warn('could not request the project poster', error));
+	}
+
 	private async drainSaves(): Promise<void> {
 		while (this.saveRequested) {
 			this.saveRequested = false;
@@ -401,7 +463,9 @@ class EditorSession {
 					timeline,
 					metadata: project.metadata,
 					animationPresets: project.animationPresets,
-					fontAssets: project.fontAssets
+					fontAssets: project.fontAssets,
+					snapCutsToKeyframes: project.snapCutsToKeyframes,
+					quickTrim: project.quickTrim
 				};
 				if (this.cloudProject && this.cloudRepository) {
 					const nextProject = {
@@ -412,17 +476,20 @@ class EditorSession {
 					};
 					await this.cloudRepository.save(this.cloudProject, nextProject);
 					this.project = nextProject;
+					this.requestPoster(nextProject);
 				} else {
 					await updateProject(projectId, updates);
+					this.requestPoster({ ...project, ...updates, id: projectId });
 				}
 				this.saveError = '';
 				this.saveConflict = false;
+				this.lastSavedAt = Date.now();
 				if (!this.saveRequested) {
 					timelineStore._clearDirty();
 					this.projectDirty = false;
 				}
 			} catch (error) {
-				this.saveError = error instanceof Error ? error.message : String(error);
+				this.saveError = toUserMessage(error, m.video_editor_save_failed_detail());
 				this.saveConflict = error instanceof CloudVideoProjectConflictError;
 				logger.error('save failed', error);
 				throw error;

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openpost/backend/internal/textutil"
+
 	"github.com/uptrace/bun"
 
 	"github.com/openpost/backend/internal/jobregistry"
@@ -500,12 +502,10 @@ func (s *Service) enqueueMessagingSyncTx(ctx context.Context, tx bun.Tx, account
 	if exists {
 		return nil
 	}
-	job, err := jobregistry.NewJob(jobregistry.TypeMessagesSync, payload, runAt)
-	if err != nil {
-		return err
-	}
-	job.ScopeID = workspaceID
-	_, err = tx.NewInsert().Model(job).On("CONFLICT DO NOTHING").Exec(ctx)
+	_, _, err = jobregistry.Enqueue(ctx, tx, jobregistry.Spec{
+		Type: jobregistry.TypeMessagesSync, Payload: payload, RunAt: runAt,
+		Identity: jobregistry.Identity{ScopeID: workspaceID}, Coalesce: true,
+	})
 	return err
 }
 
@@ -519,11 +519,7 @@ func (s *Service) enqueueSweepTx(ctx context.Context, tx bun.Tx, jobType string,
 	if exists {
 		return nil
 	}
-	job, err := jobregistry.NewJob(jobType, payload, runAt)
-	if err != nil {
-		return err
-	}
-	_, err = tx.NewInsert().Model(job).On("CONFLICT DO NOTHING").Exec(ctx)
+	_, _, err = jobregistry.Enqueue(ctx, tx, jobregistry.Spec{Type: jobType, Payload: payload, RunAt: runAt, Coalesce: true})
 	return err
 }
 
@@ -547,13 +543,9 @@ func (s *Service) enqueueGrowthDiscoveryTx(ctx context.Context, tx bun.Tx, works
 	if exists {
 		return nil
 	}
-	job, err := jobregistry.NewJob(jobregistry.TypeGrowthDiscovery, payload, runAt)
-	if err != nil {
-		return err
-	}
-	job.ScopeID = identity.ScopeID
-	job.DedupeKey = identity.DedupeKey
-	_, err = tx.NewInsert().Model(job).On("CONFLICT DO NOTHING").Exec(ctx)
+	_, _, err = jobregistry.Enqueue(ctx, tx, jobregistry.Spec{
+		Type: jobregistry.TypeGrowthDiscovery, Payload: payload, RunAt: runAt, Identity: identity, Coalesce: true,
+	})
 	return err
 }
 
@@ -679,16 +671,27 @@ func (s *Service) supportForMessaging(account models.SocialAccount, adapter plat
 }
 
 func (s *Service) supportForEngagement(account models.SocialAccount, adapter platform.Adapter) ([]string, []string, string, bool) {
-	e, ok := adapter.(engagementSupporter)
-	if !ok {
-		return nil, nil, "", false
+	var choices []platform.EngagementSupport
+	if comments, ok := adapter.(engagementSupporter); ok {
+		support := comments.EngagementSupport()
+		if support.Enabled {
+			choices = append(choices, support)
+		}
 	}
-	sup := e.EngagementSupport()
-	if !sup.Enabled {
-		return sup.RequiredScopes, nil, sup.Unavailable, false
+	if activity, ok := adapter.(platform.AccountActivityAdapter); ok {
+		for _, feed := range activity.AccountActivitySupport() {
+			choices = append(choices, platform.EngagementSupport{Enabled: true, RequiredScopes: feed.RequiredScopes})
+		}
 	}
-	missing := missingScopes(account.GrantedScopes, sup.RequiredScopes)
-	return sup.RequiredScopes, missing, sup.Unavailable, true
+	for _, support := range choices {
+		if len(missingScopes(account.GrantedScopes, support.RequiredScopes)) == 0 {
+			return support.RequiredScopes, nil, support.Unavailable, true
+		}
+	}
+	if len(choices) > 0 {
+		return choices[0].RequiredScopes, missingScopes(account.GrantedScopes, choices[0].RequiredScopes), choices[0].Unavailable, true
+	}
+	return nil, nil, "", false
 }
 
 func (s *Service) supportForAnalytics(account models.SocialAccount, adapter any) ([]string, []string, string, bool) {
@@ -700,7 +703,7 @@ func (s *Service) supportForAnalytics(account models.SocialAccount, adapter any)
 	supported := sup.Account || sup.Content
 	required := append([]string{}, sup.AccountRequiredScopes...)
 	required = append(required, sup.ContentRequiredScopes...)
-	unavailable := firstNonEmpty(sup.AccountUnavailable, sup.ContentUnavailable)
+	unavailable := textutil.FirstNonEmpty(sup.AccountUnavailable, sup.ContentUnavailable)
 	if !supported {
 		return required, nil, unavailable, false
 	}
@@ -749,11 +752,19 @@ func missingScopes(granted string, required []string) []string {
 	return missing
 }
 
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v)
-		}
+// IsEffectiveEnabledWithDB evaluates admission inside the caller's transaction.
+// Opening a second connection here would hold an extra pooled connection
+// while the caller's transaction is open and would not see its uncommitted writes.
+func (s *Service) IsEffectiveEnabledWithDB(ctx context.Context, db bun.IDB, accountID, feature string) (bool, error) {
+	s.providersMu.RLock()
+	policy := s.planPolicy
+	if scoped, ok := policy.(interface{ WithDB(bun.IDB) PlanPolicy }); ok {
+		policy = scoped.WithDB(db)
 	}
-	return ""
+	scoped := NewService(db, s.providers, policy)
+	for name, source := range s.analyticsSources {
+		scoped.analyticsSources[name] = source
+	}
+	s.providersMu.RUnlock()
+	return scoped.IsEffectiveEnabled(ctx, accountID, feature)
 }

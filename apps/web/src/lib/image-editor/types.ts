@@ -1,5 +1,5 @@
-import type { EditorColorGrade } from '$lib/editor-color-grade/model';
-import type { StockMediaProvenance } from '$lib/stock-media';
+import type { EditorColorGrade } from '#lib/editor-color-grade/model.ts';
+import type { StockMediaProvenance } from '#lib/stock-media.ts';
 
 export const IMAGE_EDITOR_SCHEMA_VERSION = 2 as const;
 export const IMAGE_EDITOR_LIMITS = {
@@ -137,6 +137,23 @@ export interface ImageEditorImageValue {
 	adjustments: ImageEditorImageAdjustments;
 	/** Missing means the legacy Fabric adjustment behavior. New images use the shared GPU grade. */
 	color_grade_version?: 1;
+	lens_effect?: ImageEditorLensEffect;
+	animation?: ImageEditorAnimation;
+}
+
+export interface ImageEditorAnimation {
+	source_frame_count: number;
+	repeat: number;
+	frames: Array<{ source_index: number; duration_ms: number }>;
+}
+
+export interface ImageEditorLensEffect {
+	kind: 'flare' | 'starburst' | 'mist' | 'prism' | 'bokeh';
+	amount: number;
+	threshold: number;
+	size: number;
+	angle: number;
+	blades: number;
 }
 
 export interface ImageEditorShapeValue {
@@ -293,7 +310,7 @@ export interface ImageEditorDocument {
 	brand_kit_id?: string;
 	brand_kit_revision: number;
 	export_defaults: {
-		format: 'png' | 'jpeg' | 'webp';
+		format: 'png' | 'jpeg' | 'webp' | 'gif';
 		quality: number;
 		matte_color: string;
 	};
@@ -399,6 +416,12 @@ export interface ImageEditorBrandFont {
 	license_acknowledged_at?: string;
 }
 
+export interface ImageEditorBrandLogo {
+	id: string;
+	media_id: string;
+	name: string;
+}
+
 export interface ImageEditorEffectPreset {
 	id: string;
 	name: string;
@@ -417,6 +440,7 @@ export interface ImageEditorBrandKit {
 	text_styles: ImageEditorBrandTextStyle[];
 	backgrounds: string[];
 	fonts: ImageEditorBrandFont[];
+	logos: ImageEditorBrandLogo[];
 	updated_at?: string;
 }
 

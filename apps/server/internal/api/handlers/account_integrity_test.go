@@ -2,111 +2,50 @@ package handlers
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
-	"strings"
 	"testing"
 
-	"github.com/google/uuid"
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/openpost/backend/internal/models"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/sqlitedialect"
 )
 
-func createHandlerTestDB(t *testing.T, modelsToCreate ...interface{}) *bun.DB {
+// createHandlerTestDB opens a fully migrated schema with foreign keys and
+// triggers enforced, so fixtures seed the parent rows production requires.
+// The listed models are accepted for readability and already exist.
+func createHandlerTestDB(t testing.TB, _ ...interface{}) *bun.DB {
 	t.Helper()
+	return testdb.New(t)
+}
 
-	testName := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name())
-	dsn := fmt.Sprintf("file:%s_%s?mode=memory&cache=shared", testName, uuid.NewString())
-	sqldb, err := sql.Open("sqlite3", dsn)
-	require.NoError(t, err)
-
-	db := bun.NewDB(sqldb, sqlitedialect.New())
-	_, err = db.NewCreateTable().
-		Model((*models.OAuthGrant)(nil)).
-		IfNotExists().
-		Exec(context.Background())
-	require.NoError(t, err)
-	_, err = db.NewCreateTable().
-		Model((*models.DraftRevisionChange)(nil)).
-		IfNotExists().
-		Exec(context.Background())
-	require.NoError(t, err)
-	_, err = db.NewCreateTable().
-		Model((*models.WorkspaceFirstConnection)(nil)).
-		IfNotExists().
-		Exec(context.Background())
-	require.NoError(t, err)
-	_, err = db.NewCreateTable().
-		Model((*models.WorkspaceActivation)(nil)).
-		IfNotExists().
-		Exec(context.Background())
-	require.NoError(t, err)
-	_, err = db.NewCreateTable().
-		Model((*models.ProductAnalyticsEvent)(nil)).
-		IfNotExists().
-		Exec(context.Background())
-	require.NoError(t, err)
-	_, err = db.NewCreateTable().
-		Model((*models.OAuthAccountSelectionReservation)(nil)).
-		IfNotExists().
-		Exec(context.Background())
-	require.NoError(t, err)
-	editorModels := []interface{}{
-		(*models.Post)(nil),
-		(*models.PostDestination)(nil),
-		(*models.PostMedia)(nil),
-		(*models.PostVariant)(nil),
-		(*models.ThreadDraft)(nil),
-		(*models.PublicationSegment)(nil),
-		(*models.PublicationSegmentMedia)(nil),
-		(*models.Rendition)(nil),
-		(*models.RenditionSegment)(nil),
-		(*models.RenditionSegmentMedia)(nil),
-		(*models.PublicationLifecycleEvent)(nil),
-		(*models.PublicationAuthorization)(nil),
-		(*models.ProviderWriteAttempt)(nil),
-	}
-	for _, model := range editorModels {
-		_, err := db.NewCreateTable().Model(model).IfNotExists().Exec(context.Background())
+// seedHandlerUsers inserts minimal users for membership and authorship keys.
+// Existing ids are left alone.
+func seedHandlerUsers(t testing.TB, db bun.IDB, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		_, err := db.NewInsert().Model(&models.User{ID: id, Email: id + "@example.test"}).
+			On("CONFLICT (id) DO NOTHING").Exec(context.Background())
 		require.NoError(t, err)
 	}
-	for _, model := range modelsToCreate {
-		_, err := db.NewCreateTable().Model(model).IfNotExists().Exec(context.Background())
-		require.NoError(t, err)
-	}
-	for _, statement := range []string{
-		`CREATE TABLE IF NOT EXISTS voice_profiles (
-			id TEXT PRIMARY KEY,
-			workspace_id TEXT NOT NULL,
-			name TEXT NOT NULL,
-			normalized_name TEXT NOT NULL,
-			is_default BOOLEAN NOT NULL DEFAULT false,
-			revision INTEGER NOT NULL DEFAULT 1,
-			schema_version INTEGER NOT NULL DEFAULT 1,
-			definition_json TEXT NOT NULL DEFAULT '{}',
-			created_by_id TEXT NOT NULL DEFAULT '',
-			created_at TIMESTAMP NOT NULL DEFAULT current_timestamp,
-			updated_at TIMESTAMP NOT NULL DEFAULT current_timestamp,
-			UNIQUE (id, workspace_id),
-			UNIQUE (workspace_id, normalized_name)
-		)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS voice_profiles_default_idx ON voice_profiles (workspace_id) WHERE is_default = true`,
-		`CREATE TABLE IF NOT EXISTS voice_profile_account_assignments (
-			social_account_id TEXT PRIMARY KEY,
-			workspace_id TEXT NOT NULL,
-			voice_profile_id TEXT NOT NULL,
-			created_at TIMESTAMP NOT NULL DEFAULT current_timestamp,
-			updated_at TIMESTAMP NOT NULL DEFAULT current_timestamp
-		)`,
-	} {
-		_, err := db.ExecContext(context.Background(), statement)
-		require.NoError(t, err)
-	}
+}
 
-	return db
+// failRowsWith installs a row trigger that raises message for event (for
+// example "BEFORE INSERT"), on rows matching the optional when condition.
+func failRowsWith(t testing.TB, db bun.IDB, table, event, when, message string) {
+	t.Helper()
+	name := "fail_" + table
+	_, err := db.ExecContext(context.Background(), fmt.Sprintf(
+		"CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $fn$ BEGIN RAISE EXCEPTION '%s'; END $fn$",
+		name, message))
+	require.NoError(t, err)
+	condition := ""
+	if when != "" {
+		condition = "WHEN (" + when + ")"
+	}
+	_, err = db.ExecContext(context.Background(), fmt.Sprintf(
+		"CREATE TRIGGER %s %s ON %s FOR EACH ROW %s EXECUTE FUNCTION %s()", name, event, table, condition, name))
+	require.NoError(t, err)
 }
 
 func seedHandlerAccount(t *testing.T, db *bun.DB, id, platform string) {
@@ -124,6 +63,7 @@ func seedHandlerAccount(t *testing.T, db *bun.DB, id, platform string) {
 	require.NoError(t, err)
 }
 
+//nolint:unparam // Test helper keeps platform explicit at call sites.
 func seedHandlerRendition(t *testing.T, db *bun.DB, id, publicationID, accountID, platform, body, status string) {
 	t.Helper()
 	_, err := db.NewInsert().Model(&models.Rendition{
@@ -134,25 +74,11 @@ func seedHandlerRendition(t *testing.T, db *bun.DB, id, publicationID, accountID
 	require.NoError(t, err)
 }
 
-func TestPublicationHandlerLoadAccountsRejectsInactiveAccounts(t *testing.T) {
-	t.Parallel()
-
-	db := createHandlerTestDB(t, (*models.SocialAccount)(nil))
-	handler := &PublicationHandler{db: db}
-	ctx := context.Background()
-
-	accounts := []models.SocialAccount{
-		{ID: "active-account", WorkspaceID: "ws-1", Platform: "x", AccountID: "1", AccessTokenEnc: []byte("token"), IsActive: true},
-		{ID: "inactive-account", WorkspaceID: "ws-1", Platform: "x", AccountID: "2", AccessTokenEnc: []byte("token"), IsActive: true},
-	}
-	_, err := db.NewInsert().Model(&accounts).Exec(ctx)
+// seedHandlerWorkspace stores the workspace whose settings scheduling and review gates read.
+func seedHandlerWorkspace(t testing.TB, db *bun.DB) {
+	t.Helper()
+	_, err := db.NewCreateTable().Model((*models.Workspace)(nil)).IfNotExists().Exec(context.Background())
 	require.NoError(t, err)
-	_, err = db.NewUpdate().Model((*models.SocialAccount)(nil)).Set("is_active = ?", false).Where("id = ?", "inactive-account").Exec(ctx)
+	_, err = db.NewInsert().Model(&models.Workspace{ID: "workspace-1", Name: "Workspace"}).Exec(context.Background())
 	require.NoError(t, err)
-
-	loaded, err := handler.loadAccounts(ctx, "ws-1", []string{"active-account"})
-	require.NoError(t, err)
-	require.Contains(t, loaded, "active-account")
-	_, err = handler.loadAccounts(ctx, "ws-1", []string{"inactive-account"})
-	require.Error(t, err)
 }

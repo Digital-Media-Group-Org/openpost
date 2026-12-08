@@ -2,8 +2,13 @@ package handlers
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"strings"
 
 	"github.com/openpost/backend/internal/api/middleware"
+	"github.com/openpost/backend/internal/models"
+	"github.com/openpost/backend/internal/services/externalapps"
 	"github.com/openpost/backend/internal/services/workspaceaccess"
 	"github.com/uptrace/bun"
 )
@@ -28,6 +33,90 @@ func workspaceDecision(ctx context.Context, db bun.IDB, workspaceID, userID stri
 		return authorizer.AuthorizeStored(ctx, authority, level)
 	}
 	return authorizer.Authorize(ctx, workspaceID, workspaceActor(ctx, userID), level)
+}
+
+// workspaceLevelDenials explains, per level, what the caller lacks.
+var workspaceLevelDenials = map[workspaceaccess.Level]string{
+	workspaceaccess.LevelRead:       errWorkspaceAccessDenied,
+	workspaceaccess.LevelEdit:       "this action needs edit access to this workspace",
+	workspaceaccess.LevelAdminister: "this action needs admin access to this workspace",
+	workspaceaccess.LevelConnect:    "your workspace role cannot connect accounts",
+	workspaceaccess.LevelApprove:    "your workspace role cannot approve posts",
+}
+
+// requireWorkspaceLevel is the one REST and MCP workspace access check. It
+// returns a problem with a stable code: workspace_id_required (400),
+// workspace_access_denied when the caller cannot read the workspace (403),
+// workspace_role_required when it can read but lacks the level (403), or
+// workspace_access_unverified when the check itself failed (500).
+func requireWorkspaceLevel(ctx context.Context, db bun.IDB, workspaceID, userID string, level workspaceaccess.Level) error {
+	workspaceID = strings.TrimSpace(workspaceID)
+	if workspaceID == "" {
+		return newProblem(http.StatusBadRequest, problemWorkspaceIDRequired, errWorkspaceIDRequired)
+	}
+	decision, err := workspaceDecision(ctx, db, workspaceID, userID, level)
+	if err != nil {
+		return newProblem(http.StatusInternalServerError, problemWorkspaceAccessUnverified, errValidateWorkspaceAccess)
+	}
+	if decision.Allowed {
+		return nil
+	}
+	if level != workspaceaccess.LevelRead {
+		readable, readErr := workspaceDecision(ctx, db, workspaceID, userID, workspaceaccess.LevelRead)
+		if readErr != nil {
+			return newProblem(http.StatusInternalServerError, problemWorkspaceAccessUnverified, errValidateWorkspaceAccess)
+		}
+		if readable.Allowed {
+			return newProblem(http.StatusForbidden, problemWorkspaceRoleRequired, workspaceLevelDenials[level])
+		}
+	}
+	return newProblem(http.StatusForbidden, problemWorkspaceAccessDenied, errWorkspaceAccessDenied)
+}
+
+// requireExternalAccountGrants enforces external application account grants
+// for the request's installation. Other credentials pass through.
+func requireExternalAccountGrants(ctx context.Context, db bun.IDB, workspaceID string, accountIDs []string) error {
+	installationID := middleware.GetInstallationID(ctx)
+	if installationID == "" {
+		return nil
+	}
+	err := externalapps.RequireAccounts(ctx, db, installationID, workspaceID, accountIDs)
+	switch {
+	case errors.Is(err, externalapps.ErrAccountNotGranted):
+		return newProblem(http.StatusForbidden, problemAccountNotGranted, externalapps.ErrAccountNotGranted.Error())
+	case err != nil:
+		return newProblem(http.StatusInternalServerError, problemAccountGrantsUnverified, "failed to validate external application account grants")
+	}
+	return nil
+}
+
+// grantedExternalAccountIDs returns the accounts an external application
+// installation may see. It returns nil when the request is not from one.
+func grantedExternalAccountIDs(ctx context.Context, db bun.IDB, workspaceID string, accountIDs []string) (map[string]struct{}, error) {
+	installationID := middleware.GetInstallationID(ctx)
+	if installationID == "" {
+		return nil, nil
+	}
+	granted, err := externalapps.GrantedAccountIDs(ctx, db, installationID, workspaceID, accountIDs)
+	if err != nil {
+		return nil, newProblem(http.StatusInternalServerError, problemAccountGrantsUnverified, "failed to validate external application account grants")
+	}
+	return granted, nil
+}
+
+func socialAccountIDs(accounts []models.SocialAccount) []string {
+	ids := make([]string, 0, len(accounts))
+	for _, account := range accounts {
+		ids = append(ids, account.ID)
+	}
+	return ids
+}
+
+func workspaceEditOrRead(edit bool) workspaceaccess.Level {
+	if edit {
+		return workspaceaccess.LevelEdit
+	}
+	return workspaceaccess.LevelRead
 }
 
 func workspaceReadAllowed(ctx context.Context, db bun.IDB, workspaceID, userID string) (bool, error) {

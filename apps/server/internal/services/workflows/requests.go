@@ -3,6 +3,7 @@ package workflows
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,14 +20,18 @@ import (
 
 const maxResponseDiagnosticHeaderBytes = 256
 
+// maxWorkflowRedirects preserves the historical len(via) >= 5 redirect bound:
+// four redirects are followed and the fifth is refused.
+const maxWorkflowRedirects = 4
+
 var headerNamePattern = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9a-zA-Z-]+$")
 
 func forbiddenHeader(name string) bool {
 	return slices.Contains([]string{"host", "content-length", "connection", "transfer-encoding", "upgrade", "proxy-authorization", "proxy-connection", "te", "trailer"}, strings.ToLower(name))
 }
 func secretHeader(name string) bool {
-	name = strings.ToLower(name)
-	return strings.Contains(name, "authorization") || strings.Contains(name, "cookie") || strings.Contains(name, "token") || strings.Contains(name, "secret") || strings.Contains(name, "api-key") || strings.Contains(name, "apikey")
+	name = strings.ToLower(strings.NewReplacer("-", "", "_", "", ".", "").Replace(name))
+	return strings.Contains(name, "authorization") || strings.Contains(name, "cookie") || strings.Contains(name, "token") || strings.Contains(name, "secret") || strings.Contains(name, "apikey")
 }
 func stringMap(value any) (map[string]string, error) {
 	if value == nil || value == "" {
@@ -57,13 +62,12 @@ func (s *Service) request(ctx context.Context, workspaceID, key string, inputs m
 	if err != nil {
 		return nil, err
 	}
-	address := request.URL
 	client := *s.client
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return errors.New("too many redirects")
-		}
-		if secret != "" && (next.URL.Host != address.Host || next.URL.Scheme != "https") {
+		if err := netguard.SameHostHTTPSRedirectPolicy(next, via, maxWorkflowRedirects, secret != ""); err != nil {
+			if errors.Is(err, netguard.ErrTooManyRedirects) {
+				return errors.New("too many redirects")
+			}
 			return errors.New("credentialed redirects must stay on the same HTTPS host")
 		}
 		return netguard.ValidateURL(next.Context(), next.URL, sourceURLPolicy)
@@ -89,6 +93,9 @@ func requestTimeout(inputs map[string]any) (time.Duration, error) {
 }
 
 func prepareHTTPRequest(ctx context.Context, key string, inputs map[string]any) (*http.Request, error) {
+	if err := validateInlineCredentials(inputs); err != nil {
+		return nil, err
+	}
 	address, err := url.Parse(textInput(inputs, "url"))
 	if err != nil || address.User != nil {
 		return nil, errors.New("enter an HTTP or HTTPS URL without credentials")
@@ -178,8 +185,7 @@ func decodeHTTPResponse(response *http.Response, secret, format string) (map[str
 	}
 	text := string(bytes)
 	if secret != "" {
-		text = strings.ReplaceAll(text, secret, "[redacted]")
-		text = strings.ReplaceAll(text, base64.StdEncoding.EncodeToString([]byte(secret)), "[redacted]")
+		text = redactResponse(text, secret).(string)
 	}
 	var body any = text
 
@@ -213,7 +219,15 @@ func redactResponse(value any, secret string) any {
 	}
 	switch data := value.(type) {
 	case string:
-		return strings.ReplaceAll(strings.ReplaceAll(data, secret, "[redacted]"), base64.StdEncoding.EncodeToString([]byte(secret)), "[redacted]")
+		quoted, _ := json.Marshal(secret)
+		variants := []string{secret, base64.StdEncoding.EncodeToString([]byte(secret)), base64.RawStdEncoding.EncodeToString([]byte(secret)), base64.URLEncoding.EncodeToString([]byte(secret)), url.QueryEscape(secret), url.PathEscape(secret), hex.EncodeToString([]byte(secret)), strings.ToUpper(hex.EncodeToString([]byte(secret))), string(quoted[1 : len(quoted)-1])}
+		slices.SortFunc(variants, func(a, b string) int { return len(b) - len(a) })
+		for _, variant := range variants {
+			if variant != "" {
+				data = strings.ReplaceAll(data, variant, "[redacted]")
+			}
+		}
+		return data
 	case []any:
 		for i, child := range data {
 			data[i] = redactResponse(child, secret)
@@ -229,4 +243,70 @@ func redactResponse(value any, secret string) any {
 	default:
 		return value
 	}
+}
+
+// Credential fields belong to encrypted Connections. Inspect structured HTTP
+// inputs only, leaving ordinary authored text and AI instructions unrestricted.
+func credentialField(name string) bool {
+	name = strings.ToLower(strings.NewReplacer("-", "", "_", "", ".", "").Replace(name))
+	return slices.Contains([]string{"authorization", "password", "passwd", "token", "accesstoken", "refreshtoken", "apikey", "clientsecret", "secret"}, name)
+}
+func hasCredentialField(value any) bool {
+	switch data := value.(type) {
+	case map[string]any:
+		for name, child := range data {
+			if credentialField(name) && child != nil && child != "" {
+				return true
+			}
+			if hasCredentialField(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range data {
+			if hasCredentialField(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+func validateInlineCredentials(inputs map[string]any) error {
+	reject := errors.New("store authentication in Connections instead of the workflow")
+	if address, err := url.Parse(textInput(inputs, "url")); err == nil && (address.User != nil || hasCredentialParameters(address.Query())) {
+		return reject
+	}
+
+	if query, err := stringMap(inputs["query"]); err == nil {
+		for name, value := range query {
+			if credentialField(name) && value != "" {
+				return reject
+			}
+		}
+	}
+	body := textInput(inputs, "body")
+	var value any
+	if json.Unmarshal([]byte(body), &value) == nil {
+		if hasCredentialField(value) {
+			return reject
+		}
+	} else if fields, err := url.ParseQuery(body); err == nil && hasCredentialParameters(fields) {
+		return reject
+	}
+
+	return nil
+}
+
+func hasCredentialParameters(fields url.Values) bool {
+	for name, values := range fields {
+		if !credentialField(name) {
+			continue
+		}
+		for _, value := range values {
+			if value != "" {
+				return true
+			}
+		}
+	}
+	return false
 }

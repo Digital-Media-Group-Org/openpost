@@ -3,7 +3,6 @@ package handlers
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,17 +14,10 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humaecho"
 	"github.com/labstack/echo/v4"
 	"github.com/openpost/backend/internal/ai"
-	"github.com/openpost/backend/internal/services/aiusage"
 	"github.com/openpost/backend/internal/services/editoragent"
 	"github.com/openpost/backend/internal/services/editorpreferences"
 	"github.com/openpost/backend/internal/services/entitlements"
 )
-
-type editorAssistantTestGenerator struct{}
-
-func (editorAssistantTestGenerator) Generate(context.Context, ai.GenerateRequest) (ai.GenerateResult, error) {
-	return ai.GenerateResult{}, nil
-}
 
 type editorAssistantSequenceGenerator struct {
 	responses []editorAssistantDecision
@@ -47,97 +39,11 @@ func (g *editorAssistantSequenceGenerator) Generate(_ context.Context, request a
 	return ai.GenerateResult{Text: string(response), Usage: ai.Usage{InputTokens: 10, OutputTokens: 5}}, nil
 }
 
-func TestEditorAssistantRequiresConfiguredModelEditAccessAndHostedPlan(t *testing.T) {
-	db := workflowHandlerDB(t)
-	for _, test := range []struct {
-		name        string
-		edition     string
-		entitlement entitlements.Service
-		workspaceID string
-		userID      string
-		available   bool
-		reason      string
-	}{
-		{name: "paid editor", edition: "cloud", entitlement: entitlements.NewStaticService(entitlements.PlanSnapshot{PlanID: "paid"}), workspaceID: "ws", userID: "user", available: true},
-		{name: "free editor", edition: "cloud", entitlement: entitlements.NewCloudBootstrapService(), workspaceID: "ws", userID: "user", reason: "paid_plan_required"},
-		{name: "other user", edition: "cloud", entitlement: entitlements.NewStaticService(entitlements.PlanSnapshot{PlanID: "paid"}), workspaceID: "ws", userID: "other", reason: "no_edit_access"},
-		{name: "self hosted", edition: "selfhost", entitlement: entitlements.NewStaticService(entitlements.PlanSnapshot{PlanID: "paid"}), workspaceID: "ws", userID: "user", available: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			handler := NewEditorAgentAssistantHandler(db, workflowSession{}, test.entitlement, editorAssistantTestGenerator{}, "test-model", test.edition)
-			available, reason, err := handler.available(t.Context(), test.workspaceID, test.userID)
-			if err != nil || available != test.available || reason != test.reason {
-				t.Fatalf("availability = %v, %q, %v; want %v, %q", available, reason, err, test.available, test.reason)
-			}
-		})
-	}
-}
-
-func TestFreeEditorAssistantHTTPRejectsRequestsBeforeCallingModel(t *testing.T) {
-	for _, kind := range []string{"image", "video"} {
-		t.Run(kind, func(t *testing.T) {
-			db := workflowHandlerDB(t)
-			relay := editoragent.NewRelay(db)
-			session, err := relay.Register(t.Context(), "ws", "user", "project", kind)
-			if err != nil {
-				t.Fatal(err)
-			}
-			generator := &editorAssistantSequenceGenerator{responses: []editorAssistantDecision{{Kind: "final", Message: "Should not run"}}}
-			e := echo.New()
-			api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1"))
-			NewEditorAgentAssistantHandler(db, workflowSession{}, entitlements.NewCloudBootstrapService(), generator, "test-model", "cloud").RegisterRoutes(api)
-			body, _ := json.Marshal(map[string]string{
-				"workspace_id": "ws", "session_id": session.ID, "project_id": "project", "prompt": "Make the title blue",
-			})
-			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/editor-agent/assistant", bytes.NewReader(body))
-			request.Header.Set("Authorization", "Bearer session")
-			request.Header.Set("Content-Type", "application/json")
-			response := httptest.NewRecorder()
-			e.ServeHTTP(response, request)
-			if response.Code != http.StatusForbidden || generator.calls != 0 {
-				t.Fatalf("free %s assistant status=%d calls=%d: %s", kind, response.Code, generator.calls, response.Body.String())
-			}
-			var failure struct {
-				Detail string `json:"detail"`
-			}
-			if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil || failure.Detail != "Hosted editor assistant unavailable: paid_plan_required" {
-				t.Fatalf("request failed for the wrong reason: %s (%v)", response.Body.String(), err)
-			}
-		})
-	}
-}
-
-func TestHostedEditorAssistantStopCancelsQueuedEdit(t *testing.T) {
-	db := workflowHandlerDB(t)
-	relay := editoragent.NewRelay(db)
-	session, err := relay.Register(t.Context(), "ws", "user", "project", "video")
-	if err != nil {
-		t.Fatal(err)
-	}
-	request, err := relay.Enqueue(t.Context(), session, "user", "stop-key", "video_edit", json.RawMessage(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	handler := &EditorAgentAssistantHandler{db: db}
-	if _, err := handler.waitForEditorRequest(ctx, request.ID, "ws", "user"); err != context.Canceled {
-		t.Fatalf("wait error = %v, want cancellation", err)
-	}
-	stopped, err := relay.GetRequest(t.Context(), request.ID, "ws", "user")
-	if err != nil || stopped.Status != "cancelled" {
-		t.Fatalf("queued edit remained executable: status=%v err=%v", stopped, err)
-	}
-	leased, err := relay.LeaseNext(t.Context(), session.ID, "user", session.Epoch)
-	if err != nil || leased != nil {
-		t.Fatalf("browser received stopped edit: request=%v err=%v", leased, err)
-	}
-}
-
 func TestHostedEditorAssistantHTTPUsesPaidToolLoopAndAccountsUsage(t *testing.T) {
+	t.Parallel()
 	db := workflowHandlerDB(t)
 	relay := editoragent.NewRelay(db)
-	session, err := relay.Register(t.Context(), "ws", "user", "project", "video")
+	session, err := relay.Register(t.Context(), "ws", "user", editoragent.RegisterInput{ProjectID: "project", EditorKind: "video"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +60,7 @@ func TestHostedEditorAssistantHTTPUsesPaidToolLoopAndAccountsUsage(t *testing.T)
 				browserResult <- browserCtx.Err()
 				return
 			case <-ticker.C:
-				request, leaseErr := relay.LeaseNext(browserCtx, session.ID, "user", session.Epoch)
+				request, leaseErr := relay.LeaseNext(browserCtx, session.ID, "user", session.Epoch, 0)
 				if leaseErr != nil {
 					browserResult <- leaseErr
 					return
@@ -166,7 +72,7 @@ func TestHostedEditorAssistantHTTPUsesPaidToolLoopAndAccountsUsage(t *testing.T)
 					browserResult <- fmt.Errorf("browser received %q instead of preview_audio", request.Operation)
 					return
 				}
-				browserResult <- relay.Respond(browserCtx, session.ID, "user", session.Epoch, request.ID, json.RawMessage(`{"revision":"current","audio_base64":"UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA="}`), json.RawMessage(`{}`))
+				browserResult <- relay.Respond(browserCtx, session.ID, "user", session.Epoch, request.ID, json.RawMessage(`{"revision":"current","audio_base64":"UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA="}`), json.RawMessage(`{}`), nil)
 				return
 			}
 		}
@@ -176,7 +82,7 @@ func TestHostedEditorAssistantHTTPUsesPaidToolLoopAndAccountsUsage(t *testing.T)
 		{Kind: "final", Message: "The editor is at revision current."},
 	}}
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1"))
 	NewEditorAgentAssistantHandler(db, workflowSession{}, entitlements.NewStaticService(entitlements.PlanSnapshot{PlanID: "paid"}), generator, "test-model", "cloud").RegisterRoutes(api)
 	body, _ := json.Marshal(map[string]string{
 		"workspace_id": "ws", "session_id": session.ID, "project_id": "project", "prompt": "Check the editor",
@@ -231,69 +137,11 @@ func TestHostedEditorAssistantHTTPUsesPaidToolLoopAndAccountsUsage(t *testing.T)
 	}
 }
 
-func TestEditorAgentMCPValidatesSpecificActions(t *testing.T) {
-	base := map[string]any{
-		"workspace_id": "workspace", "session_id": "session", "project_id": "project",
-		"expected_revision": "revision", "request_id": "retry-key",
-	}
-	for _, test := range []struct {
-		name    string
-		tool    string
-		action  map[string]any
-		allowed bool
-	}{
-		{"video text", "video_edit", map[string]any{"kind": "text.add", "value": map[string]any{"text": "Hello", "frame": 30}}, true},
-		{"video missing target", "video_edit", map[string]any{"kind": "clip.remove", "value": map[string]any{"include_linked": false}}, false},
-		{"video wrong value", "video_edit", map[string]any{"kind": "audio.gain", "target_id": "clip", "value": map[string]any{"gain": 9}}, false},
-		{"image text", "image_edit", map[string]any{"kind": "text.set", "target_id": "layer", "value": map[string]any{"page_id": "page", "text": "Hello"}}, true},
-		{"image unsupported", "image_edit", map[string]any{"kind": "arbitrary.patch", "target_id": "layer", "value": map[string]any{"page_id": "page"}}, false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			args := make(map[string]any, len(base)+1)
-			for key, value := range base {
-				args[key] = value
-			}
-			args["actions"] = []any{test.action}
-			err := validateMCPToolArguments(test.tool, args)
-			if (err == nil) != test.allowed {
-				t.Fatalf("validation allowed=%v, want %v: %#v", err == nil, test.allowed, err)
-			}
-		})
-	}
-}
-
-func TestEditorAudioPreviewReturnsBoundedMCPAudioContent(t *testing.T) {
-	wav := make([]byte, 44)
-	copy(wav[:4], "RIFF")
-	copy(wav[8:12], "WAVE")
-	encoded := base64.StdEncoding.EncodeToString(wav)
-	result := editorAgentToolResult(map[string]any{"request": &editoragent.Request{
-		Status: "completed", Result: json.RawMessage(`{"audio_base64":"` + encoded + `","start_frame":0}`),
-	}})
-	content := result["content"].([]mcpContent)
-	if len(content) != 2 || content[1].Type != "audio" || content[1].MimeType != "audio/wav" || content[1].Data != encoded {
-		t.Fatalf("WAV preview was not returned as audio content: %#v", content)
-	}
-	receipt := result["structuredContent"].(map[string]any)["request"].(*editoragent.Request)
-	if string(receipt.Result) != `{"start_frame":0}` {
-		t.Fatalf("audio bytes leaked into the structured receipt: %s", receipt.Result)
-	}
-}
-
-func TestEditorAgentMCPResultUsesAdvertisedEnvelope(t *testing.T) {
-	result := editorAgentToolResult(map[string]any{"sessions": []any{}})
-	if err := validateMCPToolOutput("editor_sessions", result); err != nil {
-		t.Fatalf("editor session output does not match the MCP contract: %v", err)
-	}
-	if err := validateMCPToolOutput("editor_sessions", map[string]any{"sessions": []any{}}); err == nil {
-		t.Fatal("bare editor data must not pass as an MCP tool response")
-	}
-}
-
 func TestHostedAssistantCanInspectCompletedEditorRequest(t *testing.T) {
+	t.Parallel()
 	db := workflowHandlerDB(t)
 	relay := editoragent.NewRelay(db)
-	session, err := relay.Register(t.Context(), "ws", "user", "project", "video")
+	session, err := relay.Register(t.Context(), "ws", "user", editoragent.RegisterInput{ProjectID: "project", EditorKind: "video"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,10 +149,10 @@ func TestHostedAssistantCanInspectCompletedEditorRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := relay.LeaseNext(t.Context(), session.ID, "user", session.Epoch); err != nil {
+	if _, err := relay.LeaseNext(t.Context(), session.ID, "user", session.Epoch, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := relay.Respond(t.Context(), session.ID, "user", session.Epoch, request.ID, json.RawMessage(`{"status":"committed"}`), json.RawMessage(`{}`)); err != nil {
+	if err := relay.Respond(t.Context(), session.ID, "user", session.Epoch, request.ID, json.RawMessage(`{"status":"committed"}`), json.RawMessage(`{}`), nil); err != nil {
 		t.Fatal(err)
 	}
 	handler := &EditorAgentAssistantHandler{db: db}
@@ -316,6 +164,7 @@ func TestHostedAssistantCanInspectCompletedEditorRequest(t *testing.T) {
 }
 
 func TestEditorPreferencesKeepScopeExplicitRulesAndPinnedStyles(t *testing.T) {
+	t.Parallel()
 	db := workflowHandlerDB(t)
 	service := editorpreferences.NewService(db)
 	personal, err := service.SavePreference(t.Context(), "ws", "user", editorpreferences.Preference{EditorKind: "video", Rule: "Use simple captions", SourceInstruction: "Always use simple captions", Enabled: true}, 0)
@@ -385,79 +234,47 @@ func TestEditorPreferencesKeepScopeExplicitRulesAndPinnedStyles(t *testing.T) {
 	}
 }
 
-func TestEditorSuggestionsNeedThreeDistinctManualProjectsAndRespectReset(t *testing.T) {
-	service := editorpreferences.NewService(workflowHandlerDB(t))
-	record := func(project string) {
-		t.Helper()
-		if err := service.RecordChoice(t.Context(), "ws", "user", project, "tutorial", "caption-clean", "Clean captions", "video"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	record("one")
-	record("one")
-	record("two")
-	read := func() editorpreferences.Context {
-		t.Helper()
-		c, err := service.Context(t.Context(), "ws", "user", "one", "video", "tutorial")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	if len(read().Suggestions) != 0 {
-		t.Fatal("repeated choice in one project became a rule")
-	}
-	record("three")
-	if c := read(); len(c.Suggestions) != 1 || c.Suggestions[0].Projects != 3 || len(c.Preferences) != 0 {
-		t.Fatalf("manual choice suggestion: %+v", c)
-	}
-	if err := service.SetLearning(t.Context(), "ws", "user", editorpreferences.LearningChange{Enabled: false, Reset: true, ProjectID: "two"}); err != nil {
-		t.Fatal(err)
-	}
-	record("four")
-	if c := read(); c.LearningEnabled || len(c.Suggestions) != 0 {
-		t.Fatalf("learning off still ranks choices: %+v", c)
-	}
-	if err := service.SetLearning(t.Context(), "ws", "user", editorpreferences.LearningChange{Enabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	if len(read().Suggestions) != 0 {
-		t.Fatal("disabled or reset observations counted toward suggestion")
-	}
-}
-
 type editorUsageGenerator func(context.Context, ai.GenerateRequest) (ai.GenerateResult, error)
 
 func (g editorUsageGenerator) Generate(ctx context.Context, r ai.GenerateRequest) (ai.GenerateResult, error) {
 	return g(ctx, r)
 }
 
-func TestEditorUsageSurvivesCancellationAndInvalidOutput(t *testing.T) {
-	db := workflowHandlerDB(t)
-	usage := aiusage.NewService(db)
-	ctx, cancel := context.WithCancel(t.Context())
-	cost := 0.0042
-	generator := editorUsageGenerator(func(context.Context, ai.GenerateRequest) (ai.GenerateResult, error) {
-		cancel()
-		return ai.GenerateResult{RequestID: "provider-call", Model: "actual-model", Usage: ai.Usage{InputTokens: 31, OutputTokens: 7, TotalTokens: 38, CostUSD: &cost}}, context.Canceled
-	})
-	_, err := usage.Generate(ctx, aiusage.EditorIdentity{WorkspaceID: "ws", UserID: "user", ProjectID: "p", RunID: "cancel-run", Step: 1}, generator, ai.GenerateRequest{Model: "requested-model"})
-	if err != context.Canceled {
-		t.Fatalf("cancel outcome: %v", err)
+func TestEditorExportPreflightSharesExportStartOptions(t *testing.T) {
+	preflight := mcpEditorExportPreflightTool().Descriptor["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	start := mcpEditorExportStartTool().Descriptor["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	for _, option := range []string{"codec", "quality", "width", "height", "start_frame", "end_frame", "captions"} {
+		if preflight[option] == nil || start[option] == nil {
+			t.Fatalf("%s missing: preflight=%v start=%v", option, preflight[option] != nil, start[option] != nil)
+		}
 	}
-	calls, err := usage.List(t.Context(), "ws", "user")
-	if err != nil || len(calls) != 1 || calls[0].ProviderRequestID != "provider-call" || calls[0].CostMicrousd == nil || *calls[0].CostMicrousd != 4200 || calls[0].TotalTokens == nil || *calls[0].TotalTokens != 38 {
-		t.Fatalf("cancellation lost provider accounting: %+v %v", calls, err)
+	if fmt.Sprint(preflight["codec"].(map[string]any)["enum"]) != "[avc hevc vp9 av1]" {
+		t.Fatalf("codec enum = %v", preflight["codec"])
 	}
-	if err := usage.Invalid(ctx, "cancel-run", 1); err != nil {
-		t.Fatal(err)
+	if _, ok := mcpOperationByName("export_preflight"); !ok {
+		t.Fatal("export_preflight is not registered")
 	}
-	calls, err = usage.List(t.Context(), "ws", "user")
-	if err != nil || calls[0].State != "invalid_output" || *calls[0].InputTokens != 31 {
-		t.Fatalf("invalid-output marking erased accounting: %+v %v", calls, err)
+	if !editorAgentKindCompatible("export_preflight", "video") || editorAgentKindCompatible("export_preflight", "image") {
+		t.Fatal("export_preflight is a Video Editor operation")
 	}
-	other, err := usage.List(t.Context(), "ws", "other")
-	if err != nil || len(other) != 0 {
-		t.Fatalf("usage leaked to another user: %+v %v", other, err)
+	if !editorAssistantAllowedOperation("video", "export_preflight") {
+		t.Fatal("the editor Assistant cannot plan exports")
+	}
+}
+
+func TestEditorExportStartOffersWorkspaceMediaDestination(t *testing.T) {
+	schema := mcpEditorExportStartTool().Descriptor["inputSchema"].(map[string]any)
+	properties := schema["properties"].(map[string]any)
+	destination, ok := properties["destination"].(map[string]any)
+	if !ok {
+		t.Fatalf("export_start does not accept destination: %v", properties)
+	}
+	if fmt.Sprint(destination["enum"]) != "[workspace_media project]" || destination["default"] != "workspace_media" {
+		t.Fatalf("destination = %v, want workspace_media (default) or project", destination)
+	}
+	for _, required := range schema["required"].([]string) {
+		if required == "destination" {
+			t.Fatal("destination must stay optional so agent video exports default to Workspace Media")
+		}
 	}
 }

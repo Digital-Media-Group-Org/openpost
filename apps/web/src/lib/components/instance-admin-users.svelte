@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { readQueryErrorMessage } from '$lib/query/error-message';
+	import { toUserMessage } from '#lib/errors.ts';
+	import { readQueryErrorMessage } from '#lib/query/error-message.ts';
 	import { onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
 	import {
@@ -9,30 +10,35 @@
 		type Updater,
 		type VisibilityState
 	} from '@tanstack/table-core';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import type { components } from '$lib/api/types';
-	import { client } from '$lib/api/client';
-	import EmptyState from '$lib/components/empty-state.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import InstanceUserActionCell from '$lib/components/instance-user-action-cell.svelte';
-	import InstanceUserDateCell from '$lib/components/instance-user-date-cell.svelte';
-	import InstanceUserIdentityCell from '$lib/components/instance-user-identity-cell.svelte';
-	import InstanceUserMetricsCell from '$lib/components/instance-user-metrics-cell.svelte';
-	import InstanceUserPlanCell from '$lib/components/instance-user-plan-cell.svelte';
-	import InstanceUserRoleCell from '$lib/components/instance-user-role-cell.svelte';
-	import InstanceUserSortHeader from '$lib/components/instance-user-sort-header.svelte';
-	import InstanceUserPlanDialog from '$lib/components/instance-user-plan-dialog.svelte';
-	import PageLoading from '$lib/components/page-loading.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { createSvelteTable, FlexRender, renderComponent } from '$lib/components/ui/data-table';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import * as Pagination from '$lib/components/ui/pagination';
-	import * as Table from '$lib/components/ui/table';
-	import { getLocaleTag } from '$lib/i18n';
-	import { m } from '$lib/paraglide/messages';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import type { components } from '#lib/api/types.js';
+	import { client } from '#lib/api/client.ts';
+	import EmptyState from '#lib/components/empty-state.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import InstanceUserActionCell from '#lib/components/instance-user-action-cell.svelte';
+	import InstanceUserDateCell from '#lib/components/instance-user-date-cell.svelte';
+	import InstanceUserIdentityCell from '#lib/components/instance-user-identity-cell.svelte';
+	import InstanceUserMetricsCell from '#lib/components/instance-user-metrics-cell.svelte';
+	import InstanceUserPlanCell from '#lib/components/instance-user-plan-cell.svelte';
+	import InstanceUserRoleCell from '#lib/components/instance-user-role-cell.svelte';
+	import InstanceUserSortHeader from '#lib/components/instance-user-sort-header.svelte';
+	import InstanceUserPlanDialog from '#lib/components/instance-user-plan-dialog.svelte';
+	import PageLoading from '#lib/components/page-loading.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import {
+		createSvelteTable,
+		FlexRender,
+		renderComponent
+	} from '#lib/components/ui/data-table/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import * as Pagination from '#lib/components/ui/pagination/index.ts';
+	import * as Table from '#lib/components/ui/table/index.ts';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { writeClipboardText } from '#lib/clipboard.ts';
 	import { createQuery } from '@tanstack/svelte-query';
 	import {
 		adminQueryKeys,
@@ -41,13 +47,13 @@
 		OpenPostQueryError,
 		organizationQueryKeys
 	} from '@openpost/query-catalog';
-	import { adminQueryAPI } from '$lib/query/admin';
-	import { queryClient } from '$lib/query/client';
-	import { auth } from '$lib/stores/auth';
+	import { adminQueryAPI } from '#lib/query/admin.ts';
+	import { queryClient } from '#lib/query/client.ts';
+	import { auth } from '#lib/stores/auth.ts';
 	import {
 		registerSettingsInitialLoad,
 		SETTINGS_INITIAL_LOAD_PARTICIPANT
-	} from '$lib/settings-initial-load.svelte';
+	} from '#lib/settings-initial-load.svelte.ts';
 
 	type InstanceUser = components['schemas']['InstanceUserResponse'];
 	type InstanceUserSort =
@@ -375,10 +381,10 @@
 			impersonationExpiresAt = data.expires_at;
 		} catch (cause) {
 			if (isCurrentRequest()) {
-				impersonationError =
-					cause instanceof Error
-						? cause.message
-						: m.settings_instance_impersonation_create_failed();
+				impersonationError = toUserMessage(
+					cause,
+					m.settings_instance_impersonation_create_failed()
+				);
 			}
 		} finally {
 			if (isCurrentRequest()) impersonationBusyUserID = '';
@@ -400,7 +406,7 @@
 	async function copyImpersonationLink() {
 		if (!impersonationURL) return;
 		try {
-			await navigator.clipboard.writeText(impersonationURL);
+			await writeClipboardText(impersonationURL);
 			impersonationCopied = true;
 			impersonationError = '';
 		} catch {
@@ -448,7 +454,7 @@
 			<div class="relative min-w-48 flex-1 sm:max-w-sm">
 				<ThemeIcon
 					role="search"
-					class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+					class="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
 				/>
 				<Input
 					value={searchInput}
@@ -456,7 +462,7 @@
 					placeholder={m.settings_instance_search_users()}
 					aria-label={m.settings_instance_search_users()}
 					maxlength={200}
-					class="pl-9"
+					class="ps-9"
 					onkeydown={(event) => {
 						if (event.key === 'Enter' && !event.isComposing) {
 							event.preventDefault();
@@ -467,7 +473,7 @@
 			</div>
 			<Button type="submit" variant="outline" disabled={usersLoading}>
 				{#if usersLoading && users}
-					<ProtectedIcon icon="loading" class="animate-spin" />
+					<ProtectedIcon icon="loading" class="animate-spin motion-reduce:animate-none" />
 				{/if}
 				{m.settings_instance_search()}
 			</Button>
@@ -534,7 +540,7 @@
 									<Table.Head
 										colspan={header.colSpan}
 										class={header.column.id === 'actions'
-											? 'sticky right-0 z-10 border-l bg-muted/95 px-3'
+											? 'sticky end-0 z-10 border-s bg-muted/95 px-3'
 											: 'px-3'}
 									>
 										{#if !header.isPlaceholder}
@@ -554,7 +560,7 @@
 								{#each row.getVisibleCells() as cell (cell.id)}
 									<Table.Cell
 										class={cell.column.id === 'actions'
-											? 'sticky right-0 border-l bg-background px-3 group-hover:bg-muted/50'
+											? 'sticky end-0 border-s bg-background px-3 group-hover:bg-muted/50'
 											: 'px-3 py-3'}
 									>
 										<FlexRender content={cell.column.columnDef.cell} context={cell.getContext()} />
@@ -647,7 +653,7 @@
 
 		{#if impersonationBusyUserID}
 			<div class="flex min-h-24 items-center justify-center gap-2 text-sm text-muted-foreground">
-				<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+				<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
 				{m.settings_instance_impersonation_creating()}
 			</div>
 		{:else if impersonationError && !impersonationURL}

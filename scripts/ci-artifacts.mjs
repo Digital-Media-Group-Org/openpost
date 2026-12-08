@@ -46,7 +46,7 @@ export function resolveRunArtifact({ repository, runId, prefix }) {
       "--jq",
       ".artifacts[] | @json",
     ],
-    { stdout: "pipe", stderr: "pipe" },
+    { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
   );
   if (result.exitCode !== 0) {
     throw new Error(`could not list workflow artifacts: ${result.stderr.toString().trim()}`);

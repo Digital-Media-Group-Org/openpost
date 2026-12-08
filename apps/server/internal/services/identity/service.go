@@ -20,6 +20,7 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/google/uuid"
+	"github.com/openpost/backend/internal/database"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/netguard"
 	"github.com/openpost/backend/internal/services/credentialguard"
@@ -84,9 +85,13 @@ type Config struct {
 	Environment           EnvironmentProviderConfig
 	FirstParty            []EnvironmentProviderConfig
 	RegistrationsDisabled bool
-	WaitlistEnabled       bool
-	RequireExplicitSignup bool
-	DefaultAssuranceAge   time.Duration
+	// RegistrationsClosedByDefault keeps first sign-in accounts from
+	// configured single sign-on providers allowed when registration is closed
+	// only by the self-hosted default.
+	RegistrationsClosedByDefault bool
+	WaitlistEnabled              bool
+	RequireExplicitSignup        bool
+	DefaultAssuranceAge          time.Duration
 }
 
 type Service struct {
@@ -695,7 +700,7 @@ func (s *Service) linkIdentity(
 		LastLoginAt: now,
 	}
 	if _, err := s.db.NewInsert().Model(identity).Exec(ctx); err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+		if database.IsUniqueViolation(err) {
 			return ErrIdentityCollision
 		}
 		return err
@@ -736,7 +741,7 @@ func (s *Service) ensureJITEmailAvailable(ctx context.Context, email string) err
 	}
 	exists, err := s.db.NewSelect().
 		Model((*models.User)(nil)).
-		Where("LOWER(email) = ?", email).
+		Where("email = ?", email).
 		Exists(ctx)
 	if err != nil {
 		return err
@@ -877,7 +882,7 @@ func (s *Service) removePasskeyInTx(ctx context.Context, tx bun.Tx, userID, pass
 
 type credentialFallbacks struct {
 	identityCount  int
-	passkeyCount   int
+	passkeyCount   int64
 	passwordUsable bool
 }
 
@@ -977,7 +982,8 @@ func activeIdentityCount(ctx context.Context, db bun.IDB, userID, excludedIdenti
 	if excludedIdentityID = strings.TrimSpace(excludedIdentityID); excludedIdentityID != "" {
 		query = query.Where("identity.id <> ?", excludedIdentityID)
 	}
-	return query.Count(ctx)
+	count, err := query.Count(ctx)
+	return int(count), err
 }
 
 func usablePasswordCredential(ctx context.Context, db bun.IDB, user *models.User) (bool, error) {
@@ -1004,14 +1010,15 @@ func (s *Service) insertJITUser(
 	if err != nil {
 		return err
 	}
-	if s.config.RegistrationsDisabled && userCount > 0 {
+	ssoProvisioning := provider.Source != "first_party" && s.config.RegistrationsClosedByDefault
+	if s.config.RegistrationsDisabled && userCount > 0 && !ssoProvisioning {
 		return ErrRegistrationsClosed
 	}
 	if provider.Source == "first_party" && userCount == 0 {
 		user.IsAdmin = true
 	}
 	if _, err := tx.NewInsert().Model(user).Exec(ctx); err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+		if database.IsUniqueViolation(err) {
 			return ErrEmailConflict
 		}
 		return err
@@ -1045,7 +1052,7 @@ func (s *Service) availableUsername(ctx context.Context, base, stableID string) 
 	for attempt := 0; attempt < 100; attempt++ {
 		candidate := usernames.Candidate(base, stableID, attempt)
 		exists, err := s.db.NewSelect().Model((*models.User)(nil)).
-			Where("LOWER(username) = ?", candidate).
+			Where("username = ?", candidate).
 			Exists(ctx)
 		if err != nil {
 			return "", err

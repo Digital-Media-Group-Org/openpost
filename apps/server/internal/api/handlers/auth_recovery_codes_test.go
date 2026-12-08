@@ -64,7 +64,7 @@ func TestTOTPRecoveryCodeLifecycle(t *testing.T) {
 		false,
 	)
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	handler.Login(api)
 	handler.VerifyRecoveryCodeLogin(api)
 	handler.BeginTOTPSetup(api)
@@ -87,6 +87,18 @@ func TestTOTPRecoveryCodeLifecycle(t *testing.T) {
 	require.NoError(t, json.Unmarshal(setup.Body.Bytes(), &setupBody.Body))
 	require.NotEmpty(t, setupBody.Body.ChallengeID)
 	require.NotEmpty(t, setupBody.Body.ManualEntryKey)
+	var setupChallenge models.AuthChallenge
+	require.NoError(t, db.NewSelect().Model(&setupChallenge).Where("id = ?", setupBody.Body.ChallengeID).Scan(ctx))
+	require.NotContains(t, setupChallenge.Payload, setupBody.Body.ManualEntryKey)
+	var setupPayload totpSetupPayload
+	require.NoError(t, json.Unmarshal([]byte(setupChallenge.Payload), &setupPayload))
+	require.Empty(t, setupPayload.Secret)
+	require.NotEmpty(t, setupPayload.SecretEncrypted)
+	secretBytes, err := base64.StdEncoding.DecodeString(setupPayload.SecretEncrypted)
+	require.NoError(t, err)
+	setupSecret, err := crypto.NewTokenEncryptor("test-encryption-secret").Decrypt(secretBytes)
+	require.NoError(t, err)
+	require.Equal(t, setupBody.Body.ManualEntryKey, setupSecret)
 	setupURI, err := url.Parse(setupBody.Body.OTPAuthURL)
 	if err != nil {
 		t.Fatal("authenticator setup URI must be parseable")
@@ -269,6 +281,7 @@ func TestLoginMFAMethodsOnlyAdvertisesAnUnusedRecoveryCode(t *testing.T) {
 	handler := NewAuthHandler(db, nil, nil, nil, nil, false)
 	ctx := context.Background()
 	user := &models.User{ID: "user-1", TOTPSecretEnc: []byte("encrypted")}
+	seedHandlerUsers(t, db, user.ID)
 
 	methods, err := handler.loginMFAMethods(ctx, user)
 	require.NoError(t, err)
@@ -284,7 +297,7 @@ func TestLoginMFAMethodsOnlyAdvertisesAnUnusedRecoveryCode(t *testing.T) {
 	require.Equal(t, []string{mfaMethodTOTP, mfaMethodRecoveryCode}, methods)
 
 	for _, code := range set.Codes {
-		consumed, consumeErr := handler.mfaRecovery.Consume(ctx, user.ID, code, time.Now().UTC())
+		consumed, consumeErr := handler.mfaRecovery.ConsumeWithDB(ctx, db, user.ID, code, time.Now().UTC())
 		require.NoError(t, consumeErr)
 		require.True(t, consumed)
 	}

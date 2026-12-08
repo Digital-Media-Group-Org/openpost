@@ -4,17 +4,17 @@ import (
 	"context"
 	"testing"
 
-	"github.com/openpost/backend/internal/database"
 	"github.com/openpost/backend/internal/models"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 )
 
 func TestGrantInstanceAdminPromotesExistingAccount(t *testing.T) {
 	ctx := context.Background()
-	db, err := database.InitDBWithDriver("sqlite", "file:"+t.Name()+"?mode=memory&cache=private")
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	require.NoError(t, database.CreateSchema(db))
+	db := testdb.New(t)
+
+	_, err := grantInstanceAdmin(ctx, db, "   ")
+	require.ErrorContains(t, err, "requires --email")
 
 	insertUser := func(t *testing.T, email string, isAdmin bool) {
 		t.Helper()
@@ -48,12 +48,11 @@ func TestGrantInstanceAdminPromotesExistingAccount(t *testing.T) {
 	require.ErrorContains(t, err, "no account found")
 }
 
-func TestGrantInstanceAdminRequiresAnEmail(t *testing.T) {
-	db, err := database.InitDBWithDriver("sqlite", "file:"+t.Name()+"?mode=memory&cache=private")
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	require.NoError(t, database.CreateSchema(db))
+func TestProcessCommandRejectsUnknownOrAmbiguousArguments(t *testing.T) {
+	t.Parallel()
 
-	_, err = grantInstanceAdmin(context.Background(), db, "   ")
-	require.ErrorContains(t, err, "requires --email")
+	for _, args := range [][]string{{"server"}, {"web", "worker"}, {"grant-admin"}, {"grant-admin", "--email"}, {"grant-admin", "--email", ""}, {"grant-admin", "operator@example.test"}} {
+		_, err := parseProcessCommand(args)
+		require.ErrorContains(t, err, "usage: openpost")
+	}
 }

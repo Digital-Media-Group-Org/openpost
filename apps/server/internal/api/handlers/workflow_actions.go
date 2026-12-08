@@ -10,6 +10,7 @@ import (
 
 	"github.com/openpost/backend/internal/idempotency"
 	analyticsservice "github.com/openpost/backend/internal/services/analytics"
+	"github.com/openpost/backend/internal/services/engagement"
 	"github.com/openpost/backend/internal/services/providerreadiness"
 	"github.com/openpost/backend/internal/services/publicationauth"
 	"github.com/openpost/backend/internal/services/publicationbuilder"
@@ -18,6 +19,7 @@ import (
 )
 
 type workflowActions struct {
+	engagement   *engagement.Service
 	publications *PublicationHandler
 	builds       *PublicationBuildHandler
 	analytics    *analyticsservice.Service
@@ -26,9 +28,16 @@ type workflowActions struct {
 func (a workflowActions) Execute(ctx context.Context, input workflows.EffectRequest) (workflows.EffectResult, error) {
 	ctx = workspaceaccess.WithStoredAuthority(ctx, input.Authority)
 	ctx = publicationauth.WithActor(ctx, publicationauth.Actor{Origin: publicationauth.OriginWorker, UserID: input.Authority.UserID})
-	decision, err := workspaceaccess.NewAuthorizer(a.publications.db).AuthorizeStored(ctx, input.Authority, workspaceaccess.LevelAdminister)
+	level := workspaceaccess.LevelAdminister
+	if input.Kind == workflows.KindApproval {
+		level = workspaceaccess.LevelApprove
+	}
+	decision, err := workspaceaccess.NewAuthorizer(a.publications.db).AuthorizeStored(ctx, input.Authority, level)
 	if err != nil || !decision.Allowed {
 		return workflows.EffectResult{}, workflows.ErrAccess
+	}
+	if input.Test && input.Kind != workflows.KindBuild {
+		return workflows.EffectResult{}, errors.New("use a workflow run to test publication actions")
 	}
 	var output map[string]any
 	switch input.Kind {
@@ -40,6 +49,8 @@ func (a workflowActions) Execute(ctx context.Context, input workflows.EffectRequ
 		output, err = a.approval(ctx, input)
 	case workflows.KindSchedule:
 		output, err = a.schedule(ctx, input)
+	case workflows.KindCommentReply, workflows.KindPrivateReply, workflows.KindCommentHandoff:
+		return a.commentReply(ctx, input)
 	case workflows.KindReply:
 		output, err = a.reply(ctx, input)
 	case workflows.KindMetrics:
@@ -94,7 +105,7 @@ func workflowReceipt(input workflows.EffectRequest, operation string) idempotenc
 	return idempotency.Request{PrincipalID: "user:" + input.Authority.UserID, WorkspaceID: input.Authority.WorkspaceID, OperationID: "workflow-" + operation, Key: input.RunID + ":" + input.StepID, HTTPStatus: 200, ExpiresAt: input.ExpiresAt}
 }
 func (a workflowActions) draft(ctx context.Context, input workflows.EffectRequest) (map[string]any, error) {
-	commands := a.publications.publicationApplicationForTesting()
+	commands := a.publications.publicationApplication()
 	body := CreatePublicationBody{WorkspaceID: input.Authority.WorkspaceID, Title: workflowText(input.Inputs, "title"), SourceText: workflowText(input.Inputs, "text"), SourceURL: workflowText(input.Inputs, "url"), SocialAccountIDs: workflowAccounts(input.Inputs), SocialSetID: workflowText(input.Inputs, "social_set_id"), CreationPreset: "post", ContentProfile: "text", Metadata: map[string]any{"workflow_run_id": input.RunID, "workflow_step_id": input.StepID}}
 	publication, err := commands.CreateFromWorkflow(ctx, input.Authority.UserID, body, workflowReceipt(input, "create-draft"))
 	if err != nil {
@@ -137,7 +148,7 @@ func (a workflowActions) schedule(ctx context.Context, input workflows.EffectReq
 	if err != nil {
 		return nil, errors.New("choose a valid schedule delay")
 	}
-	commands := a.publications.publicationApplicationForTesting()
+	commands := a.publications.publicationApplication()
 	receipt := workflowReceipt(input, "schedule")
 	_, receipt, err = commands.prepareEnqueueIdempotency(ctx, input.Authority.UserID, id, revision+1, providerreadiness.ExecutionIntentProduction, receipt)
 	if err != nil {
@@ -219,7 +230,7 @@ func (a workflowActions) build(ctx context.Context, input workflows.EffectReques
 		return workflows.EffectResult{}, err
 	}
 	if !found {
-		body := CreatePublicationBuildBody{WorkspaceID: input.Authority.WorkspaceID, Idea: workflowText(input.Inputs, "text"), AccountIDs: workflowAccounts(input.Inputs), SocialSetID: workflowText(input.Inputs, "social_set_id"), Direction: publicationbuilder.DirectionInput{Outcome: workflowText(input.Inputs, "instructions")}}
+		body := CreatePublicationBuildBody{WorkspaceID: input.Authority.WorkspaceID, Idea: workflowText(input.Inputs, "text"), AccountIDs: workflowAccounts(input.Inputs), SocialSetID: workflowText(input.Inputs, "social_set_id"), Direction: publicationbuilder.DirectionInput{Instructions: strings.TrimSpace(workflowText(input.Inputs, "instructions"))}}
 		destinations, err := a.builds.preparePublicationBuildDestinations(ctx, body.WorkspaceID, body)
 		if err != nil {
 			return workflows.EffectResult{}, err
@@ -233,6 +244,9 @@ func (a workflowActions) build(ctx context.Context, input workflows.EffectReques
 	case publicationbuilder.BuildStateQueued, publicationbuilder.BuildStateBuilding:
 		return workflows.EffectResult{Pending: true, Output: map[string]any{"build_id": build.ID, "phase": build.Phase}}, nil
 	case publicationbuilder.BuildStateReady:
+		if input.Test {
+			return workflows.EffectResult{Output: workflowBuildTestOutput(build)}, nil
+		}
 		build, err = a.builds.application.Commit(ctx, input.Authority.UserID, build.ID, a.publications.BuilderApplication())
 		if err != nil {
 			return workflows.EffectResult{}, err
@@ -259,6 +273,85 @@ func (a workflowActions) build(ctx context.Context, input workflows.EffectReques
 	return workflows.EffectResult{Output: output}, nil
 }
 
-func NewWorkflowActions(publications *PublicationHandler, builds *PublicationBuildHandler, analytics *analyticsservice.Service) workflows.Actions {
-	return workflowActions{publications: publications, builds: builds, analytics: analytics}
+// workflowBuildTestOutput shows a node test the posts Builder wrote, one per
+// destination, without committing the build to a draft.
+func workflowBuildTestOutput(build publicationbuilder.Build) map[string]any {
+	posts := []any{}
+	skipped := []any{}
+	canonical := ""
+	if build.Result != nil {
+		canonical = build.Result.CanonicalText
+		for _, destination := range build.Result.Destinations {
+			segments := []any{}
+			for _, segment := range destination.Segments {
+				segments = append(segments, segment.Body)
+			}
+			posts = append(posts, map[string]any{"account_id": destination.AccountID, "platform": destination.Platform, "segments": segments, "warnings": destination.Warnings})
+		}
+		for _, item := range build.Result.Skipped {
+			skipped = append(skipped, map[string]any{"account_id": item.AccountID, "platform": item.Platform, "reason": item.Reason})
+		}
+	}
+	return map[string]any{"build_id": build.ID, "state": build.State, "test": true, "text": canonical, "posts": posts, "skipped": skipped}
+}
+
+func (a workflowActions) commentReply(ctx context.Context, in workflows.EffectRequest) (workflows.EffectResult, error) {
+	if a.engagement == nil {
+		return workflows.EffectResult{}, errors.New("comment reply automation is unavailable")
+	}
+	approve, _ := in.Inputs["approved"].(bool)
+	channel := workflowText(in.Inputs, "channel")
+	if channel == "" {
+		channel = "public"
+	}
+	delivery := workflowText(in.Inputs, "delivery")
+	body := workflowText(in.Inputs, "text")
+	if in.Kind == workflows.KindPrivateReply {
+		channel = "private"
+	}
+	if in.Kind == workflows.KindCommentHandoff {
+		delivery = "handoff"
+		channel = "public"
+		body = "NEEDS_HUMAN"
+	}
+	reply, err := a.engagement.AdvanceAutomationReply(ctx, engagement.AutomationReplyRequest{Authority: in.Authority, WorkflowID: workflowText(in.Inputs, "workflow_id"), RunID: in.RunID, StepID: in.StepID, ItemID: workflowText(in.Inputs, "engagement_id"), Channel: channel, Body: body, Delivery: delivery, Approve: approve})
+	if err != nil {
+		return workflows.EffectResult{}, err
+	}
+	if reply.State == "failed" {
+		return workflows.EffectResult{}, errors.New("reply delivery failed; inspect the Inbox receipt before retrying")
+	}
+	return workflows.EffectResult{Stop: reply.State == "skipped" || reply.State == "cancelled", Review: reply.State == "awaiting_review", Pending: reply.State == "sending" || reply.State == "ready", Output: map[string]any{"engagement_id": reply.ItemID, "status": reply.State, "text": reply.Body, "channel": reply.Channel, "job_id": reply.JobID}}, nil
+}
+func NewWorkflowActionsWithEngagement(publications *PublicationHandler, builds *PublicationBuildHandler, analytics *analyticsservice.Service, inbox *engagement.Service) workflows.Actions {
+	return workflowActions{publications: publications, builds: builds, analytics: analytics, engagement: inbox}
+}
+func (a workflowActions) StopReplies(ctx context.Context, authority workspaceaccess.StoredAuthority, workflowID, runID string) error {
+	if a.engagement == nil {
+		return nil
+	}
+	return a.engagement.StopWorkflowReplies(ctx, authority, workflowID, runID)
+}
+func (a workflowActions) ValidateCommentSource(ctx context.Context, authority workspaceaccess.StoredAuthority, source workflows.Source, steps []workflows.Step) error {
+	if a.engagement == nil {
+		return errors.New("comment reply automation is unavailable")
+	}
+	private := false
+	var inspect func([]workflows.Step)
+	inspect = func(steps []workflows.Step) {
+		for _, step := range steps {
+			if step.Kind == workflows.KindPrivateReply || (step.Kind == workflows.KindCommentReply && step.Inputs["channel"].Literal == "private") {
+				private = true
+			}
+			inspect(step.Then)
+			inspect(step.Else)
+		}
+	}
+	inspect(steps)
+	for _, id := range source.AccountIDs {
+		if err := a.engagement.CheckAutomationAccount(ctx, authority, id, private); err != nil {
+			return err
+		}
+	}
+	return nil
 }

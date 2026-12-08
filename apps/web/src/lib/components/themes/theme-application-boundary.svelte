@@ -1,9 +1,8 @@
 <script lang="ts">
-	import { getApplicationThemePreview } from '$lib/themes/application-preview.svelte';
 	import { onDestroy } from 'svelte';
-	import { WebThemeRuntime } from '$lib/themes/runtime';
-	import type { ThemeScheme, WebResolvedTheme } from '$lib/themes/contracts';
-	import { resolveWorkshopTheme } from '$lib/themes/workshop';
+	import { WebThemeRuntime } from '#lib/themes/runtime.ts';
+	import type { ThemeScheme, WebResolvedTheme } from '#lib/themes/contracts.ts';
+	import { resolveDefaultTheme } from '@openpost/ui/themes/default-theme';
 
 	let {
 		active,
@@ -17,8 +16,6 @@
 		runtime?: WebThemeRuntime;
 	} = $props();
 
-	const preview = getApplicationThemePreview();
-
 	$effect(() => {
 		if (!('document' in globalThis)) return;
 		const root = globalThis.document.documentElement;
@@ -26,7 +23,7 @@
 			runtime.clear(root);
 			return;
 		}
-		void runtime.apply(preview?.theme ?? theme ?? unavailableTheme(scheme), root);
+		void runtime.apply(theme ?? unavailableTheme(scheme), root);
 	});
 
 	onDestroy(() => {
@@ -35,7 +32,7 @@
 
 	function unavailableTheme(requestedScheme: ThemeScheme): WebResolvedTheme {
 		return {
-			...resolveWorkshopTheme(requestedScheme),
+			...resolveDefaultTheme(requestedScheme),
 			source: 'fallback',
 			fallbackReason: 'missing-theme'
 		};

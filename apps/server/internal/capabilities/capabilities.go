@@ -3,6 +3,7 @@ package capabilities
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"reflect"
@@ -10,14 +11,21 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
+
+	"github.com/openpost/backend/internal/textutil"
 
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/providerlimits"
+	"github.com/openpost/backend/internal/settingx"
+	"github.com/openpost/backend/internal/textcards"
 )
 
 const (
 	ProviderBluesky        = "bluesky"
+	ProviderDevNull        = "devnull"
 	ProviderDiscord        = "discord"
 	ProviderFacebook       = "facebook"
 	ProviderGoogleBusiness = "googlebusiness"
@@ -38,7 +46,7 @@ const (
 	capabilityRevision   = "2026-09-26.1"
 	xMinVideoAspectRatio = "1:3"
 	xMaxVideoAspectRatio = "3:1"
-	blueskyImageMaxBytes = 2_000_000
+	blueskyImageMaxBytes = providerlimits.BlueskyImageMaxBytes
 )
 
 type Profile struct {
@@ -78,6 +86,7 @@ type SettingConstraint struct {
 	Accept        []string `json:"accept,omitempty"`
 	UniqueItems   bool     `json:"unique_items,omitempty"`
 	LocalDateTime bool     `json:"local_date_time,omitempty"`
+	DateTime      bool     `json:"date_time,omitempty" doc:"Value must be an RFC 3339 timestamp with a timezone"`
 }
 
 type TextConstraint struct {
@@ -115,6 +124,7 @@ type SettingDefinition struct {
 	OutputProfiles     []string           `json:"output_profiles,omitempty"`
 	MediaShapes        []string           `json:"media_shapes,omitempty"`
 	Required           bool               `json:"required"`
+	PostOnly           bool               `json:"post_only,omitempty" doc:"Choose this setting on each post, never in reusable Social Set defaults"`
 	RequiredPolicy     string             `json:"required_policy,omitempty" enum:"never,always,when_available"`
 	Default            any                `json:"default,omitempty"`
 	Constraints        SettingConstraint  `json:"constraints,omitempty"`
@@ -126,13 +136,61 @@ type SettingDefinition struct {
 	AccessRequirements []string           `json:"access_requirements,omitempty"`
 	UnavailableReason  string             `json:"unavailable_reason,omitempty"`
 	Help               string             `json:"help,omitempty"`
+	// Legacy settings stay in the API for existing posts and integrations.
+	// Apps show them only while a saved value differs from the default.
+	Legacy bool `json:"legacy,omitempty" doc:"Kept for API compatibility; apps show it only while a saved value differs from its default"`
+	// Parent nests this boolean under another boolean toggle. The parent
+	// counts as on while any child is on, so values saved before the parent
+	// existed keep working. Clients show children while the parent is on and
+	// clear them when it is turned off. Validation does not depend on it.
+	Parent string `json:"parent,omitempty" doc:"Boolean setting this option is nested under. The parent counts as on while any child is on"`
+	// DisabledWhen blocks turning this setting on while any condition matches.
+	DisabledWhen   []SettingCondition `json:"disabled_when,omitempty" doc:"This setting cannot be turned on while any of these conditions match"`
+	DisabledReason string             `json:"disabled_reason,omitempty" doc:"Why the setting is disabled while a disabled_when condition matches"`
+	// OptionRules disable individual choices of a select setting, including
+	// choices supplied by an options source.
+	OptionRules []SettingOptionRule `json:"option_rules,omitempty" doc:"Choices that cannot be selected while their conditions match"`
+	// RequiresAnyOf requires at least one of the listed boolean settings to be
+	// on while this boolean setting is on.
+	RequiresAnyOf        []string `json:"requires_any_of,omitempty" doc:"While this boolean setting is on, at least one of these boolean settings must be on"`
+	RequiresAnyOfMessage string   `json:"requires_any_of_message,omitempty" doc:"Shown while requires_any_of is not satisfied"`
 }
 
-// SettingField is retained as a source compatibility alias for integrations
-// compiled against the first capability catalog.
-type SettingField = SettingDefinition
+// SettingOptionRule disables one choice of a select setting while any of its
+// conditions match.
+type SettingOptionRule struct {
+	Value        string             `json:"value"`
+	DisabledWhen []SettingCondition `json:"disabled_when"`
+	Reason       string             `json:"reason"`
+}
+
+// SettingNotice is provider copy that clients show verbatim. Placement decides
+// where: next to a setting, beside the publish action, or after a successful
+// publish. All dependencies must match for the notice to show.
+type SettingNotice struct {
+	Key          string             `json:"key"`
+	Text         string             `json:"text"`
+	Placement    string             `json:"placement" enum:"setting,publish,published"`
+	After        string             `json:"after,omitempty" doc:"For setting notices, the setting key the notice follows"`
+	Dependencies []SettingCondition `json:"dependencies,omitempty"`
+	Links        []NoticeLink       `json:"links,omitempty" doc:"Phrases in text that link to a provider page"`
+}
+
+// NoticeLink turns the first occurrence of Label in a notice's text into a
+// link to URL.
+type NoticeLink struct {
+	Label string `json:"label"`
+	URL   string `json:"url"`
+}
+
+const (
+	NoticePlacementSetting   = "setting"
+	NoticePlacementPublish   = "publish"
+	NoticePlacementPublished = "published"
+)
 
 type MediaConstraint struct {
+	MaxPixels              int64    `json:"max_pixels,omitempty" doc:"Maximum total decoded image pixels, width times height"`
 	VideoExclusive         bool     `json:"video_exclusive,omitempty" doc:"A video must be the only attachment in a segment"`
 	MinCount               int      `json:"min_count"`
 	MaxCount               int      `json:"max_count"`
@@ -147,6 +205,7 @@ type MediaConstraint struct {
 	MaxWidth               int      `json:"max_width,omitempty"`
 	MinHeight              int      `json:"min_height,omitempty"`
 	MaxHeight              int      `json:"max_height,omitempty"`
+	MaxShortSide           int      `json:"max_short_side,omitempty" doc:"Maximum image dimension on its shorter side"`
 	AllowedVideoCodecs     []string `json:"allowed_video_codecs,omitempty"`
 	AllowedAudioCodecs     []string `json:"allowed_audio_codecs,omitempty"`
 	MaxFrameRate           float64  `json:"max_frame_rate,omitempty"`
@@ -173,6 +232,7 @@ type Capability struct {
 	Media                MediaConstraint     `json:"media"`
 	Content              ContentConstraint   `json:"content"`
 	Settings             []SettingDefinition `json:"settings,omitempty"`
+	Notices              []SettingNotice     `json:"notices,omitempty"`
 	Caveats              []string            `json:"caveats,omitempty"`
 	Metadata             map[string]string   `json:"metadata,omitempty"`
 	CapabilityRevision   string              `json:"capability_revision"`
@@ -231,11 +291,13 @@ type ResolveContext string
 const ResolveContextSocialSetDefaults ResolveContext = "social_set_defaults"
 
 type ResolveSegment struct {
-	ID    string
-	Body  string
-	Title string
-	URL   string
-	Media []MediaItem
+	ID          string
+	Body        string
+	Title       string
+	URL         string
+	Media       []MediaItem
+	Settings    map[string]any
+	Description string
 }
 
 type ResolvedCapability struct {
@@ -248,6 +310,7 @@ type ResolvedCapability struct {
 	SettingGroups           []ResolvedSettingGroup `json:"setting_groups"`
 	DynamicOptions          map[string][]Option    `json:"dynamic_options,omitempty"`
 	CompleteOptionSources   []string               `json:"-"`
+	PostingAs               string                 `json:"posting_as,omitempty" doc:"Provider-reported name of the account this destination posts to"`
 	Issues                  []ValidationIssue      `json:"issues"`
 }
 
@@ -281,7 +344,17 @@ func Profiles() []Profile {
 	}
 }
 
+// All returns the process-wide publishing capability catalog. The catalog is
+// built once and must be treated as immutable: do not assign to a returned
+// Capability's fields and do not mutate its nested slices or metadata. Resolve
+// and FindOutput copy the fields that callers modify.
 func All() []Capability {
+	return buildCatalogOnce()
+}
+
+var buildCatalogOnce = sync.OnceValue(buildCatalog)
+
+func buildCatalog() []Capability {
 	text := MediaConstraint{MinCount: 0, MaxCount: 0}
 	linkedinImage := MediaConstraint{MinCount: 1, MaxCount: 1, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/gif"}}
 	feedImages := MediaConstraint{MinCount: 1, MaxCount: 10, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp"}}
@@ -308,6 +381,8 @@ func All() []Capability {
 	}
 	publicMediaCarousel := publicMedia
 	publicMediaCarousel.MinCount = 2
+	instagramCarousel := publicMediaCarousel
+	instagramCarousel.MaxCount = 20
 	threadsThreadMedia := publicMedia
 	threadsThreadMedia.MinCount = 0
 	threadsCarousel := MediaConstraint{
@@ -319,6 +394,7 @@ func All() []Capability {
 	}
 	publicStory := publicMedia
 	publicStory.MaxCount = 1
+	devnullImages := MediaConstraint{MinCount: 1, MaxCount: providerlimits.DevNullMaxImages, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp"}, MaxSizeBytes: providerlimits.DevNullMaxImageBytes, MaxWidth: providerlimits.DevNullMaxImageDimension, MaxHeight: providerlimits.DevNullMaxImageDimension}
 	video := MediaConstraint{MinCount: 1, MaxCount: 1, AllowedMIMEs: []string{"video/mp4", "video/quicktime"}, MaxSizeBytes: 2 * 1024 * 1024 * 1024}
 	shortVideo := video
 	shortVideo.MaxDurationSeconds = 180
@@ -356,6 +432,7 @@ func All() []Capability {
 		MaxCount:               35,
 		AllowedMIMEs:           []string{"image/jpeg", "image/webp"},
 		MaxSizeBytes:           20 * 1024 * 1024,
+		MaxShortSide:           providerlimits.TikTokPhotoMaxShortSidePixels,
 		RequiresPublicURL:      true,
 		RequiresHTTPSFetchable: true,
 	}
@@ -378,7 +455,12 @@ func All() []Capability {
 			c.OutputProfile = outputProfileFor(c.Provider, c.Profile, c.Media)
 		}
 		c.Intents = intentsFor(c.Profile)
-		c.MediaShapes = mediaShapesFor(c.Profile, c.Media)
+		if len(c.MediaShapes) == 0 {
+			c.MediaShapes = mediaShapesFor(c.Profile, c.Media)
+		}
+		if textcards.Supported(c.Provider, "") {
+			c.Settings = append(c.Settings, TextCardSettings()...)
+		}
 		c.Settings = normalizeSettingDefinitions(c)
 		c.ValidationCategories = validationCategories(c)
 		c.CapabilityRevision = capabilityRevision
@@ -387,27 +469,32 @@ func All() []Capability {
 
 	return []Capability{
 		defaultQueued(Capability{Provider: ProviderX, Profile: models.ContentProfileShortText, Label: "X post", TextLimit: 25_000, Media: text, Settings: xSettings(), Caveats: []string{"Text limits are reduced unless the connected account reports an active X subscription."}}),
-		defaultQueued(Capability{Provider: ProviderX, Profile: models.ContentProfileThread, Label: "X thread", TextLimit: 25_000, Media: xThreadMedia, Settings: xSettings(), Caveats: []string{"Text and video limits are reduced unless the connected account reports an active X subscription."}}),
+		defaultQueued(Capability{Provider: ProviderX, Profile: models.ContentProfileThread, Label: "X thread", TextLimit: 25_000, Media: xThreadMedia, Settings: optionalLinkSettings(xSettings()), Caveats: []string{"Text and video limits are reduced unless the connected account reports an active X subscription."}}),
 		defaultQueued(Capability{Provider: ProviderX, Profile: models.ContentProfileLinkShare, Label: "X link", TextLimit: 25_000, Media: text, Settings: append(linkSettings(), xSettings()...), Caveats: []string{"Text limits are reduced unless the connected account reports an active X subscription."}}),
 		defaultQueued(Capability{Provider: ProviderX, Profile: models.ContentProfileImagePost, Label: "X image post", TextLimit: 25_000, Media: MediaConstraint{MinCount: 1, MaxCount: 4, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp", "image/gif"}}, Settings: xSettings(), Caveats: []string{"Text limits are reduced unless the connected account reports an active X subscription."}}),
 		defaultQueued(Capability{Provider: ProviderX, Profile: models.ContentProfileShortVideo, Label: "X video", TextLimit: 25_000, Media: xVideo, Settings: xSettings(), Caveats: []string{"Text and video limits are reduced unless the connected account reports an active X subscription."}}),
 		defaultQueued(Capability{Provider: ProviderX, Profile: models.ContentProfileLongVideo, Label: "X video", TextLimit: 25_000, Media: xVideo, Settings: xSettings(), Caveats: []string{"Text and video limits are expanded only when the connected account reports an active X subscription."}}),
 
 		defaultQueued(Capability{Provider: ProviderBluesky, Profile: models.ContentProfileShortText, Label: "Bluesky post", TextLimit: 300, Media: text, Settings: blueskySettings()}),
-		defaultQueued(Capability{Provider: ProviderBluesky, Profile: models.ContentProfileThread, Label: "Bluesky thread", TextLimit: 300, Media: MediaConstraint{VideoExclusive: true, MinCount: 0, MaxCount: 4, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp", "video/mp4"}, MaxImageSizeBytes: blueskyImageMaxBytes, MaxSizeBytes: providerlimits.BlueskyVideoMaxBytes, MaxDurationSeconds: providerlimits.BlueskyVideoMaxDurationSeconds}, Settings: blueskySettings()}),
+		defaultQueued(Capability{Provider: ProviderBluesky, Profile: models.ContentProfileThread, Label: "Bluesky thread", TextLimit: 300, Media: MediaConstraint{VideoExclusive: true, MinCount: 0, MaxCount: providerlimits.BlueskyImageMaxCount, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4"}, MaxImageSizeBytes: blueskyImageMaxBytes, MaxSizeBytes: providerlimits.BlueskyVideoMaxBytes, MaxDurationSeconds: providerlimits.BlueskyVideoMaxDurationSeconds}, Settings: blueskySettings()}),
 		defaultQueued(Capability{Provider: ProviderBluesky, Profile: models.ContentProfileLinkShare, Label: "Bluesky link", TextLimit: 300, Media: text, Settings: blueskySettings()}),
-		defaultQueued(Capability{Provider: ProviderBluesky, Profile: models.ContentProfileImagePost, Label: "Bluesky images", TextLimit: 300, Media: MediaConstraint{MinCount: 1, MaxCount: 4, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp"}, MaxImageSizeBytes: blueskyImageMaxBytes}, Settings: blueskySettings()}),
+		defaultQueued(Capability{Provider: ProviderBluesky, Profile: models.ContentProfileImagePost, Label: "Bluesky images", TextLimit: 300, Media: MediaConstraint{MinCount: 1, MaxCount: providerlimits.BlueskyImageMaxCount, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp", "image/gif"}, MaxImageSizeBytes: blueskyImageMaxBytes, MaxSizeBytes: providerlimits.BlueskyVideoMaxBytes}, Settings: blueskySettings()}),
 		defaultQueued(Capability{Provider: ProviderBluesky, Profile: models.ContentProfileShortVideo, Label: "Bluesky video", TextLimit: 300, Media: blueskyVideo, Settings: blueskySettings()}),
 
+		defaultQueued(Capability{Provider: ProviderDevNull, Profile: models.ContentProfileShortText, Label: "dev/null commit", TextLimit: providerlimits.DevNullMaxBodyCharacters, Media: text, Settings: devnullSettings()}),
+		defaultQueued(Capability{Provider: ProviderDevNull, Profile: models.ContentProfileThread, Label: "dev/null thread", TextLimit: providerlimits.DevNullMaxBodyCharacters, Media: text, Settings: devnullSettings()}),
+		defaultQueued(Capability{Provider: ProviderDevNull, Profile: models.ContentProfileLinkShare, Label: "dev/null link", TextLimit: providerlimits.DevNullMaxBodyCharacters, Media: text, Settings: devnullSettings()}),
+		defaultQueued(Capability{Provider: ProviderDevNull, Profile: models.ContentProfileImagePost, Label: "dev/null images", TextLimit: providerlimits.DevNullMaxBodyCharacters, Media: devnullImages, Settings: devnullSettings()}),
+
 		defaultQueued(Capability{Provider: ProviderMastodon, Profile: models.ContentProfileShortText, Label: "Mastodon post", TextLimit: 500, Media: text, Settings: mastodonSettings()}),
-		defaultQueued(Capability{Provider: ProviderMastodon, Profile: models.ContentProfileThread, Label: "Mastodon thread", TextLimit: 500, Media: MediaConstraint{MinCount: 0, MaxCount: 4, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4"}}, Settings: mastodonSettings()}),
+		defaultQueued(Capability{Provider: ProviderMastodon, Profile: models.ContentProfileThread, Label: "Mastodon thread", TextLimit: 500, Media: MediaConstraint{MinCount: 0, MaxCount: 4, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4"}}, Settings: optionalLinkSettings(mastodonSettings())}),
 		defaultQueued(Capability{Provider: ProviderMastodon, Profile: models.ContentProfileLinkShare, Label: "Mastodon link", TextLimit: 500, Media: text, Settings: append(linkSettings(), mastodonSettings()...)}),
 		defaultQueued(Capability{Provider: ProviderMastodon, Profile: models.ContentProfileImagePost, Label: "Mastodon media", TextLimit: 500, Media: MediaConstraint{MinCount: 1, MaxCount: 4, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4"}}, Settings: mastodonSettings()}),
 		defaultQueued(Capability{Provider: ProviderMastodon, Profile: models.ContentProfileShortVideo, Label: "Mastodon video", TextLimit: 500, Media: mastodonVideo, Settings: mastodonSettings()}),
 		defaultQueued(Capability{Provider: ProviderMastodon, Profile: models.ContentProfileLongVideo, Label: "Mastodon video", TextLimit: 500, Media: mastodonVideo, Settings: mastodonSettings()}),
 
 		defaultQueued(Capability{Provider: ProviderPixelfed, Profile: models.ContentProfileShortText, Label: "Pixelfed post", TextLimit: 500, Media: text, Settings: pixelfedSettings()}),
-		defaultQueued(Capability{Provider: ProviderPixelfed, Profile: models.ContentProfileThread, Label: "Pixelfed thread", TextLimit: 500, Media: MediaConstraint{MinCount: 0, MaxCount: 4, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp", "image/gif"}}, Settings: pixelfedSettings()}),
+		defaultQueued(Capability{Provider: ProviderPixelfed, Profile: models.ContentProfileThread, Label: "Pixelfed thread", TextLimit: 500, Media: MediaConstraint{MinCount: 0, MaxCount: 4, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp", "image/gif"}}, Settings: optionalLinkSettings(pixelfedSettings())}),
 		defaultQueued(Capability{Provider: ProviderPixelfed, Profile: models.ContentProfileLinkShare, Label: "Pixelfed link", TextLimit: 500, Media: text, Settings: append(linkSettings(), pixelfedSettings()...)}),
 		defaultQueued(Capability{Provider: ProviderPixelfed, Profile: models.ContentProfileImagePost, Label: "Pixelfed photo", TextLimit: 500, Media: MediaConstraint{MinCount: 1, MaxCount: 4, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp"}}, Settings: pixelfedSettings()}),
 		defaultQueued(Capability{Provider: ProviderPixelfed, Profile: models.ContentProfileCarousel, Label: "Pixelfed album", TextLimit: 500, Media: MediaConstraint{MinCount: 2, MaxCount: 4, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp"}}, Settings: pixelfedSettings()}),
@@ -423,17 +510,17 @@ func All() []Capability {
 		defaultQueued(Capability{Provider: ProviderPieFed, Profile: models.ContentProfileImagePost, Label: "PieFed image", TextLimit: 50000, TitleRequired: true, Media: MediaConstraint{MinCount: 1, MaxCount: 1, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp", "image/gif"}}, Settings: piefedSettings()}),
 
 		defaultQueued(Capability{Provider: ProviderThreads, Profile: models.ContentProfileShortText, Label: "Threads post", TextLimit: 500, Media: text, Settings: threadsSettings()}),
-		defaultQueued(Capability{Provider: ProviderThreads, Profile: models.ContentProfileThread, Label: "Threads thread", TextLimit: 500, Media: threadsThreadMedia, RequiresPublicMedia: true, Settings: threadsSettings()}),
+		defaultQueued(Capability{Provider: ProviderThreads, Profile: models.ContentProfileThread, Label: "Threads thread", TextLimit: 500, Media: threadsThreadMedia, RequiresPublicMedia: true, Settings: optionalLinkSettings(threadsSettings())}),
 		defaultQueued(Capability{Provider: ProviderThreads, Profile: models.ContentProfileLinkShare, Label: "Threads link", TextLimit: 500, Media: text, Settings: append(linkSettings(), threadsSettings()...)}),
 		defaultQueued(Capability{Provider: ProviderThreads, Profile: models.ContentProfileImagePost, Label: "Threads media", TextLimit: 500, Media: publicImage, RequiresPublicMedia: true, Settings: threadsSettings()}),
 		defaultQueued(Capability{Provider: ProviderThreads, Profile: models.ContentProfileCarousel, Label: "Threads carousel", TextLimit: 500, Media: threadsCarousel, RequiresPublicMedia: true, Settings: threadsSettings()}),
 		defaultQueued(Capability{Provider: ProviderThreads, Profile: models.ContentProfileShortVideo, Label: "Threads video", TextLimit: 500, Media: publicShortVideo, RequiresPublicMedia: true, Settings: threadsSettings()}),
 
-		defaultQueued(Capability{Provider: ProviderLinkedIn, Profile: models.ContentProfileShortText, Label: "LinkedIn post", TextLimit: 3000, Media: text, Settings: linkedinSettings()}),
-		defaultQueued(Capability{Provider: ProviderLinkedIn, Profile: models.ContentProfileThread, Label: "LinkedIn root plus comments", TextLimit: 1250, Media: text, Settings: linkedinSettings()}),
+		defaultQueued(Capability{Provider: ProviderLinkedIn, Profile: models.ContentProfileShortText, Label: "LinkedIn post", TextLimit: 3000, Media: text, MediaShapes: []string{MediaShapeText, MediaShapeLink}, Settings: optionalLinkSettings(linkedinSettings())}),
+		defaultQueued(Capability{Provider: ProviderLinkedIn, Profile: models.ContentProfileThread, Label: "LinkedIn root plus comments", TextLimit: 1250, Media: text, MediaShapes: []string{MediaShapeText, MediaShapeLink}, Settings: optionalLinkSettings(linkedinSettings())}),
 		defaultQueued(Capability{Provider: ProviderLinkedIn, Profile: models.ContentProfileLinkShare, Label: "LinkedIn article", TextLimit: 3000, Media: text, Settings: append(linkSettings(), linkedinSettings()...)}),
 		defaultQueued(Capability{Provider: ProviderLinkedIn, Profile: models.ContentProfileImagePost, Label: "LinkedIn image", TextLimit: 3000, Media: linkedinImage, Settings: linkedinSettings()}),
-		defaultQueued(Capability{Provider: ProviderLinkedIn, Profile: models.ContentProfileCarousel, Label: "LinkedIn document", TextLimit: 3000, Media: document, Settings: append([]SettingField{{Key: "document_title", Label: "Document title", Type: "text", Required: true}}, linkedinSettings()...)}),
+		defaultQueued(Capability{Provider: ProviderLinkedIn, Profile: models.ContentProfileCarousel, Label: "LinkedIn document", TextLimit: 3000, Media: document, Settings: append([]SettingDefinition{{Key: "document_title", Label: "Document title", Type: "text", Required: true}}, linkedinSettings()...)}),
 		defaultQueued(Capability{Provider: ProviderLinkedIn, Profile: models.ContentProfileCarousel, OutputProfile: "linkedin.multi_image", Label: "LinkedIn multi-image post", TextLimit: 3000, Media: MediaConstraint{MinCount: 2, MaxCount: 20, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/gif"}}, Settings: linkedinSettings()}),
 		defaultQueued(Capability{Provider: ProviderLinkedIn, Profile: models.ContentProfileShortVideo, Label: "LinkedIn video", TextLimit: 3000, Media: linkedinVideo, Settings: linkedinSettings()}),
 		defaultQueued(Capability{Provider: ProviderLinkedIn, Profile: models.ContentProfileLongVideo, Label: "LinkedIn video", TextLimit: 3000, Media: linkedinVideo, Settings: linkedinSettings()}),
@@ -446,16 +533,16 @@ func All() []Capability {
 		defaultQueued(Capability{Provider: ProviderFacebook, Profile: models.ContentProfileShortVideo, Label: "Facebook Reel/video", TextLimit: 63206, Media: publicShortVideo, RequiresPublicMedia: true, Settings: facebookSettings()}),
 		defaultQueued(Capability{Provider: ProviderFacebook, Profile: models.ContentProfileLongVideo, Label: "Facebook video", TextLimit: 63206, Media: longVideo, RequiresPublicMedia: true, Settings: facebookSettings()}),
 
-		defaultQueued(Capability{Provider: ProviderInstagram, Profile: models.ContentProfileImagePost, Label: "Instagram feed", TextLimit: 2200, Media: publicImage, RequiresPublicMedia: true, Settings: instagramSettings()}),
-		defaultQueued(Capability{Provider: ProviderInstagram, Profile: models.ContentProfileCarousel, Label: "Instagram carousel", TextLimit: 2200, Media: publicMediaCarousel, RequiresPublicMedia: true, Settings: instagramSettings()}),
-		defaultQueued(Capability{Provider: ProviderInstagram, Profile: models.ContentProfileStory, Label: "Instagram Story", Media: publicStory, RequiresPublicMedia: true, RequiresAppReview: true, Settings: instagramSettings()}),
-		defaultQueued(Capability{Provider: ProviderInstagram, Profile: models.ContentProfileShortVideo, Label: "Instagram Reel", TextLimit: 2200, Media: publicShortVideo, RequiresPublicMedia: true, Settings: instagramSettings()}),
+		defaultQueued(Capability{Provider: ProviderInstagram, Profile: models.ContentProfileImagePost, Label: "Instagram feed", TextLimit: 2200, Media: publicImage, RequiresPublicMedia: true, Settings: instagramSettings(models.ContentProfileImagePost), Content: instagramAltTextConstraint()}),
+		defaultQueued(Capability{Provider: ProviderInstagram, Profile: models.ContentProfileCarousel, Label: "Instagram carousel", TextLimit: 2200, Media: instagramCarousel, RequiresPublicMedia: true, Settings: instagramSettings(models.ContentProfileCarousel), Content: instagramAltTextConstraint()}),
+		defaultQueued(Capability{Provider: ProviderInstagram, Profile: models.ContentProfileStory, Label: "Instagram Story", Media: publicStory, RequiresPublicMedia: true, RequiresAppReview: true, Settings: instagramSettings(models.ContentProfileStory)}),
+		defaultQueued(Capability{Provider: ProviderInstagram, Profile: models.ContentProfileShortVideo, Label: "Instagram Reel", TextLimit: 2200, Media: publicShortVideo, RequiresPublicMedia: true, Settings: instagramSettings(models.ContentProfileShortVideo)}),
 
 		defaultQueued(Capability{Provider: ProviderYouTube, Profile: models.ContentProfileShortVideo, Label: "YouTube Short", TextLimit: providerlimits.YouTubeDescriptionMaxBytes, TitleRequired: true, DescriptionRequired: false, Media: shortVideo, Settings: youtubeSettings(), Caveats: []string{"Unaudited Google projects can force uploads private."}}),
 		defaultQueued(Capability{Provider: ProviderYouTube, Profile: models.ContentProfileLongVideo, Label: "YouTube video", TextLimit: providerlimits.YouTubeDescriptionMaxBytes, TitleRequired: true, DescriptionRequired: false, Media: longVideo, Settings: youtubeSettings(), Caveats: []string{"Unaudited Google projects can force uploads private."}}),
 
-		defaultQueued(Capability{Provider: ProviderTikTok, Profile: models.ContentProfileShortVideo, Label: "TikTok video", TextLimit: 2200, Media: tiktokVideo, RequiresPublicMedia: true, RequiresAppReview: true, Settings: tiktokSettings()}),
-		defaultQueued(Capability{Provider: ProviderTikTok, Profile: models.ContentProfileCarousel, Label: "TikTok photo post", TextLimit: 4000, Media: tiktokPhotos, RequiresPublicMedia: true, RequiresAppReview: true, Settings: tiktokSettings()}),
+		defaultQueued(Capability{Provider: ProviderTikTok, Profile: models.ContentProfileShortVideo, Label: "TikTok video", TextLimit: 2200, Media: tiktokVideo, RequiresPublicMedia: true, RequiresAppReview: true, Settings: tiktokSettings(), Notices: tiktokNotices(tiktokVideoNoun)}),
+		defaultQueued(Capability{Provider: ProviderTikTok, Profile: models.ContentProfileCarousel, Label: "TikTok photo post", TextLimit: 4000, Media: tiktokPhotos, RequiresPublicMedia: true, RequiresAppReview: true, Settings: tiktokSettings(), Notices: tiktokNotices(tiktokPhotoNoun)}),
 
 		defaultQueued(Capability{Provider: ProviderPinterest, Profile: models.ContentProfileImagePost, Label: "Pinterest Pin", TextLimit: 800, Media: pinterestImage, RequiresPublicMedia: true, Settings: pinterestSettings(), RequiresAppReview: true, UnavailableReason: "Pinterest delivery is not enabled until provider access and certification are complete."}),
 		defaultQueued(Capability{Provider: ProviderPinterest, Profile: models.ContentProfileCarousel, Label: "Pinterest multi-image Pin", TextLimit: 800, Media: pinterestCarousel, RequiresPublicMedia: true, Settings: pinterestSettings(), RequiresAppReview: true, UnavailableReason: "Pinterest delivery is not enabled until provider access and certification are complete."}),
@@ -464,11 +551,11 @@ func All() []Capability {
 		defaultQueued(Capability{Provider: ProviderGoogleBusiness, Profile: models.ContentProfileShortText, Label: "Google Business update", TextLimit: 1500, Media: text, Settings: googlebusinessSettings(), RequiresAppReview: true, UnavailableReason: "Google Business delivery is not enabled until Google API access and live certification are complete."}),
 		defaultQueued(Capability{Provider: ProviderGoogleBusiness, Profile: models.ContentProfileImagePost, Label: "Google Business photo update", TextLimit: 1500, Media: googlebusinessPhoto, RequiresPublicMedia: true, Settings: googlebusinessSettings(), RequiresAppReview: true, UnavailableReason: "Google Business delivery is not enabled until Google API access and live certification are complete."}),
 
-		defaultQueued(Capability{Provider: ProviderTelegram, Profile: models.ContentProfileShortText, Label: "Telegram message", TextLimit: 4096, Media: text, Settings: telegramSettings()}),
+		defaultQueued(Capability{Provider: ProviderTelegram, Profile: models.ContentProfileShortText, Label: "Telegram message", TextLimit: 4096, Media: text, MediaShapes: []string{MediaShapeText, MediaShapeLink}, Settings: telegramSettings()}),
 		defaultQueued(Capability{Provider: ProviderTelegram, Profile: models.ContentProfileImagePost, Label: "Telegram media", TextLimit: 1024, Media: telegramMedia, Settings: telegramSettings()}),
 		defaultQueued(Capability{Provider: ProviderTelegram, Profile: models.ContentProfileShortVideo, Label: "Telegram video", TextLimit: 1024, Media: telegramMedia, Settings: telegramSettings()}),
 
-		defaultQueued(Capability{Provider: ProviderDiscord, Profile: models.ContentProfileShortText, Label: "Discord message", TextLimit: 2000, Media: text, Settings: discordSettings()}),
+		defaultQueued(Capability{Provider: ProviderDiscord, Profile: models.ContentProfileShortText, Label: "Discord message", TextLimit: 2000, Media: text, MediaShapes: []string{MediaShapeText, MediaShapeLink}, Settings: discordSettings()}),
 		defaultQueued(Capability{Provider: ProviderDiscord, Profile: models.ContentProfileImagePost, Label: "Discord attachment", TextLimit: 2000, Media: MediaConstraint{MinCount: 1, MaxCount: 10, AllowedMIMEs: []string{"image/jpeg", "image/png", "image/webp", "image/gif"}, MaxSizeBytes: 10 * 1024 * 1024}, Settings: discordSettings()}),
 		defaultQueued(Capability{Provider: ProviderDiscord, Profile: models.ContentProfileShortVideo, Label: "Discord video", TextLimit: 2000, Media: discordVideo, Settings: discordSettings()}),
 		defaultQueued(Capability{Provider: ProviderDiscord, Profile: models.ContentProfileLongVideo, Label: "Discord video", TextLimit: 2000, Media: discordVideo, Settings: discordSettings()}),
@@ -607,7 +694,7 @@ func normalizeSettingDefinitions(capability Capability) []SettingDefinition {
 		out = append(out, definition)
 	}
 	if altShapes := altTextMediaShapes(capability); len(altShapes) > 0 {
-		out = append(out, SettingDefinition{
+		definition := SettingDefinition{
 			Key:            "alt_text",
 			MessageKey:     "publishing.setting.alt.text",
 			Label:          "Alt text",
@@ -619,9 +706,24 @@ func normalizeSettingDefinitions(capability Capability) []SettingDefinition {
 			OutputProfiles: []string{capability.OutputProfile},
 			MediaShapes:    altShapes,
 			RequiredPolicy: "never",
-		})
+		}
+		if capability.Provider == ProviderInstagram {
+			// Meta accepts alt_text on image containers only, up to
+			// InstagramAltTextMaxCharacters; Reels and Stories are not
+			// supported.
+			definition.Constraints = SettingConstraint{MaxLength: providerlimits.InstagramAltTextMaxCharacters}
+			definition.Help = fmt.Sprintf("Instagram accepts alt text up to %d characters.", providerlimits.InstagramAltTextMaxCharacters)
+		}
+		out = append(out, definition)
 	}
 	return out
+}
+
+// instagramAltTextConstraint declares the alt_text maximum Meta documents for
+// image containers on the feed and carousel profiles. Reels and Stories never
+// receive alt text, and validateMediaItem skips non-image items there.
+func instagramAltTextConstraint() ContentConstraint {
+	return ContentConstraint{AltText: TextConstraint{MaxLength: providerlimits.InstagramAltTextMaxCharacters}}
 }
 
 func altTextMediaShapes(capability Capability) []string {
@@ -665,13 +767,13 @@ func settingGroup(key string) string {
 	case "poll_options", "poll_duration_minutes", "poll_expires_in_seconds", "poll_multiple", "poll_hide_totals",
 		"reply_settings", "reply_control", "reply_approvals", "visibility", "reshare_disabled", "first_comment":
 		return "conversation"
-	case "paid_partnership", "made_with_ai", "brand_content_toggle", "brand_organic_toggle",
-		"is_aigc", "contains_synthetic_media", "self_declared_made_for_kids", "paid_placement", "music_usage_confirmed":
+	case "paid_partnership", "made_with_ai", "commercial_content", "brand_content_toggle", "brand_organic_toggle",
+		"is_aigc", "contains_synthetic_media", "self_declared_made_for_kids", "paid_placement":
 		return "disclosure"
 	case "thumbnail_media_id", "cover_media_id", "thumbnail_timestamp_ms", "cover_timestamp_ms",
 		"caption_media_id", "collaborators", "user_tags", "product_tags", "location_id":
 		return "media_accessibility"
-	case "privacy", "privacy_level", "playlist_id", "category_id", "notify_subscribers",
+	case "privacy", "privacy_level", "playlist_id", "category_id", "notify_subscribers", "publish_at",
 		"content_posting_method", "community_id", "topic_tag", "text_format_preset_id":
 		return "distribution"
 	default:
@@ -708,7 +810,10 @@ func Resolve(provider string, input ResolveInput) ResolvedCapability {
 // built-in catalog.
 func ResolveCatalog(provider string, catalog []Capability, input ResolveInput) ResolvedCapability {
 	provider = strings.ToLower(strings.TrimSpace(provider))
-	preset := normalizeIntent(firstNonEmptyCapability(input.CreationPreset, input.Intent))
+	preset := normalizeIntent(textutil.FirstNonEmpty(input.CreationPreset, input.Intent))
+	var textCardApplied bool
+	var textCardIssues []ValidationIssue
+	input.Segments, textCardApplied, textCardIssues = resolveInputTextCards(provider, preset, input)
 	inputShape := resolveMediaShape(input.Segments, input.SourceURL)
 	shape := intendedMediaShape(preset, inputShape)
 	if input.Context == ResolveContextSocialSetDefaults && input.RequestedOutputProfile != "" {
@@ -722,10 +827,13 @@ func ResolveCatalog(provider string, catalog []Capability, input ResolveInput) R
 			inputShape = shape
 		}
 	}
-	issues := []ValidationIssue{}
+	issues := append([]ValidationIssue{}, textCardIssues...)
 	selected := selectDestinationCapability(catalog, provider, input, shape, preset)
 	availableFormats := destinationFormats(catalog, provider, input, shape, preset)
 	formatSelectionRequired := destinationFormatSelectionRequired(catalog, provider, input, shape)
+	if textCardApplied {
+		formatSelectionRequired = false
+	}
 	if selected == nil {
 		message := fmt.Sprintf("%s does not expose a publishing format", provider)
 		issues = append(issues, validationIssue("unsupported_destination", message, provider, "", "output_profile"))
@@ -754,6 +862,9 @@ func ResolveCatalog(provider string, catalog []Capability, input ResolveInput) R
 		issues = append(issues, validationIssue("format_selection_required", message, provider, selected.Profile, "output_profile"))
 	}
 	segmentStrategy := destinationSegmentStrategy(*selected, len(input.Segments))
+	if textCardApplied {
+		segmentStrategy = "join"
+	}
 	effectiveSegments := destinationSegments(input.Segments, segmentStrategy)
 	activeSettings := make([]SettingDefinition, 0, len(selected.Settings))
 	for _, setting := range selected.Settings {
@@ -771,9 +882,9 @@ func ResolveCatalog(provider string, catalog []Capability, input ResolveInput) R
 			*selected,
 			segment.Body,
 			segment.Title,
-			"",
+			segment.Description,
 			segment.Media,
-			effectiveSettings,
+			mergeSegmentSettings(effectiveSettings, segment.Settings),
 		)
 		for index := range segmentIssues {
 			segmentIssues[index].SegmentID = segment.ID
@@ -809,7 +920,7 @@ func resolvedSettingApplies(setting SettingDefinition, intent, outputProfile, sh
 	}
 	// Preserved posts own their media independently. Joined destinations have
 	// one effective segment, so its combined media still determines eligibility.
-	preset := normalizeIntent(firstNonEmptyCapability(input.CreationPreset, input.Intent))
+	preset := normalizeIntent(textutil.FirstNonEmpty(input.CreationPreset, input.Intent))
 	for _, segment := range segments {
 		if settingApplies(setting, intent, outputProfile, intendedMediaShape(preset, resolveMediaShape([]ResolveSegment{segment}, input.SourceURL))) {
 			return true
@@ -819,7 +930,12 @@ func resolvedSettingApplies(setting SettingDefinition, intent, outputProfile, sh
 }
 
 func commonDefaultSettings(catalog []Capability, provider, outputProfile string, selected []SettingDefinition) []SettingDefinition {
-	common := append([]SettingDefinition(nil), selected...)
+	common := make([]SettingDefinition, 0, len(selected))
+	for _, field := range selected {
+		if !field.PostOnly {
+			common = append(common, field)
+		}
+	}
 	for _, candidate := range catalog {
 		if candidate.Provider != provider || candidate.OutputProfile != outputProfile {
 			continue
@@ -897,15 +1013,23 @@ var providerDisplayNames = map[string]string{
 	ProviderPinterest:      "Pinterest",
 	ProviderTelegram:       "Telegram",
 	ProviderBluesky:        "Bluesky",
+	ProviderDevNull:        "dev/null",
 	ProviderThreads:        "Threads",
 	ProviderDiscord:        "Discord",
 }
 
-func providerDisplayName(provider string) string {
-	if name := providerDisplayNames[provider]; name != "" {
+// ProviderDisplayName returns the human-readable display name for a provider key,
+// or the normalized key itself if unknown.
+func ProviderDisplayName(provider string) string {
+	normalized := strings.ToLower(strings.TrimSpace(provider))
+	if name := providerDisplayNames[normalized]; name != "" {
 		return name
 	}
 	return provider
+}
+
+func providerDisplayName(provider string) string {
+	return ProviderDisplayName(provider)
 }
 
 func selectDestinationCapability(catalog []Capability, provider string, input ResolveInput, shape, preset string) *Capability {
@@ -1132,7 +1256,7 @@ func destinationSegments(segments []ResolveSegment, strategy string) []ResolveSe
 	if strategy != "join" || len(segments) < 2 {
 		return segments
 	}
-	joined := ResolveSegment{ID: segments[0].ID, Title: segments[0].Title, URL: segments[0].URL}
+	joined := ResolveSegment{ID: segments[0].ID, Title: segments[0].Title, URL: segments[0].URL, Description: segments[0].Description, Settings: segments[0].Settings}
 	bodies := make([]string, 0, len(segments))
 	for _, segment := range segments {
 		if body := strings.TrimSpace(segment.Body); body != "" {
@@ -1164,6 +1288,9 @@ func ApplyAccountConstraints(resolved *ResolvedCapability, input AccountConstrai
 		return
 	}
 	applyResolvedConstraintValues(resolved, input.Constraints)
+	if projected, applied, _ := projectTextCards(resolved.Provider, resolved.OutputProfile, input.Segments, input.Settings); applied {
+		input.Segments = projected
+	}
 
 	issues := make([]ValidationIssue, 0, len(resolved.Issues))
 	for _, issue := range resolved.Issues {
@@ -1179,6 +1306,12 @@ func ApplyAccountConstraints(resolved *ResolvedCapability, input AccountConstrai
 }
 
 func applyResolvedConstraintValues(resolved *ResolvedCapability, constraints map[string]any) {
+	if value, ok := constraintInt64(constraints["max_image_size_bytes"]); ok && value > 0 {
+		resolved.Media.MaxImageSizeBytes = value
+	}
+	if value, ok := constraintInt64(constraints["max_image_pixels"]); ok && value > 0 {
+		resolved.Media.MaxPixels = value
+	}
 	if value, ok := constraintInt(constraints["text_limit"]); ok && value > 0 {
 		resolved.TextLimit = value
 	}
@@ -1219,9 +1352,9 @@ func validateAccountConstraintSegment(resolved ResolvedCapability, segment Resol
 		resolved.Capability,
 		segment.Body,
 		segment.Title,
-		"",
+		segment.Description,
 		segment.Media,
-		settings,
+		mergeSegmentSettings(settings, segment.Settings),
 	)
 	for index := range segmentIssues {
 		segmentIssues[index].SegmentID = segment.ID
@@ -1463,7 +1596,7 @@ func NormalizeMediaTextLinkSettings(provider string, mediaCount int, settings ma
 		return settings
 	}
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case ProviderX, ProviderThreads, ProviderMastodon, ProviderLinkedIn, ProviderFacebook, ProviderInstagram:
+	case ProviderX, ProviderThreads, ProviderMastodon, ProviderPixelfed, ProviderLinkedIn, ProviderFacebook, ProviderInstagram:
 		if _, hasURL := settings["url"]; !hasURL {
 			if _, hasLinkURL := settings["link_url"]; !hasLinkURL {
 				return settings
@@ -1490,7 +1623,7 @@ func NormalizeResolvedSettings(provider, profile string, settings map[string]any
 		return settings
 	}
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case ProviderX, ProviderThreads, ProviderMastodon, ProviderLinkedIn, ProviderFacebook, ProviderInstagram:
+	case ProviderX, ProviderThreads, ProviderMastodon, ProviderPixelfed, ProviderLinkedIn, ProviderFacebook, ProviderInstagram:
 		var normalized map[string]any
 		for _, key := range []string{"url", "link_url", "link_title", "link_description"} {
 			if _, ok := settings[key]; !ok {
@@ -1512,34 +1645,175 @@ func NormalizeResolvedSettings(provider, profile string, settings map[string]any
 }
 
 func ValidateOutput(provider, outputProfile, fallbackProfile, body, title, description string, media []MediaItem, settings map[string]any) []ValidationIssue {
-	shape := resolveMediaShape([]ResolveSegment{{Media: media}}, "")
+	return ValidateSegmentOutput(provider, outputProfile, fallbackProfile, body, title, description, media, media, settings)
+}
+
+// ValidateSegmentOutput validates one segment of a destination whose segments
+// together carry destinationMedia. Destination-scoped settings belong to the
+// whole rendition, so they apply when the destination's combined media shape
+// supports them, the same rule Resolve uses to offer them. Segment and media
+// settings follow the segment's own shape. Adapters apply a media-only
+// destination setting to the segments that carry media.
+func ValidateSegmentOutput(provider, outputProfile, fallbackProfile, body, title, description string, media, destinationMedia []MediaItem, settings map[string]any) []ValidationIssue {
+	if textcards.Supported(provider, outputProfile) {
+		style, err := textcards.Parse(settings)
+		if err == nil && style.Applies(provider, outputProfile, body, len(media)) {
+			err = textcards.ValidateText(body)
+		}
+		if err != nil {
+			return []ValidationIssue{validationIssue("text_card_invalid", err.Error(), provider, fallbackProfile, "text_card")}
+		}
+	}
 	settings = NormalizeMediaTextLinkSettings(provider, len(media), settings)
-	if capability, ok := findOutputForValidation(provider, outputProfile, fallbackProfile, shape); ok {
-		intent := ""
-		if len(capability.Intents) > 0 {
-			intent = capability.Intents[0]
-		}
-		active := make([]SettingDefinition, 0, len(capability.Settings))
-		for _, setting := range capability.Settings {
-			if settingApplies(setting, intent, capability.OutputProfile, shape) {
-				active = append(active, setting)
-			}
-		}
-		capability.Settings = active
+	if capability, ok := segmentOutputCapability(provider, outputProfile, fallbackProfile, media, destinationMedia, settings); ok {
 		return validateCapability(capability, body, title, description, media, settings)
 	}
 	return Validate(provider, fallbackProfile, body, title, description, media, settings)
 }
 
+// NormalizeSegmentOutputSettings returns the settings ValidateSegmentOutput
+// judges for this segment, without the hidden ones. Publishing sends exactly
+// these, so a value the composer hides is never validated away and then
+// delivered to the provider anyway.
+func NormalizeSegmentOutputSettings(provider, outputProfile, fallbackProfile string, media, destinationMedia []MediaItem, settings map[string]any) map[string]any {
+	settings = NormalizeMediaTextLinkSettings(provider, len(media), settings)
+	if capability, ok := segmentOutputCapability(provider, outputProfile, fallbackProfile, media, destinationMedia, settings); ok {
+		return NormalizeSettings(capability, settings, len(media))
+	}
+	// A legacy rendition has no output profile to select a format from, so
+	// settings for other formats cannot be told apart from ones the publisher
+	// adds (such as a resolved link url). Settings whose dependencies are
+	// unmet are still hidden for every format, so they are dropped.
+	if capability, ok := Find(provider, fallbackProfile); ok {
+		return withoutUnmetDependencies(capability.Settings, settings, len(media))
+	}
+	return settings
+}
+
+// segmentOutputCapability selects the output capability for a segment and
+// keeps only the settings that apply to its content. Destination-scoped
+// settings follow the destination's combined media shape; segment and media
+// settings follow the segment's own shape.
+func segmentOutputCapability(provider, outputProfile, fallbackProfile string, media, destinationMedia []MediaItem, settings map[string]any) (Capability, bool) {
+	shape := resolveMediaShape([]ResolveSegment{{Media: media}}, settingsValue(settings, "url"))
+	destinationShape := resolveMediaShape([]ResolveSegment{{Media: destinationMedia}}, settingsValue(settings, "url"))
+	capability, ok := findOutputForValidation(provider, outputProfile, fallbackProfile, shape)
+	if !ok {
+		return Capability{}, false
+	}
+	intent := ""
+	if len(capability.Intents) > 0 {
+		intent = capability.Intents[0]
+	}
+	active := make([]SettingDefinition, 0, len(capability.Settings))
+	for _, setting := range capability.Settings {
+		settingShape := destinationShape
+		if setting.Scope == SettingScopeSegment || setting.Scope == SettingScopeMediaItem {
+			settingShape = shape
+		}
+		if settingApplies(setting, intent, capability.OutputProfile, settingShape) {
+			active = append(active, setting)
+		}
+	}
+	capability.Settings = active
+	return capability, true
+}
+
+// providerSettingKeys lists every setting key any format of a provider
+// declares, so normalization can tell a value left from another format or
+// mode apart from a key the provider never offers.
+var providerSettingKeys = sync.OnceValue(func() map[string]map[string]struct{} {
+	keys := map[string]map[string]struct{}{}
+	for _, capability := range All() {
+		if keys[capability.Provider] == nil {
+			keys[capability.Provider] = map[string]struct{}{}
+		}
+		for _, setting := range capability.Settings {
+			keys[capability.Provider][setting.Key] = struct{}{}
+		}
+	}
+	return keys
+})
+
+// NormalizeSettings drops provider settings the composer does not show for
+// this content: keys the provider declares for another format, mode or media
+// shape, and settings whose dependencies are unmet (for example TikTok Direct
+// Post options in Upload mode). capability.Settings must hold only the
+// settings that apply to the content. The user cannot see or change hidden
+// values, so they must never block a post or reach the provider. Keys no
+// format of the provider declares are kept and reported as unsupported.
+func NormalizeSettings(capability Capability, settings map[string]any, mediaCount int) map[string]any {
+	if len(settings) == 0 {
+		return settings
+	}
+	active := make(map[string]SettingDefinition, len(capability.Settings))
+	for _, setting := range capability.Settings {
+		active[setting.Key] = setting
+	}
+	known := providerSettingKeys()[capability.Provider]
+	var out map[string]any
+	drop := func(key string) {
+		if out == nil {
+			out = make(map[string]any, len(settings))
+			for existing, value := range settings {
+				out[existing] = value
+			}
+		}
+		delete(out, key)
+	}
+	for key := range settings {
+		if _, ok := active[key]; ok {
+			continue
+		}
+		if _, ok := known[key]; ok {
+			drop(key)
+		}
+	}
+	if out == nil {
+		out = settings
+	}
+	return withoutUnmetDependencies(capability.Settings, out, mediaCount)
+}
+
+// withoutUnmetDependencies drops settings whose dependencies are unmet,
+// repeating because dropping one can leave another's dependency unmet. The
+// input map is not modified.
+func withoutUnmetDependencies(definitions []SettingDefinition, settings map[string]any, mediaCount int) map[string]any {
+	byKey := make(map[string]SettingDefinition, len(definitions))
+	for _, setting := range definitions {
+		byKey[setting.Key] = setting
+	}
+	current := settings
+	copied := false
+	for changed := true; changed; {
+		changed = false
+		for key := range current {
+			if setting, ok := byKey[key]; ok && !settingDependenciesMet(setting, current, mediaCount) {
+				if !copied {
+					current = maps.Clone(current)
+					copied = true
+				}
+				delete(current, key)
+				changed = true
+				break
+			}
+		}
+	}
+	return current
+}
+
+// mediaItemCapability selects the capability for one media item, keeping only
+// the media-item settings that apply to that item's own shape.
+//
 //nolint:gocyclo
-func ValidateMediaSettings(provider, outputProfile, fallbackProfile string, media MediaItem, settings map[string]any) []ValidationIssue {
+func mediaItemCapability(provider, outputProfile, fallbackProfile string, media MediaItem) (Capability, bool) {
 	shape := resolveMediaShape([]ResolveSegment{{Media: []MediaItem{media}}}, "")
 	capability, ok := findOutputForValidation(provider, outputProfile, fallbackProfile, shape)
 	if !ok {
 		capability, ok = Find(provider, fallbackProfile)
 	}
 	if !ok {
-		return []ValidationIssue{validationIssue("unsupported_profile", fmt.Sprintf("%s does not support %s", provider, fallbackProfile), provider, fallbackProfile, "profile")}
+		return Capability{}, false
 	}
 	intent := ""
 	if len(capability.Intents) > 0 {
@@ -1552,6 +1826,26 @@ func ValidateMediaSettings(provider, outputProfile, fallbackProfile string, medi
 		}
 	}
 	capability.Settings = active
+	return capability, true
+}
+
+// NormalizeMediaItemSettings drops the media-item settings the composer hides
+// for this item, such as image tags left on a video, before they are resolved
+// or sent to the provider.
+func NormalizeMediaItemSettings(provider, outputProfile, fallbackProfile string, media MediaItem, settings map[string]any) map[string]any {
+	if capability, ok := mediaItemCapability(provider, outputProfile, fallbackProfile, media); ok {
+		return NormalizeSettings(capability, settings, 1)
+	}
+	return settings
+}
+
+func ValidateMediaSettings(provider, outputProfile, fallbackProfile string, media MediaItem, settings map[string]any) []ValidationIssue {
+	capability, ok := mediaItemCapability(provider, outputProfile, fallbackProfile, media)
+	if !ok {
+		return []ValidationIssue{validationIssue("unsupported_profile", fmt.Sprintf("%s does not support %s", provider, fallbackProfile), provider, fallbackProfile, "profile")}
+	}
+	active := capability.Settings
+	settings = NormalizeSettings(capability, settings, 1)
 	issues := validateUnsupportedSettings(capability, settings)
 	for _, field := range active {
 		value := settingsValue(settings, field.Key)
@@ -1606,18 +1900,25 @@ func findOutputForValidation(provider, outputProfile, fallbackProfile, shape str
 	return Capability{}, false
 }
 
-//nolint:gocyclo
-func validateCapability(capability Capability, body, title, description string, media []MediaItem, settings map[string]any) []ValidationIssue {
+// ValidateTextContent applies native content limits without requiring media or
+// provider settings that the author will choose when completing the draft.
+func ValidateTextContent(capability Capability, body, title, description string, settings map[string]any) []ValidationIssue {
 	provider := capability.Provider
 	profile := capability.Profile
+	authoredDescription := description
+	title = textutil.FirstNonEmpty(settingsValue(settings, "title"), title)
+	description = textutil.FirstNonEmpty(description, settingsValue(settings, "description"))
 	issues := []ValidationIssue{}
 	if provider == ProviderYouTube {
+		if err := providerlimits.ValidateYouTubeTitleCharacters(title); err != nil {
+			issues = append(issues, ValidationIssue{Severity: "error", Code: "title_invalid", Message: err.Error(), Provider: provider, Profile: profile, Field: "title"})
+		}
 		value, field := body, "body"
 		if setting := settingsValue(settings, "description"); setting != "" {
 			value, field = setting, "settings.description"
 		}
-		if strings.TrimSpace(description) != "" {
-			value, field = description, "description"
+		if strings.TrimSpace(authoredDescription) != "" {
+			value, field = authoredDescription, "description"
 		}
 		if err := providerlimits.ValidateYouTubeDescription(value); err != nil {
 			issues = append(issues, ValidationIssue{Severity: "error", Code: "description_invalid", Message: err.Error(), Provider: provider, Profile: profile, Field: field})
@@ -1634,6 +1935,45 @@ func validateCapability(capability Capability, body, title, description string, 
 	issues = append(issues, validateTextConstraint(capability, "body", body, capability.Content.Body)...)
 	issues = append(issues, validateTextConstraint(capability, "title", title, capability.Content.Title)...)
 	issues = append(issues, validateTextConstraint(capability, "description", description, capability.Content.Description)...)
+	return append(issues, validateTitleDescriptionSettings(capability, title, description)...)
+}
+
+func validateTitleDescriptionSettings(capability Capability, title, description string) []ValidationIssue {
+	issues := []ValidationIssue{}
+	for _, field := range capability.Settings {
+		var value string
+		var requiredByContent bool
+		switch field.Key {
+		case "title":
+			value = title
+			requiredByContent = capability.TitleRequired
+		case "description":
+			value = description
+			requiredByContent = capability.DescriptionRequired
+		default:
+			continue
+		}
+		if value == "" {
+			if field.Required && !requiredByContent {
+				issues = append(issues, settingValidationIssue(capability, field, "setting_required", fmt.Sprintf("%s is required", field.Label)))
+			}
+			continue
+		}
+		// Validate the effective authored text, rather than rereading a missing
+		// setting when the value came from a canonical title or description.
+		field.Dependencies, field.Conflicts = nil, nil
+		issues = append(issues, validateSettingDefinition(capability, field, map[string]any{field.Key: value}, 0)...)
+	}
+	return issues
+}
+
+//nolint:gocyclo
+func validateCapability(capability Capability, body, title, description string, media []MediaItem, settings map[string]any) []ValidationIssue {
+	provider := capability.Provider
+	profile := capability.Profile
+	settings = NormalizeSettings(capability, settings, len(media))
+	issues := ValidateAttachmentRequirement(provider, profile, media, settings)
+	issues = append(issues, ValidateTextContent(capability, body, title, description, settings)...)
 	if len(media) < capability.Media.MinCount {
 		issues = append(issues, ValidationIssue{
 			Severity: "error",
@@ -1661,18 +2001,23 @@ func validateCapability(capability Capability, body, title, description string, 
 			}
 		}
 	}
+	if provider == ProviderBluesky && len(media) > 1 {
+		for _, item := range media {
+			if strings.EqualFold(strings.TrimSpace(item.MimeType), "image/gif") {
+				issues = append(issues, ValidationIssue{Severity: "error", Code: "gif_exclusive", Message: "A GIF must be the only attachment for Bluesky.", Provider: provider, Profile: profile, Field: "media", MediaID: item.ID})
+				break
+			}
+		}
+	}
 	for _, item := range media {
 		issues = append(issues, validateMediaItem(capability, item)...)
 	}
 	issues = append(issues, validateUnsupportedSettings(capability, settings)...)
 	for _, field := range capability.Settings {
-		value := settingsValue(settings, field.Key)
-		switch field.Key {
-		case "title":
-			value = firstNonEmptyCapability(value, title)
-		case "description":
-			value = firstNonEmptyCapability(value, description)
+		if field.Key == "title" || field.Key == "description" {
+			continue
 		}
+		value := settingsValue(settings, field.Key)
 		if field.Required && settingDependenciesMet(field, settings, len(media)) && (value == "" || (field.Type == "boolean" && !settingBooleanValue(settings, field.Key))) {
 			issues = append(issues, settingValidationIssue(capability, field, "setting_required", fmt.Sprintf("%s is required", field.Label)))
 			continue
@@ -1729,6 +2074,7 @@ func validateSettingDefinition(capability Capability, field SettingDefinition, s
 			issues = append(issues, settingValidationIssue(capability, field, "setting_conflict", fmt.Sprintf("%s conflicts with %s", field.Label, conflict.Key)))
 		}
 	}
+	issues = append(issues, validateSettingRules(capability, field, settings, mediaCount)...)
 	value := settingsValue(settings, field.Key)
 	if field.Control == "media_tags" {
 		return validateMediaTagsSetting(capability, field, value)
@@ -1803,11 +2149,17 @@ func validateSettingDefinition(capability Capability, field SettingDefinition, s
 			issues = append(issues, settingValidationIssue(capability, field, "setting_local_datetime_invalid", fmt.Sprintf("%s must use YYYY-MM-DDTHH:MM", field.Label)))
 		}
 	}
+	if field.Constraints.DateTime {
+		if _, err := time.Parse(time.RFC3339, value); err != nil {
+			issues = append(issues, settingValidationIssue(capability, field, "setting_datetime_invalid", fmt.Sprintf("%s must be an RFC 3339 time with a timezone", field.Label)))
+		}
+	}
 	return issues
 }
 
 // ValidateDefaultSettings checks only values supplied for a reusable preset.
 // Missing required fields remain a decision for the publication that uses it.
+// Null values clear stored settings and do not request a provider feature.
 func ValidateDefaultSettings(capability Capability, scope string, values, context map[string]any) []ValidationIssue {
 	fields := make(map[string]SettingDefinition, len(capability.Settings))
 	for _, field := range capability.Settings {
@@ -1821,16 +2173,20 @@ func ValidateDefaultSettings(capability Capability, scope string, values, contex
 	sort.Strings(keys)
 	for _, key := range keys {
 		value := values[key]
+		if value == nil {
+			continue
+		}
 		field, ok := fields[key]
 		if !ok || field.Scope != scope {
 			issues = append(issues, ValidationIssue{Severity: "error", Code: "unsupported_setting", Field: key, Message: key + " is not supported by this account or scope"})
 			continue
 		}
-		if attachmentDependentDefault(field) {
-			issues = append(issues, settingValidationIssue(capability, field, "setting_requires_post_media", "Choose media-specific settings on the post."))
+		if field.PostOnly {
+			issues = append(issues, settingValidationIssue(capability, field, "setting_requires_post", "Choose this setting on the post."))
 			continue
 		}
-		if value == nil {
+		if attachmentDependentDefault(field) {
+			issues = append(issues, settingValidationIssue(capability, field, "setting_requires_post_media", "Choose media-specific settings on the post."))
 			continue
 		}
 		if text, ok := value.(string); ok && text == "" {
@@ -1841,21 +2197,21 @@ func ValidateDefaultSettings(capability Capability, scope string, values, contex
 			continue
 		}
 		validated := field
-		validated.Dependencies = nil
-		for _, condition := range field.Dependencies {
-			if _, known := fields[condition.Key]; known {
-				validated.Dependencies = append(validated.Dependencies, condition)
-			}
-		}
-		validated.Conflicts = nil
-		for _, condition := range field.Conflicts {
-			if _, known := fields[condition.Key]; known {
-				validated.Conflicts = append(validated.Conflicts, condition)
-			}
-		}
+		validated.Dependencies = knownSettingConditions(field.Dependencies, fields)
+		validated.Conflicts = knownSettingConditions(field.Conflicts, fields)
 		issues = append(issues, validateSettingDefinition(capability, validated, context, 0)...)
 	}
 	return issues
+}
+
+func knownSettingConditions(conditions []SettingCondition, fields map[string]SettingDefinition) []SettingCondition {
+	var known []SettingCondition
+	for _, condition := range conditions {
+		if _, exists := fields[condition.Key]; exists {
+			known = append(known, condition)
+		}
+	}
+	return known
 }
 
 func attachmentDependentDefault(field SettingDefinition) bool {
@@ -2011,6 +2367,51 @@ func settingConditionMatches(condition SettingCondition, settings map[string]any
 	}
 }
 
+// validateSettingRules enforces the interaction rules a setting declares for
+// clients: a setting that cannot be turned on, a choice that cannot be
+// selected, and a toggle that needs at least one of its options. The caller
+// only validates settings that hold a value, so each rule applies to an
+// explicit choice.
+func validateSettingRules(capability Capability, field SettingDefinition, settings map[string]any, mediaCount int) []ValidationIssue {
+	issues := []ValidationIssue{}
+	if anySettingConditionMatches(field.DisabledWhen, settings, mediaCount) {
+		message := field.DisabledReason
+		if message == "" {
+			message = fmt.Sprintf("%s is not available with the current settings", field.Label)
+		}
+		issues = append(issues, settingValidationIssue(capability, field, "setting_disabled", message))
+	}
+	value := settingsValue(settings, field.Key)
+	for _, rule := range field.OptionRules {
+		if rule.Value == value && anySettingConditionMatches(rule.DisabledWhen, settings, mediaCount) {
+			issues = append(issues, settingValidationIssue(capability, field, "setting_option_disabled", rule.Reason))
+		}
+	}
+	if len(field.RequiresAnyOf) > 0 && field.Type == "boolean" {
+		satisfied := false
+		for _, key := range field.RequiresAnyOf {
+			satisfied = satisfied || settingBooleanValue(settings, key)
+		}
+		if !satisfied {
+			message := field.RequiresAnyOfMessage
+			if message == "" {
+				message = fmt.Sprintf("%s requires at least one of %s", field.Label, strings.Join(field.RequiresAnyOf, ", "))
+			}
+			issues = append(issues, settingValidationIssue(capability, field, "setting_requires_any_of", message))
+		}
+	}
+	return issues
+}
+
+func anySettingConditionMatches(conditions []SettingCondition, settings map[string]any, mediaCount int) bool {
+	for _, condition := range conditions {
+		if settingConditionMatches(condition, settings, mediaCount) {
+			return true
+		}
+	}
+	return false
+}
+
 func settingDependenciesMet(field SettingDefinition, settings map[string]any, mediaCount int) bool {
 	for _, dependency := range field.Dependencies {
 		if !settingConditionMatches(dependency, settings, mediaCount) {
@@ -2021,19 +2422,13 @@ func settingDependenciesMet(field SettingDefinition, settings map[string]any, me
 }
 
 func settingBooleanValue(settings map[string]any, key string) bool {
-	value, exists := settings[key]
-	if !exists {
-		return false
-	}
-	switch typed := value.(type) {
-	case bool:
-		return typed
-	case string:
-		parsed, _ := strconv.ParseBool(strings.TrimSpace(typed))
-		return parsed
-	default:
-		return false
-	}
+	// Issue #414: delegate to the shared settingx.Bool owner so the
+	// capability preview agrees with what the provider adapters already
+	// send for the same stored value. This deliberately changes two edge
+	// cases versus the previous strconv.ParseBool rule: "yes"/"on" now
+	// read true (adapters already sent them as enabled) and "t" now reads
+	// false (adapters already sent it as disabled).
+	return settingx.Bool(settings, key)
 }
 
 func splitSettingItems(value string) []string {
@@ -2047,15 +2442,10 @@ func splitSettingItems(value string) []string {
 	return out
 }
 
-func firstNonEmptyCapability(values ...string) string {
-	for _, value := range values {
-		if value = strings.TrimSpace(value); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
+// validateUnsupportedSettings flags provider settings that are not in the
+// capability catalog. Mention metadata is validated by the publication text
+// owners, not the provider settings catalog. Null values clear stored settings
+// and do not request a provider feature.
 func validateUnsupportedSettings(capability Capability, settings map[string]any) []ValidationIssue {
 	if len(settings) == 0 {
 		return nil
@@ -2067,13 +2457,13 @@ func validateUnsupportedSettings(capability Capability, settings map[string]any)
 	issues := []ValidationIssue{}
 	for key, value := range settings {
 		key = strings.TrimSpace(key)
-		if key == "" {
+		if value == nil || key == "" || key == "attachment_requirement" || key == "mentions" || key == "caption_mentions" {
 			continue
 		}
 		if _, ok := known[key]; ok {
 			continue
 		}
-		if legacySettingSupported(capability.Provider, key) {
+		if legacySettingSupported(capability.Provider, capability.Profile, key) {
 			continue
 		}
 		if strings.TrimSpace(fmt.Sprint(value)) == "" {
@@ -2091,12 +2481,19 @@ func validateUnsupportedSettings(capability Capability, settings map[string]any)
 	return issues
 }
 
-func legacySettingSupported(provider, key string) bool {
+// legacySettingSupported reports whether a retained historical setting key is
+// still accepted for the provider profile even when it is absent from the
+// current capability catalog.
+func legacySettingSupported(provider, profile, key string) bool {
 	switch provider {
 	case ProviderX:
 		return key == "quote_tweet_id"
 	case ProviderBluesky:
 		return key == "quote_uri" || key == "quote_cid" || key == "mention_dids"
+	case ProviderInstagram:
+		return providerlimits.InstagramOmitsCollaborators(profile) && key == "collaborators"
+	case ProviderTikTok:
+		return tiktokLegacySettingSupported(key)
 	default:
 		return false
 	}
@@ -2110,9 +2507,146 @@ func validateProviderSettings(provider, profile string, mediaCount int, settings
 		return validateMastodonSettings(profile, mediaCount, settings)
 	case ProviderTikTok:
 		return validateTikTokSettings(profile, mediaCount, settings)
+	case ProviderInstagram:
+		return validateInstagramSettings(profile, settings)
+	case ProviderGoogleBusiness:
+		return validateGoogleBusinessSettings(settings)
 	default:
 		return nil
 	}
+}
+
+func validateGoogleBusinessSettings(settings map[string]any) []ValidationIssue {
+	topic := strings.ToLower(strings.TrimSpace(settingx.String(settings, "topic_type")))
+	if topic == "" {
+		topic = "standard"
+	}
+	issues := []ValidationIssue{}
+	if topic == "event" || topic == "offer" {
+		issues = append(issues, validateGoogleBusinessEventSettings(settings)...)
+	}
+	if topic == "offer" {
+		issues = append(issues, validateGoogleBusinessOfferSettings(settings)...)
+	}
+	return issues
+}
+
+func validateGoogleBusinessEventSettings(settings map[string]any) []ValidationIssue {
+	issues := []ValidationIssue{}
+	title := strings.TrimSpace(settingx.String(settings, "event_title"))
+	if title == "" {
+		issues = append(issues, ValidationIssue{
+			Severity: "error", Code: "googlebusiness_event_title_required", Field: "event_title",
+			Message: "Google Business Event and Offer posts require an event name.",
+		})
+	} else if utf8.RuneCountInString(title) > 58 {
+		issues = append(issues, ValidationIssue{
+			Severity: "error", Code: "googlebusiness_event_title_too_long", Field: "event_title",
+			Message: "Google Business event names support at most 58 characters.",
+		})
+	}
+	issues = append(issues, validateGoogleBusinessScheduleDates(settings)...)
+	for _, timeField := range []struct{ key, label string }{
+		{"event_start_time", "Start time"},
+		{"event_end_time", "End time"},
+	} {
+		if raw := strings.TrimSpace(settingx.String(settings, timeField.key)); raw != "" {
+			if _, err := time.Parse("15:04", raw); err != nil {
+				issues = append(issues, ValidationIssue{
+					Severity: "error", Code: "googlebusiness_" + timeField.key + "_invalid", Field: timeField.key,
+					Message: timeField.label + " must use HH:MM format.",
+				})
+			}
+		}
+	}
+	return issues
+}
+
+func validateGoogleBusinessScheduleDates(settings map[string]any) []ValidationIssue {
+	issues := []ValidationIssue{}
+	startRaw := strings.TrimSpace(settingx.String(settings, "event_start_date"))
+	var startDate time.Time
+	var hasStart bool
+	if startRaw == "" {
+		issues = append(issues, ValidationIssue{
+			Severity: "error", Code: "googlebusiness_event_start_date_required", Field: "event_start_date",
+			Message: "Google Business Event and Offer posts require a start date.",
+		})
+	} else if parsed, err := time.Parse("2006-01-02", startRaw); err != nil {
+		issues = append(issues, ValidationIssue{
+			Severity: "error", Code: "googlebusiness_event_start_date_invalid", Field: "event_start_date",
+			Message: "Start date must use YYYY-MM-DD format.",
+		})
+	} else {
+		startDate = parsed
+		hasStart = true
+	}
+	if endRaw := strings.TrimSpace(settingx.String(settings, "event_end_date")); endRaw != "" {
+		if parsedEnd, err := time.Parse("2006-01-02", endRaw); err != nil {
+			issues = append(issues, ValidationIssue{
+				Severity: "error", Code: "googlebusiness_event_end_date_invalid", Field: "event_end_date",
+				Message: "End date must use YYYY-MM-DD format.",
+			})
+		} else if hasStart && parsedEnd.Before(startDate) {
+			issues = append(issues, ValidationIssue{
+				Severity: "error", Code: "googlebusiness_event_end_before_start", Field: "event_end_date",
+				Message: "End date must be on or after the start date.",
+			})
+		}
+	}
+	return issues
+}
+
+func validateGoogleBusinessOfferSettings(settings map[string]any) []ValidationIssue {
+	issues := []ValidationIssue{}
+	cta := strings.ToLower(strings.TrimSpace(settingx.String(settings, "call_to_action")))
+	if cta != "" && cta != "none" {
+		issues = append(issues, ValidationIssue{
+			Severity: "error", Code: "googlebusiness_offer_cta_unsupported", Field: "call_to_action",
+			Message: "Google Business Offer posts cannot include a call-to-action button.",
+		})
+	}
+	coupon := strings.TrimSpace(settingx.String(settings, "offer_coupon_code"))
+	redeemURL := strings.TrimSpace(settingx.String(settings, "offer_redeem_url"))
+	if coupon == "" && redeemURL == "" {
+		issues = append(issues, ValidationIssue{
+			Severity: "error", Code: "googlebusiness_offer_redemption_required", Field: "offer_coupon_code",
+			Message: "Google Business Offer posts require a coupon code or redemption link.",
+		})
+	}
+	if redeemURL != "" {
+		parsed, err := url.Parse(redeemURL)
+		if err != nil || (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) || parsed.Hostname() == "" || parsed.User != nil {
+			issues = append(issues, ValidationIssue{
+				Severity: "error", Code: "googlebusiness_offer_redeem_url_invalid", Field: "offer_redeem_url",
+				Message: "Redemption link must be an absolute HTTP or HTTPS URL.",
+			})
+		}
+	}
+	return issues
+}
+
+func validateInstagramSettings(profile string, settings map[string]any) []ValidationIssue {
+	issues := []ValidationIssue{}
+	collaborators := providerlimits.InstagramCollaborators(settingsValue(settings, "collaborators"))
+	if providerlimits.InstagramOmitsCollaborators(profile) && len(collaborators) > 0 {
+		issues = append(issues, ValidationIssue{
+			Severity: "warning", Code: "instagram_story_collaborators_omitted",
+			Message:  "Instagram Stories do not support collaborators. OpenPost will publish the Story without them.",
+			Provider: ProviderInstagram, Profile: profile, Field: "collaborators",
+		})
+	}
+	for _, violation := range providerlimits.ValidateInstagramSettings(profile, settingBooleanValue(settings, "is_trial_reel"), collaborators) {
+		if violation.Code == providerlimits.InstagramCollaboratorLimitExceeded {
+			// The setting constraint exposes and validates this shared limit.
+			continue
+		}
+		issues = append(issues, ValidationIssue{
+			Severity: "error", Code: violation.Code, Message: violation.Message,
+			Provider: ProviderInstagram, Profile: profile, Field: violation.Field,
+		})
+	}
+	return issues
 }
 
 func validateXSettings(profile string, mediaCount int, settings map[string]any) []ValidationIssue {
@@ -2153,24 +2687,6 @@ func validateMastodonSettings(profile string, mediaCount int, settings map[strin
 	}}
 }
 
-func validateTikTokSettings(profile string, mediaCount int, settings map[string]any) []ValidationIssue {
-	if profile != models.ContentProfileCarousel || settingsValue(settings, "cover_index") == "" {
-		return nil
-	}
-	index, err := strconv.Atoi(settingsValue(settings, "cover_index"))
-	if err == nil && index >= 0 && index < mediaCount {
-		return nil
-	}
-	return []ValidationIssue{{
-		Severity: "error",
-		Code:     "tiktok_cover_index_invalid",
-		Message:  "TikTok cover image must select one of the attached photos.",
-		Provider: ProviderTikTok,
-		Profile:  profile,
-		Field:    "cover_index",
-	}}
-}
-
 //nolint:gocyclo
 func validateMediaItem(capability Capability, item MediaItem) []ValidationIssue {
 	issues := []ValidationIssue{}
@@ -2180,8 +2696,17 @@ func validateMediaItem(capability Capability, item MediaItem) []ValidationIssue 
 	if capability.Media.MaxSizeBytes > 0 && item.Size > capability.Media.MaxSizeBytes {
 		issues = append(issues, ValidationIssue{Severity: "error", Code: "media_size", Message: "Media file is too large", Provider: capability.Provider, Profile: capability.Profile, MediaID: item.ID})
 	}
-	if strings.HasPrefix(item.MimeType, "image/") && capability.Media.MaxImageSizeBytes > 0 && item.Size > capability.Media.MaxImageSizeBytes {
-		issues = append(issues, ValidationIssue{Severity: "error", Code: "media_size", Message: fmt.Sprintf("Image is %d bytes; the maximum is %d bytes", item.Size, capability.Media.MaxImageSizeBytes), Provider: capability.Provider, Profile: capability.Profile, MediaID: item.ID})
+	isBlueskyGIF := capability.Provider == ProviderBluesky && strings.EqualFold(strings.TrimSpace(item.MimeType), "image/gif")
+	if strings.HasPrefix(item.MimeType, "image/") && !isBlueskyGIF && capability.Media.MaxImageSizeBytes > 0 && item.Size > capability.Media.MaxImageSizeBytes {
+		issues = append(issues, ValidationIssue{
+			Severity: "error", Code: "media_size",
+			Message:    fmt.Sprintf("Image is %.2f MB; the maximum is %.2f MB. Resize or replace this image.", float64(item.Size)/1_000_000, float64(capability.Media.MaxImageSizeBytes)/1_000_000),
+			Parameters: map[string]any{"size_bytes": item.Size, "max_size_bytes": capability.Media.MaxImageSizeBytes},
+			Provider:   capability.Provider, Profile: capability.Profile, MediaID: item.ID,
+		})
+	}
+	if strings.HasPrefix(item.MimeType, "image/") && capability.Media.MaxPixels > 0 && item.Width > 0 && item.Height > 0 && int64(item.Width) > capability.Media.MaxPixels/int64(item.Height) {
+		issues = append(issues, ValidationIssue{Severity: "error", Code: "media_pixels_max", Message: fmt.Sprintf("Image exceeds the destination limit of %d pixels", capability.Media.MaxPixels), Parameters: map[string]any{"max_pixels": capability.Media.MaxPixels}, Provider: capability.Provider, Profile: capability.Profile, MediaID: item.ID})
 	}
 	for _, boundary := range []struct {
 		invalid bool
@@ -2192,6 +2717,7 @@ func validateMediaItem(capability Capability, item MediaItem) []ValidationIssue 
 		{capability.Media.MaxWidth > 0 && item.Width > capability.Media.MaxWidth, "media_width_max", fmt.Sprintf("Media width must be at most %d pixels", capability.Media.MaxWidth)},
 		{capability.Media.MinHeight > 0 && item.Height < capability.Media.MinHeight, "media_height_min", fmt.Sprintf("Media height must be at least %d pixels", capability.Media.MinHeight)},
 		{capability.Media.MaxHeight > 0 && item.Height > capability.Media.MaxHeight, "media_height_max", fmt.Sprintf("Media height must be at most %d pixels", capability.Media.MaxHeight)},
+		{capability.Media.MaxShortSide > 0 && item.Width > 0 && item.Height > 0 && min(item.Width, item.Height) > capability.Media.MaxShortSide, "media_short_side_max", fmt.Sprintf("Media is %dx%d; images support at most %d pixels on the shorter side", item.Width, item.Height, capability.Media.MaxShortSide)},
 	} {
 		if boundary.invalid {
 			issues = append(issues, ValidationIssue{Severity: "error", Code: boundary.code, Message: boundary.message, Provider: capability.Provider, Profile: capability.Profile, MediaID: item.ID})
@@ -2212,12 +2738,20 @@ func validateMediaItem(capability Capability, item MediaItem) []ValidationIssue 
 	if capability.Media.AudioPolicy == "forbidden" && item.AudioChannels > 0 {
 		issues = append(issues, ValidationIssue{Severity: "error", Code: "media_audio_forbidden", Message: "Video must not include audio", Provider: capability.Provider, Profile: capability.Profile, MediaID: item.ID})
 	}
-	issues = append(issues, validateTextConstraint(capability, "alt_text", item.AltText, capability.Content.AltText)...)
+	// Meta accepts alt_text on image containers only, so alt text on a
+	// video carousel child is never projected to Instagram and stays
+	// unvalidated there.
+	if capability.Provider != ProviderInstagram || strings.HasPrefix(item.MimeType, "image/") {
+		for _, issue := range validateTextConstraint(capability, "alt_text", item.AltText, capability.Content.AltText) {
+			issue.MediaID = item.ID
+			issues = append(issues, issue)
+		}
+	}
 	if strings.HasPrefix(item.MimeType, "video/") && item.AnalysisStatus != "" && item.AnalysisStatus != "ready" && item.AnalysisStatus != "failed" {
 		issues = append(issues, ValidationIssue{Severity: "error", Code: "media_analysis_pending", Message: "Video analysis must finish before scheduling or publishing", Provider: capability.Provider, Profile: capability.Profile, MediaID: item.ID})
 	}
 	if strings.HasPrefix(item.MimeType, "video/") && item.AnalysisStatus == "failed" {
-		issues = append(issues, ValidationIssue{Severity: "error", Code: "media_analysis_failed", Message: firstNonEmpty(item.AnalysisError, "Video analysis failed"), Provider: capability.Provider, Profile: capability.Profile, MediaID: item.ID})
+		issues = append(issues, ValidationIssue{Severity: "error", Code: "media_analysis_failed", Message: textutil.FirstNonEmpty(item.AnalysisError, "Video analysis failed"), Provider: capability.Provider, Profile: capability.Profile, MediaID: item.ID})
 	}
 	if capability.Media.MaxDurationSeconds > 0 && item.DurationMS > int64(capability.Media.MaxDurationSeconds)*1000 {
 		issues = append(issues, ValidationIssue{Severity: "error", Code: "media_duration", Message: fmt.Sprintf("Video must be %d seconds or less", capability.Media.MaxDurationSeconds), Provider: capability.Provider, Profile: capability.Profile, MediaID: item.ID})
@@ -2242,7 +2776,7 @@ func validateMediaItem(capability Capability, item MediaItem) []ValidationIssue 
 		}
 	}
 	if capability.Media.RequiresPublicURL && !item.PublicURLReady {
-		issues = append(issues, ValidationIssue{Severity: "error", Code: "public_url_unreachable", Message: firstNonEmpty(item.PublicURLError, "Media publishing to this account requires a public HTTPS media URL. Ask an OpenPost administrator to configure OPENPOST_MEDIA_URL."), Provider: capability.Provider, Profile: capability.Profile, MediaID: item.ID})
+		issues = append(issues, ValidationIssue{Severity: "error", Code: "public_url_unreachable", Message: textutil.FirstNonEmpty(item.PublicURLError, "Media publishing to this account requires a public HTTPS media URL. Ask an OpenPost administrator to configure OPENPOST_MEDIA_URL."), Provider: capability.Provider, Profile: capability.Profile, MediaID: item.ID})
 	} else if !capability.Media.RequiresPublicURL && capability.Media.RequiresHTTPSFetchable && item.URL != "" {
 		parsed, err := url.Parse(item.URL)
 		if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
@@ -2294,15 +2828,6 @@ func validationCategories(c Capability) []string {
 		categories = append(categories, "app_review")
 	}
 	return categories
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 func mimeAllowed(mimeType string, allowed []string) bool {
@@ -2402,13 +2927,18 @@ func settingsValue(settings map[string]any, key string) string {
 	return ""
 }
 
-func linkSettings() []SettingField {
-	return []SettingField{{Key: "url", Label: "URL", Type: "url", Control: "url", Required: true}}
+func linkSettings() []SettingDefinition {
+	return []SettingDefinition{{Key: "url", Label: "URL", Type: "url", Control: "url", Required: true}}
 }
 
-func xSettings() []SettingField {
-	return []SettingField{
-		{Key: "quote_url", Label: "Quote post", Type: "url", Control: "quote_url", MediaShapes: []string{MediaShapeText}, Conflicts: []SettingCondition{{Key: "poll_options", Operator: "present"}}, Capability: "enterprise_quote", UnavailableReason: "Quote publishing requires X Enterprise API access."},
+func optionalLinkSettings(settings []SettingDefinition) []SettingDefinition {
+	// Text posts may carry a link without requiring one or changing their format.
+	return append([]SettingDefinition{{Key: "url", Label: "URL", Type: "url", Control: "url", MediaShapes: []string{MediaShapeText, MediaShapeLink}}}, settings...)
+}
+
+func xSettings() []SettingDefinition {
+	return []SettingDefinition{
+		{Key: "quote_url", Label: "Quote post", Type: "url", Control: "quote_url", MediaShapes: []string{MediaShapeText, MediaShapeLink}, Conflicts: []SettingCondition{{Key: "poll_options", Operator: "present"}}, Capability: "enterprise_quote", UnavailableReason: "Quote publishing requires X Enterprise API access."},
 		{Key: "poll_options", Label: "Poll", Type: "textarea", Control: "poll", Scope: SettingScopeSegment, MediaShapes: []string{MediaShapeText}, Constraints: SettingConstraint{MinItems: 2, MaxItems: 4, MinLength: 1, MaxLength: 25}, Conflicts: []SettingCondition{{Key: "media", Operator: "present"}, {Key: "quote_url", Operator: "present"}}, Help: "Add 2–4 options. Polls cannot include media or a quote."},
 		{Key: "poll_duration_minutes", Label: "Poll duration", Type: "number", Scope: SettingScopeSegment, Constraints: SettingConstraint{Minimum: float64Pointer(5), Maximum: float64Pointer(10080)}, Dependencies: []SettingCondition{{Key: "poll_options", Operator: "present"}}},
 		{Key: "reply_settings", Label: "Who can reply", Type: "select", Options: []string{"following", "mentionedUsers", "subscribers", "verified"}},
@@ -2416,12 +2946,12 @@ func xSettings() []SettingField {
 		{Key: "location_id", Label: "Location", Type: "select", Control: "remote_picker", OptionsSource: "x_locations", Capability: "geo", UnavailableReason: "X has not granted this account access to location publishing options."},
 		{Key: "paid_partnership", Label: "Paid partnership", Type: "boolean"},
 		{Key: "made_with_ai", Label: "Made with AI", Type: "boolean"},
-		{Key: "tagged_users", Label: "Tag people", Type: "tags", Control: "user_picker", Scope: SettingScopeMediaItem, MediaShapes: []string{MediaShapeSingleImage, MediaShapeMultipleImage}},
+		{Key: "tagged_users", Label: "Tag people", Type: "tags", Control: "user_picker", Scope: SettingScopeMediaItem, MediaShapes: []string{MediaShapeSingleImage, MediaShapeMultipleImage}, Constraints: SettingConstraint{MaxItems: providerlimits.XPostMaxTaggedUsers}, Help: "Tag up to 10 people per post. Enter X handles or numeric X user IDs, separated by commas; handles are resolved when publishing."},
 	}
 }
 
-func mastodonSettings() []SettingField {
-	return []SettingField{
+func mastodonSettings() []SettingDefinition {
+	return []SettingDefinition{
 		{Key: "visibility", Label: "Visibility", Type: "select", Options: []string{"public", "unlisted", "private", "direct"}},
 		{Key: "spoiler_text", Label: "Content warning", Type: "text"},
 		{Key: "sensitive", Label: "Sensitive media", Type: "boolean"},
@@ -2436,8 +2966,8 @@ func mastodonSettings() []SettingField {
 	}
 }
 
-func pixelfedSettings() []SettingField {
-	return []SettingField{
+func pixelfedSettings() []SettingDefinition {
+	return []SettingDefinition{
 		{Key: "visibility", Label: "Visibility", Type: "select", Options: []string{"public", "unlisted", "private", "direct"}},
 		{Key: "spoiler_text", Label: "Content warning", Type: "text"},
 		{Key: "sensitive", Label: "Sensitive media", Type: "boolean"},
@@ -2449,8 +2979,8 @@ func pixelfedSettings() []SettingField {
 	}
 }
 
-func peertubeSettings() []SettingField {
-	return []SettingField{
+func peertubeSettings() []SettingDefinition {
+	return []SettingDefinition{
 		{Key: "channel", Label: "Channel", Type: "select", Control: "remote_picker", OptionsSource: "peertube_channels", Required: true, Help: "The PeerTube channel this video is published to."},
 		{Key: "title", Label: "Title", Type: "text", MediaShapes: []string{MediaShapeVideo}, Required: true},
 		{Key: "description", Label: "Description", Type: "textarea", MediaShapes: []string{MediaShapeVideo}},
@@ -2468,8 +2998,8 @@ func peertubeSettings() []SettingField {
 	}
 }
 
-func communitySettings(optionsSource string) []SettingField {
-	return []SettingField{
+func communitySettings(optionsSource string) []SettingDefinition {
+	return []SettingDefinition{
 		{Key: "community", Label: "Community", Type: "select", Control: "remote_picker", OptionsSource: optionsSource, Required: true, Help: "Required. Search, paste a community address (!name@host), or choose a saved destination."},
 		{Key: "title", Label: "Title", Type: "text", Required: true, Help: "Required. Write a title for that community."},
 		{Key: "body", Label: "Body", Type: "textarea", Help: "Markdown-capable discussion text."},
@@ -2479,16 +3009,26 @@ func communitySettings(optionsSource string) []SettingField {
 	}
 }
 
-func lemmySettings() []SettingField {
+func lemmySettings() []SettingDefinition {
 	return communitySettings("lemmy_communities")
 }
 
-func piefedSettings() []SettingField {
+func piefedSettings() []SettingDefinition {
 	return communitySettings("piefed_communities")
 }
 
-func blueskySettings() []SettingField {
-	return []SettingField{
+// devnullSettings returns the composer settings for dev/null. The CLI commit
+// contract takes only body text, an optional reply reference, and images:
+// link cards unfurl server-side from the first URL. A first comment uses the
+// same signed reply contract after the parent commit has been published.
+func devnullSettings() []SettingDefinition {
+	return []SettingDefinition{
+		{Key: "first_comment", Label: "First comment", Type: "textarea", Control: "follow_up", Scope: SettingScopeSegment},
+	}
+}
+
+func blueskySettings() []SettingDefinition {
+	return []SettingDefinition{
 		{Key: "link_url", Label: "Link card URL", Type: "url"},
 		{Key: "link_title", Label: "Link card title", Type: "text"},
 		{Key: "link_description", Label: "Link card description", Type: "textarea"},
@@ -2500,8 +3040,8 @@ func blueskySettings() []SettingField {
 	}
 }
 
-func linkedinSettings() []SettingField {
-	return []SettingField{
+func linkedinSettings() []SettingDefinition {
+	return []SettingDefinition{
 		{Key: "visibility", Label: "Visibility", Type: "select", Options: []string{"PUBLIC", "CONNECTIONS"}},
 		{Key: "reshare_disabled", Label: "Disable reshares", Type: "boolean"},
 		{Key: "poll_options", Label: "Poll", Type: "textarea", Control: "poll", Scope: SettingScopeSegment, MediaShapes: []string{MediaShapeText}, Constraints: SettingConstraint{MinItems: 2, MaxItems: 4, MaxLength: 30}, Conflicts: []SettingCondition{{Key: "media", Operator: "present"}}, Capability: "polls"},
@@ -2515,8 +3055,8 @@ func linkedinSettings() []SettingField {
 	}
 }
 
-func facebookSettings() []SettingField {
-	return []SettingField{
+func facebookSettings() []SettingDefinition {
+	return []SettingDefinition{
 		{Key: "url", Label: "URL", Type: "url"},
 		{Key: "text_format_preset_id", Label: "Text background", Type: "select", Control: "remote_picker", OptionsSource: "facebook_text_presets", MediaShapes: []string{MediaShapeText}, UnavailableReason: "The connected Page has not returned text background presets."},
 		{Key: "video_title", Label: "Video title", Type: "text", MediaShapes: []string{MediaShapeVideo}},
@@ -2527,23 +3067,31 @@ func facebookSettings() []SettingField {
 	}
 }
 
-func instagramSettings() []SettingField {
-	return []SettingField{
+func instagramSettings(profile string) []SettingDefinition {
+	settings := []SettingDefinition{
 		{Key: "is_trial_reel", Label: "Trial Reel", Type: "boolean", Intents: []string{IntentShortVideo}},
 		{Key: "graduation_strategy", Label: "Trial graduation", Type: "select", Required: true, Intents: []string{IntentShortVideo}, Options: []string{"MANUAL", "SS_PERFORMANCE"}, Dependencies: []SettingCondition{{Key: "is_trial_reel", Operator: "equals", Value: true}}},
-		{Key: "collaborators", Label: "Collaborators", Type: "tags", Control: "user_picker"},
-		{Key: "location_id", Label: "Location", Type: "select", Control: "remote_picker", OptionsSource: "instagram_locations"},
-		{Key: "user_tags", Label: "Tag people", Type: "json", Control: "media_tags", Scope: SettingScopeMediaItem, MediaShapes: []string{MediaShapeSingleImage, MediaShapeMultipleImage}, Constraints: SettingConstraint{MaxItems: 20}},
-		{Key: "product_tags", Label: "Tag products", Type: "json", Control: "media_tags", Scope: SettingScopeMediaItem, MediaShapes: []string{MediaShapeSingleImage, MediaShapeMultipleImage}, Constraints: SettingConstraint{MaxItems: 5}, Capability: "product_tags", UnavailableReason: "Product tags require an eligible Instagram Shopping account."},
-		{Key: "cover_media_id", Label: "Cover image", Type: "media", Control: "media_picker", Intents: []string{IntentShortVideo}},
-		{Key: "thumbnail_timestamp_ms", Label: "Cover frame", Type: "number", Control: "cover_frame", Intents: []string{IntentShortVideo}},
-		{Key: "share_to_feed", Label: "Share Reel to feed", Type: "boolean", Intents: []string{IntentShortVideo}},
-		{Key: "first_comment", Label: "First comment", Type: "textarea", Control: "follow_up", Scope: SettingScopeSegment},
 	}
+	if !providerlimits.InstagramOmitsCollaborators(profile) {
+		settings = append(settings, SettingDefinition{
+			Key: "collaborators", Label: "Collaborators", Type: "tags", Control: "user_picker",
+			Constraints: SettingConstraint{MaxItems: providerlimits.InstagramMaxCollaborators},
+		})
+	}
+	settings = append(settings,
+		SettingDefinition{Key: "location_id", Label: "Location", Type: "select", Control: "remote_picker", OptionsSource: "instagram_locations"},
+		SettingDefinition{Key: "user_tags", Label: "Tag people", Type: "json", Control: "media_tags", Scope: SettingScopeMediaItem, MediaShapes: []string{MediaShapeSingleImage, MediaShapeMultipleImage}, Constraints: SettingConstraint{MaxItems: 20}},
+		SettingDefinition{Key: "product_tags", Label: "Tag products", Type: "json", Control: "media_tags", Scope: SettingScopeMediaItem, MediaShapes: []string{MediaShapeSingleImage, MediaShapeMultipleImage}, Constraints: SettingConstraint{MaxItems: 5}, Capability: "product_tags", UnavailableReason: "Product tags require an eligible Instagram Shopping account."},
+		SettingDefinition{Key: "cover_media_id", Label: "Cover image", Type: "media", Control: "media_picker", Intents: []string{IntentShortVideo}},
+		SettingDefinition{Key: "thumbnail_timestamp_ms", Label: "Cover frame", Type: "number", Control: "cover_frame", Intents: []string{IntentShortVideo}},
+		SettingDefinition{Key: "share_to_feed", Label: "Share Reel to feed", Type: "boolean", Intents: []string{IntentShortVideo}},
+		SettingDefinition{Key: "first_comment", Label: "First comment", Type: "textarea", Control: "follow_up", Scope: SettingScopeSegment},
+	)
+	return settings
 }
 
-func threadsSettings() []SettingField {
-	return []SettingField{
+func threadsSettings() []SettingDefinition {
+	return []SettingDefinition{
 		{Key: "poll_options", Label: "Poll", Type: "textarea", Control: "poll", Scope: SettingScopeSegment, MediaShapes: []string{MediaShapeText}, Constraints: SettingConstraint{MinItems: 2, MaxItems: 4, MinLength: 1, MaxLength: 25}, Conflicts: []SettingCondition{{Key: "url", Operator: "present"}}},
 		{Key: "text_attachment_plaintext", Label: "Text attachment", Type: "textarea", Control: "long_text", MediaShapes: []string{MediaShapeText}, Constraints: SettingConstraint{MaxLength: 10000}, Conflicts: []SettingCondition{{Key: "poll_options", Operator: "present"}, {Key: "url", Operator: "present"}, {Key: "gif_id", Operator: "present"}}, Help: "Add up to 10,000 characters as a long-form text attachment."},
 		{Key: "text_attachment_link_url", Label: "Text attachment link", Type: "url", Control: "quote_url", MediaShapes: []string{MediaShapeText}, Dependencies: []SettingCondition{{Key: "text_attachment_plaintext", Operator: "present"}}, Conflicts: []SettingCondition{{Key: "url", Operator: "present"}}},
@@ -2557,8 +3105,8 @@ func threadsSettings() []SettingField {
 	}
 }
 
-func pinterestSettings() []SettingField {
-	return []SettingField{
+func pinterestSettings() []SettingDefinition {
+	return []SettingDefinition{
 		{Key: "board_id", Label: "Board", Type: "select", Control: "remote_picker", Required: true, OptionsSource: "pinterest_boards"},
 		{Key: "section_id", Label: "Board section", Type: "select", Control: "remote_picker", OptionsSource: "pinterest_sections", Dependencies: []SettingCondition{{Key: "board_id", Operator: "present"}}},
 		{Key: "pin_title", Label: "Pin title", Type: "text", Constraints: SettingConstraint{MaxLength: 100}},
@@ -2569,14 +3117,14 @@ func pinterestSettings() []SettingField {
 	}
 }
 
-func googlebusinessSettings() []SettingField {
+func googlebusinessSettings() []SettingDefinition {
 	eventOrOffer := []SettingCondition{{Key: "topic_type", Operator: "in", Value: []string{"event", "offer"}}}
-	return []SettingField{
+	return []SettingDefinition{
 		{Key: "location_id", Label: "Location", Type: "select", Control: "remote_picker", Required: true, OptionsSource: "googlebusiness_locations"},
 		{Key: "topic_type", Label: "Post type", Type: "select", Default: "standard", Options: []string{"standard", "event", "offer"}, Help: "Google accepts What's New, Event, and Offer local posts."},
 		{Key: "language_code", Label: "Language", Type: "text", Control: "language", Default: "en-US"},
 		{Key: "call_to_action", Label: "Button", Type: "select", Default: "none", Options: []string{"none", "book", "order", "shop", "learn_more", "sign_up", "call"}, Help: "Offer posts carry no button because Google ignores it on that type."},
-		{Key: "action_url", Label: "Button link", Type: "url", Dependencies: []SettingCondition{{Key: "call_to_action", Operator: "not_equals", Value: "none"}}},
+		{Key: "action_url", Label: "Button link", Type: "url", Dependencies: []SettingCondition{{Key: "call_to_action", Operator: "present"}, {Key: "call_to_action", Operator: "not_equals", Value: "none"}}},
 		{Key: "event_title", Label: "Event name", Type: "text", Constraints: SettingConstraint{MaxLength: 58}, Dependencies: eventOrOffer},
 		{Key: "event_start_date", Label: "Start date", Type: "date", Dependencies: eventOrOffer},
 		{Key: "event_start_time", Label: "Start time", Type: "time", Dependencies: eventOrOffer},
@@ -2588,26 +3136,26 @@ func googlebusinessSettings() []SettingField {
 	}
 }
 
-func telegramSettings() []SettingField {
-	return []SettingField{
+func telegramSettings() []SettingDefinition {
+	return []SettingDefinition{
 		{Key: "chat_id", Label: "Chat", Type: "select", Control: "remote_picker", Required: true, OptionsSource: "telegram_chats"},
 		{Key: "disable_notification", Label: "Send silently", Type: "boolean"},
 		{Key: "protect_content", Label: "Protect forwarding", Type: "boolean"},
 	}
 }
 
-func discordSettings() []SettingField {
-	return []SettingField{
+func discordSettings() []SettingDefinition {
+	return []SettingDefinition{
 		{Key: "channel_id", Label: "Channel", Type: "select", Control: "remote_picker", OptionsSource: "discord_channels"},
 		{Key: "embed", Label: "Embed", Type: "json", Control: "structured_editor", Help: "Add a title, description, image, or other details alongside your message."},
-		{Key: "mention_policy", Label: "Mentions", Type: "select", Default: "none", Options: []string{"none", "selected"}, Dependencies: []SettingCondition{{Key: "channel_id", Operator: "present"}}},
-		{Key: "mention_user_ids", Label: "Mention person", Type: "select", Control: "remote_picker", OptionsSource: "discord_members", Dependencies: []SettingCondition{{Key: "mention_policy", Operator: "equals", Value: "selected"}, {Key: "channel_id", Operator: "present"}}},
-		{Key: "mention_role_ids", Label: "Mention role", Type: "select", Control: "remote_picker", OptionsSource: "discord_roles", Dependencies: []SettingCondition{{Key: "mention_policy", Operator: "equals", Value: "selected"}, {Key: "channel_id", Operator: "present"}}},
+		{Key: "mention_policy", Label: "Mentions", Legacy: true, Type: "select", Default: "none", Options: []string{"none", "selected", "everyone"}, Dependencies: []SettingCondition{{Key: "channel_id", Operator: "present"}}},
+		{Key: "mention_user_ids", Label: "Mention person", Legacy: true, Type: "select", Control: "remote_picker", OptionsSource: "discord_members", Dependencies: []SettingCondition{{Key: "mention_policy", Operator: "equals", Value: "selected"}, {Key: "channel_id", Operator: "present"}}},
+		{Key: "mention_role_ids", Label: "Mention role", Legacy: true, Type: "select", Control: "remote_picker", OptionsSource: "discord_roles", Dependencies: []SettingCondition{{Key: "mention_policy", Operator: "equals", Value: "selected"}, {Key: "channel_id", Operator: "present"}}},
 	}
 }
 
-func youtubeSettings() []SettingField {
-	return []SettingField{
+func youtubeSettings() []SettingDefinition {
+	return []SettingDefinition{
 		{Key: "privacy", Label: "Privacy", Type: "select", Required: true, Options: []string{"public", "unlisted", "private"}},
 		{Key: "title", Label: "Title", Type: "text", Required: true, Constraints: SettingConstraint{MaxLength: 100}},
 		{Key: "description", Label: "Description", Type: "textarea", Help: "Up to 5,000 UTF-8 bytes. Cannot contain < or >."},
@@ -2617,35 +3165,28 @@ func youtubeSettings() []SettingField {
 		{Key: "thumbnail_media_id", Label: "Thumbnail", Type: "media", Control: "media_picker"},
 		{Key: "caption_media_id", Label: "Caption file", Type: "media", Control: "captions_file"},
 		{Key: "caption_language", Label: "Caption language", Type: "text", Control: "language", Dependencies: []SettingCondition{{Key: "caption_media_id", Operator: "present"}}},
+		{Key: "publish_at", Label: "YouTube publish time", Type: "text", PostOnly: true, Constraints: SettingConstraint{DateTime: true}, Dependencies: []SettingCondition{{Key: "privacy", Operator: "equals", Value: "private"}}, Help: "RFC 3339 time with a timezone, for example 2030-10-12T12:00:00Z. YouTube makes the video public at this time. A past time publishes immediately. OpenPost's schedule controls when the upload starts."},
 		{Key: "license", Label: "License", Type: "select", Default: "youtube", Options: []string{"youtube", "creativeCommon"}},
 		{Key: "embeddable", Label: "Allow embedding", Type: "boolean", Default: true},
-		{Key: "self_declared_made_for_kids", Label: "Made for kids", Type: "boolean"},
-		{Key: "contains_synthetic_media", Label: "Synthetic media", Type: "boolean"},
+		{Key: "self_declared_made_for_kids", Label: "Made for kids", Type: "boolean", Control: "optional_boolean"},
+		{Key: "contains_synthetic_media", Label: "Synthetic media", Type: "boolean", Control: "optional_boolean"},
 		{Key: "paid_placement", Label: "Contains paid promotion", Type: "boolean"},
 		{Key: "notify_subscribers", Label: "Notify subscribers", Type: "boolean"},
 		{Key: "first_comment", Label: "First comment", Type: "textarea", Control: "follow_up", Scope: SettingScopeSegment},
 	}
 }
 
-func tiktokSettings() []SettingField {
-	directPost := []SettingCondition{{Key: "content_posting_method", Operator: "equals", Value: "DIRECT_POST"}}
-	return []SettingField{
-		{Key: "content_posting_method", Label: "Posting method", Type: "select", Required: true, Default: "DIRECT_POST", Options: []string{"DIRECT_POST", "UPLOAD"}},
-		{Key: "privacy_level", Label: "Privacy", Type: "select", Control: "remote_picker", Required: true, RequiredPolicy: "when_available", OptionsSource: "tiktok_privacy_levels", Help: "Choose from the options returned for this TikTok creator.", Dependencies: directPost},
-		{Key: "duet", Label: "Allow Duet", Type: "boolean", MediaShapes: []string{MediaShapeVideo}, Dependencies: directPost},
-		{Key: "stitch", Label: "Allow Stitch", Type: "boolean", MediaShapes: []string{MediaShapeVideo}, Dependencies: directPost},
-		{Key: "comment", Label: "Allow comments", Type: "boolean", Dependencies: directPost},
-		{Key: "photo_title", Label: "Photo post title", Type: "text", MediaShapes: []string{MediaShapeSingleImage, MediaShapeMultipleImage}, Constraints: SettingConstraint{MaxLength: 90}},
-		{Key: "cover_index", Label: "Cover image", Type: "number", Control: "cover_index", MediaShapes: []string{MediaShapeSingleImage, MediaShapeMultipleImage}},
-		{Key: "auto_add_music", Label: "Auto-add music", Type: "boolean", MediaShapes: []string{MediaShapeSingleImage, MediaShapeMultipleImage}, Dependencies: directPost},
-		{Key: "brand_content_toggle", Label: "Branded content", Type: "boolean", Dependencies: directPost},
-		{Key: "brand_organic_toggle", Label: "Brand organic", Type: "boolean", Dependencies: directPost},
-		{Key: "music_usage_confirmed", Label: "I confirm I can use this music", Type: "boolean", Required: true, Dependencies: directPost},
-		{Key: "is_aigc", Label: "AI-generated content", Type: "boolean", MediaShapes: []string{MediaShapeVideo}, Dependencies: directPost},
-		{Key: "cover_timestamp_ms", Label: "Cover frame", Type: "number", Control: "cover_frame", MediaShapes: []string{MediaShapeVideo}, Dependencies: directPost},
-	}
-}
-
 func float64Pointer(value float64) *float64 {
 	return &value
+}
+
+func mergeSegmentSettings(destination, segment map[string]any) map[string]any {
+	merged := make(map[string]any, len(destination))
+	for key, value := range destination {
+		merged[key] = value
+	}
+	for key, value := range segment {
+		merged[key] = value
+	}
+	return merged
 }

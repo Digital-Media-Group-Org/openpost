@@ -23,7 +23,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/apitokens"
-	"github.com/openpost/backend/internal/services/delegatedaccess"
 	"github.com/openpost/backend/internal/services/identity"
 	"github.com/uptrace/bun"
 )
@@ -42,6 +41,10 @@ const (
 	ScopePublicationsPublish  = "publications:publish"
 	ScopePublicationsCancel   = "publications:cancel"
 	ScopeEventsSubscribe      = "events:subscribe"
+	// ScopeMCPRead and ScopeMCPFull select the MCP resource. They cannot be
+	// combined with the granular scopes above.
+	ScopeMCPRead = apitokens.ScopeMCPRead
+	ScopeMCPFull = apitokens.ScopeMCP
 
 	CodeChallengeMethodS256   = "S256"
 	accessTokenLifetime       = time.Hour
@@ -60,13 +63,17 @@ var (
 	ErrWorkspaceNotAllowed = errors.New("workspace is not eligible for authorization")
 	ErrAccountNotAllowed   = errors.New("social account is not eligible for authorization")
 	ErrRefreshReplay       = errors.New("refresh token replay detected")
+	ErrInvalidTarget       = errors.New("resource does not match the granted scopes")
 )
 
 var supportedScopes = []string{
 	ScopeAccountsRead, ScopeDraftsWrite, ScopeEventsSubscribe, ScopeMediaRead,
 	ScopeMediaWrite, ScopePublicationsCancel, ScopePublicationsPublish,
 	ScopePublicationsRead, ScopePublicationsSchedule, ScopeWorkspaceRead,
+	ScopeMCPRead, ScopeMCPFull,
 }
+
+func isMCPScope(scope string) bool { return scope == ScopeMCPRead || scope == ScopeMCPFull }
 
 type Service struct {
 	db                         *bun.DB
@@ -106,12 +113,14 @@ type AuthorizationResult struct {
 	RedirectURL, Code, InstallationID string
 }
 
+// MCPResource is this server's MCP resource URL and Resource is the RFC 8707
+// resource the client sent, if any.
 type ExchangeInput struct {
-	Code, ClientID, ClientSecret, RedirectURI, CodeVerifier string
+	Code, ClientID, ClientSecret, RedirectURI, CodeVerifier, Resource, MCPResource string
 }
 
 type RefreshInput struct {
-	ClientID, ClientSecret, RefreshToken string
+	ClientID, ClientSecret, RefreshToken, Resource, MCPResource string
 }
 
 type TokenResult struct {
@@ -297,10 +306,10 @@ func (s *Service) ExchangeCode(ctx context.Context, input ExchangeInput) (*Token
 	if err != nil || !validClientSecret(app, input.ClientSecret) || code.ClientID != app.ClientID || code.RedirectURI != strings.TrimSpace(input.RedirectURI) || !code.ExpiresAt.After(s.now()) || !code.ConsumedAt.IsZero() || !validVerifier(code.CodeChallenge, input.CodeVerifier) {
 		return nil, ErrInvalidGrant
 	}
-	return s.exchange(ctx, code, app)
+	return s.exchange(ctx, code, app, input)
 }
 
-func (s *Service) exchange(ctx context.Context, code models.ExternalOAuthCode, app *models.ExternalApplication) (*TokenResult, error) {
+func (s *Service) exchange(ctx context.Context, code models.ExternalOAuthCode, app *models.ExternalApplication, input ExchangeInput) (*TokenResult, error) {
 	var result *TokenResult
 	now := s.now()
 	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
@@ -317,7 +326,7 @@ func (s *Service) exchange(ctx context.Context, code models.ExternalOAuthCode, a
 		if err := tx.NewSelect().Model(&installation).Where("id = ? AND revoked_at IS NULL", code.InstallationID).Scan(ctx); err != nil {
 			return ErrInvalidGrant
 		}
-		result, err = s.issueTokens(ctx, tx, installation, app.Name, code.Resource, now)
+		result, err = s.issueTokens(ctx, tx, installation, app.Name, code.Resource, input.Resource, input.MCPResource, now)
 		return err
 	})
 	return result, err
@@ -357,7 +366,7 @@ func (s *Service) Refresh(ctx context.Context, input RefreshInput) (*TokenResult
 		if err := tx.NewSelect().Model(&installation).Where("id = ? AND application_id = ? AND revoked_at IS NULL", current.InstallationID, app.ID).Scan(ctx); err != nil {
 			return ErrInvalidGrant
 		}
-		result, updateErr = s.issueTokens(ctx, tx, installation, app.Name, s.publicURL+"/api/v1", now)
+		result, updateErr = s.issueTokens(ctx, tx, installation, app.Name, s.publicURL+"/api/v1", input.Resource, input.MCPResource, now)
 		return updateErr
 	})
 	if errors.Is(err, ErrRefreshReplay) {
@@ -368,9 +377,42 @@ func (s *Service) Refresh(ctx context.Context, input RefreshInput) (*TokenResult
 	return result, err
 }
 
-func (s *Service) issueTokens(ctx context.Context, tx bun.Tx, installation models.ExternalAppInstallation, name, resource string, now time.Time) (*TokenResult, error) {
+// tokenTarget picks the access token's audience and apitokens scope. An
+// installation granted mcp:full or mcp:read receives an MCP-scoped token for the
+// MCP resource, and any other installation a delegated REST token. A client
+// that names a resource must name the one its scopes belong to.
+func (s *Service) tokenTarget(installation models.ExternalAppInstallation, apiResource, requested, mcpResource string) (audience, scope string, err error) {
+	mcpResource = strings.TrimRight(strings.TrimSpace(mcpResource), "/")
+	if mcpResource == "" {
+		mcpResource = s.publicURL + "/mcp"
+	}
+	requested = strings.TrimRight(strings.TrimSpace(requested), "/")
+	granted := strings.Fields(installation.Scopes)
+	switch {
+	case slices.Contains(granted, ScopeMCPFull):
+		scope = apitokens.ScopeMCP
+	case slices.Contains(granted, ScopeMCPRead):
+		scope = apitokens.ScopeMCPRead
+	}
+	if scope != "" {
+		if requested != "" && requested != mcpResource {
+			return "", "", ErrInvalidTarget
+		}
+		return mcpResource, scope, nil
+	}
+	if requested != "" && requested != strings.TrimRight(strings.TrimSpace(apiResource), "/") {
+		return "", "", ErrInvalidTarget
+	}
+	return apiResource, apitokens.ScopeExternalApp, nil
+}
+
+func (s *Service) issueTokens(ctx context.Context, tx bun.Tx, installation models.ExternalAppInstallation, name, apiResource, requestedResource, mcpResource string, now time.Time) (*TokenResult, error) {
+	resource, tokenScope, err := s.tokenTarget(installation, apiResource, requestedResource, mcpResource)
+	if err != nil {
+		return nil, err
+	}
 	accessExpiry := now.Add(accessTokenLifetime)
-	generated, err := s.tokens.GenerateTokenWithOptionsInTx(ctx, tx, installation.SponsorUserID, name, apitokens.ScopeExternalApp, apitokens.GenerateOptions{
+	generated, err := s.tokens.GenerateTokenWithOptionsInTx(ctx, tx, installation.SponsorUserID, name, tokenScope, apitokens.GenerateOptions{
 		ExpiresAt: &accessExpiry, Audience: resource, ClientID: installation.ApplicationID, InstallationID: installation.ID,
 	})
 	if err != nil {
@@ -536,22 +578,6 @@ func (s *Service) revokeFamily(ctx context.Context, familyID, installationID str
 	})
 }
 
-func (s *Service) WorkspaceAllowed(ctx context.Context, installationID, sponsorUserID, workspaceID string) (bool, error) {
-	return delegatedaccess.WorkspaceAllowed(ctx, s.db, installationID, sponsorUserID, workspaceID)
-}
-
-func (s *Service) AccountAllowed(ctx context.Context, installationID, workspaceID, accountID string) (bool, error) {
-	var grant models.ExternalAppWorkspaceGrant
-	if err := s.db.NewSelect().Model(&grant).Where("installation_id = ? AND workspace_id = ? AND revoked_at IS NULL", installationID, workspaceID).Scan(ctx); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
-		return false, err
-	}
-	count, err := s.db.NewSelect().Model((*models.ExternalAppAccountGrant)(nil)).Where("installation_id = ? AND workspace_id = ? AND social_account_id = ?", installationID, workspaceID, accountID).Count(ctx)
-	return count == 1, err
-}
-
 func (s *Service) applicationByClientID(ctx context.Context, clientID string) (*models.ExternalApplication, error) {
 	var app models.ExternalApplication
 	if err := s.db.NewSelect().Model(&app).Where("client_id = ? AND revoked_at IS NULL", strings.TrimSpace(clientID)).Scan(ctx); err != nil {
@@ -602,7 +628,7 @@ func (s *Service) validateWorkspaceGrant(ctx context.Context, userID, sessionID 
 	}
 	if len(input.AccountIDs) > 0 {
 		count, err = s.db.NewSelect().Model((*models.SocialAccount)(nil)).Where("workspace_id = ? AND is_active = ? AND id IN (?)", input.WorkspaceID, true, bun.List(input.AccountIDs)).Count(ctx)
-		if err != nil || count != len(input.AccountIDs) {
+		if err != nil || count != int64(len(input.AccountIDs)) {
 			return WorkspaceGrantInput{}, ErrAccountNotAllowed
 		}
 	}
@@ -630,10 +656,18 @@ func normalizeScopes(values []string) (string, error) {
 	if len(values) == 0 {
 		return "", ErrInvalidScope
 	}
+	mcp := 0
 	for _, value := range values {
 		if !slices.Contains(supportedScopes, value) {
 			return "", ErrInvalidScope
 		}
+		if isMCPScope(value) {
+			mcp++
+		}
+	}
+	// MCP access and granular REST access are different resources.
+	if mcp != 0 && mcp != len(values) {
+		return "", ErrInvalidScope
 	}
 	return strings.Join(values, " "), nil
 }

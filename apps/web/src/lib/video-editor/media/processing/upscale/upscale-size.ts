@@ -1,4 +1,5 @@
-import { UPSCALE_FACTOR } from './upscale-variant';
+/** The only factor this network implements. It is a 2x pixel shuffle; there is no 4x variant. */
+const UPSCALE_FACTOR = 2;
 
 /**
  * Ceilings on the *output* of an upscale, not the input.
@@ -10,8 +11,8 @@ import { UPSCALE_FACTOR } from './upscale-variant';
  * 4096 is the per-dimension ceiling most hardware encoders share; the pixel budget separately keeps
  * an extreme aspect ratio (a 7000x400 banner, say) from sliding under it.
  */
-export const UPSCALE_MAX_OUTPUT_DIMENSION = 4096;
-export const UPSCALE_MAX_OUTPUT_PIXELS = 3840 * 2160;
+const UPSCALE_MAX_OUTPUT_DIMENSION = 4096;
+const UPSCALE_MAX_OUTPUT_PIXELS = 3840 * 2160;
 
 export interface UpscaleSize {
 	width: number;

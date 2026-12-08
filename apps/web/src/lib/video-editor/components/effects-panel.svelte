@@ -1,25 +1,22 @@
 <!--
-	Effects panel: per-clip effect stack — CSS-filter color/blur effects plus
-	the GPU catalog (WebGL2 pipeline).
+	Effects panel: per-clip effect stack of GPU effects (WebGL2 pipeline).
 	Sliders draft locally and commit one undoable update on release.
 -->
 <script lang="ts">
+	import { isAbortError } from '#lib/errors.ts';
+	import { mergeProps } from 'bits-ui';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
 	import { onDestroy, onMount } from 'svelte';
-	import { ContextMenu } from 'bits-ui';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import { m } from '$lib/paraglide/messages';
-	import { Input } from '$lib/components/ui/input';
-	import { Slider } from '$lib/components/ui/slider';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import { ThemeIcon, ProtectedIcon } from '$lib/themes/icons';
-	import {
-		EFFECT_DEFINITIONS,
-		type GpuEffect,
-		type ItemEffect,
-		type ItemType
-	} from '$lib/video-editor/effects/types';
-	import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
-	import { autoKeyframeStore } from '$lib/video-editor/timeline/stores/auto-keyframe-store.svelte';
+	import * as ContextMenu from '#lib/components/ui/context-menu/index.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { SliderRow } from '#lib/components/editor-density/index.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import { ThemeIcon, ProtectedIcon } from '#lib/themes/icons/index.ts';
+	import type { GpuEffect, ItemEffect } from '#lib/video-editor/effects/types.ts';
+	import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
+	import { autoKeyframeStore } from '#lib/video-editor/timeline/stores/auto-keyframe-store.svelte.ts';
 	import {
 		addEffectTemplates,
 		getCompatibleGpuEffectIds,
@@ -31,63 +28,59 @@
 		setAllEffectsEnabledOnItems,
 		setGpuEffectParam,
 		setGpuEffectData,
-		setGpuEffectDataOnItems,
-		updateEffect
-	} from '$lib/video-editor/timeline/actions/effects';
+		setGpuEffectDataOnItems
+	} from '#lib/video-editor/timeline/actions/effects.ts';
 	import {
-		getGpuCategoriesWithEffects,
-		getGpuEffect
-	} from '$lib/video-editor/effects/gpu/registry';
-	import { gpuEffectLabel } from '$lib/video-editor/effects/gpu/i18n';
+		getGpuEffect,
+		getGpuEffectDefaultParams
+	} from '#lib/video-editor/effects/gpu/registry.ts';
+	import { effectCatalog } from '#lib/video-editor/effects/catalog.ts';
+	import { gpuEffectLabel } from '#lib/video-editor/effects/gpu/i18n.ts';
 	import ColorScopes from './color-scopes.svelte';
-	import ColorWorkspace from './color-workspace.svelte';
-	import GpuCurvesEditor from '$lib/components/editor-color-curves.svelte';
+	import GpuCurvesEditor from '#lib/components/editor-color-curves.svelte';
 	import GpuGradientMapPanel from './gpu-gradient-map-panel.svelte';
 	import GpuParamControl from './gpu-param-control.svelte';
-	import { executeAtomic } from '$lib/video-editor/timeline/commands/command-store.svelte';
+	import { executeAtomic } from '#lib/video-editor/timeline/commands/command-store.svelte.ts';
 	import GpuPowerWindowPanel from './gpu-power-window-panel.svelte';
 	import GpuQualifierPanel from './gpu-qualifier-panel.svelte';
 	import EffectPicker, { type EffectPickerOption } from './effect-picker.svelte';
-	import type { GpuParamValue } from '$lib/video-editor/effects/gpu/types';
+	import type { GpuParamValue } from '#lib/video-editor/effects/gpu/types.ts';
 	import {
 		clearEffectDragData,
 		setEffectDragData,
 		type EffectDragData,
 		type EffectTemplate
-	} from '$lib/video-editor/timeline/effect-drop';
+	} from '#lib/video-editor/timeline/effect-drop.ts';
 	import {
-		BUILT_IN_EFFECT_PRESETS,
 		effectTemplatesFromItems,
 		loadEffectPresets,
 		persistEffectPresets,
 		removeEffectPreset,
 		saveEffectPreset,
 		type EffectPreset
-	} from '$lib/video-editor/effects/effect-presets';
+	} from '#lib/video-editor/effects/effect-presets.ts';
 	import {
 		removeKeyframe,
 		setAnimatedProperty,
 		setKeyframe
-	} from '$lib/video-editor/timeline/actions/keyframes';
+	} from '#lib/video-editor/timeline/actions/keyframes.ts';
 	import {
 		effectKeyframeValue,
 		getGpuEffectKeyframeProperty,
 		resolveAnimatedEffectsAt
-	} from '$lib/video-editor/effects/effect-keyframes';
-	import { colorPreviewStore } from '$lib/video-editor/effects/color-preview-store.svelte';
-	import { editorSession } from '$lib/video-editor/editor.svelte';
-	import { emitEditorSound } from '$lib/video-editor/sounds/editor-sounds';
-	import { getSpatialPointEffectConfig } from '$lib/video-editor/effects/spatial-point-editor';
-	import { spatialEffectEditorStore } from '$lib/video-editor/preview/spatial-effect-editor.svelte';
-	import { resolveEditableColorTargetIds } from '$lib/video-editor/effects/color-targets';
+	} from '#lib/video-editor/effects/effect-keyframes.ts';
+	import { colorPreviewStore } from '#lib/video-editor/effects/color-preview-store.svelte.ts';
+	import { editorSession } from '#lib/video-editor/editor.svelte.ts';
+	import { emitEditorSound } from '#lib/video-editor/sounds/editor-sounds.ts';
+	import { getSpatialPointEffectConfig } from '#lib/video-editor/effects/spatial-point-editor.ts';
+	import { spatialEffectEditorStore } from '#lib/video-editor/preview/spatial-effect-editor.svelte.ts';
+	import { resolveEditableColorTargetIds } from '#lib/video-editor/effects/color-targets.ts';
 
 	let {
 		itemId,
 		itemIds = [],
 		onedit,
-		showColorTools = false,
 		showScopes = false,
-		gpuOnly = false,
 		hiddenGpuEffectIds = [],
 		visibleGpuEffectIds,
 		dedicatedGpuEffectId,
@@ -96,9 +89,7 @@
 		itemId: string | null;
 		itemIds?: string[];
 		onedit: () => void;
-		showColorTools?: boolean;
 		showScopes?: boolean;
-		gpuOnly?: boolean;
 		hiddenGpuEffectIds?: readonly string[];
 		visibleGpuEffectIds?: readonly string[];
 		dedicatedGpuEffectId?: string;
@@ -114,12 +105,7 @@
 		return !hiddenGpuEffects.has(effectId) && (visibleGpuEffects?.has(effectId) ?? true);
 	}
 	const effects = $derived(
-		(item?.effects ?? []).filter(
-			(effect) =>
-				(!gpuOnly || effect.type === 'gpu') &&
-				(visibleGpuEffects === null || effect.type === 'gpu') &&
-				(effect.type !== 'gpu' || gpuEffectVisible(effect.effectId))
-		)
+		(item?.effects ?? []).filter((effect) => gpuEffectVisible(effect.effectId))
 	);
 	const allEffectsEnabled = $derived(
 		effects.length > 0 && effects.every((effect) => effect.enabled)
@@ -134,20 +120,52 @@
 	const dedicatedGpuEffect = $derived(
 		dedicatedGpuEffectId ? getGpuEffect(dedicatedGpuEffectId) : undefined
 	);
-	const dedicatedGpuEffectLabel = $derived(
-		dedicatedGpuEffect ? gpuEffectLabel(dedicatedGpuEffect) : dedicatedGpuEffectId
-	);
-	const dedicatedAddLabel = $derived(
-		dedicatedGpuEffectLabel
-			? `${m.video_editor_effects_add()} · ${dedicatedGpuEffectLabel}`
-			: m.video_editor_effects_add()
+	/**
+	 * A dedicated Color tab (Qualifier, Window, LUT) shows its controls before
+	 * the effect exists; the first edit creates it on the selected clips.
+	 */
+	const pendingDedicatedEffect = $derived.by((): GpuEffect | null => {
+		if (!dedicatedGpuEffectId || !dedicatedGpuEffect || effects.length > 0 || !itemId) return null;
+		return {
+			id: PENDING_EFFECT_ID,
+			type: 'gpu',
+			effectId: dedicatedGpuEffectId,
+			enabled: true,
+			params: getGpuEffectDefaultParams(dedicatedGpuEffectId)
+		};
+	});
+	const listedEffects = $derived<ItemEffect[]>(
+		pendingDedicatedEffect ? [pendingDedicatedEffect] : effects
 	);
 
 	const panelId = $props.id();
+	const PENDING_EFFECT_ID = 'pending-dedicated-effect';
 
-	/** In-flight slider values so dragging stays smooth before the undoable commit. */
-	let draftAmounts = $state<Record<string, number>>({});
-	let pendingKind = $state('brightness');
+	/** The real effect for an edit, creating a pending dedicated effect first. */
+	function materialize(effect: GpuEffect): GpuEffect | null {
+		if (effect.id !== PENDING_EFFECT_ID) return effect;
+		if (!addEffectTemplates(selectedEffectItemIds, [{ kind: 'gpu', effectId: effect.effectId }]))
+			return null;
+		return (
+			(itemId ? timelineStore.itemById.get(itemId) : undefined)?.effects?.find(
+				(candidate): candidate is GpuEffect =>
+					candidate.type === 'gpu' && candidate.effectId === effect.effectId
+			) ?? null
+		);
+	}
+
+	/** Runs an edit on the real effect; a pending one is created in the same undo step. */
+	function withRealEffect(effect: GpuEffect, edit: (real: GpuEffect) => void): boolean {
+		if (effect.id !== PENDING_EFFECT_ID) return false;
+		executeAtomic('ADD_EFFECT', () => {
+			const real = materialize(effect);
+			if (real) edit(real);
+			return real !== null;
+		});
+		return true;
+	}
+
+	let pendingKind = $state('gpu-brightness');
 	let userPresets = $state<EffectPreset[]>([]);
 	let presetName = $state('');
 	let showPresetSave = $state(false);
@@ -160,65 +178,20 @@
 	let curveDraftPreviewItemId: string | null = null;
 	let curveDraftEffectId: string | null = null;
 
-	const typeLabels = $derived<Record<Exclude<ItemType, 'gpu'>, string>>({
-		brightness: m.video_editor_effects_brightness(),
-		contrast: m.video_editor_effects_contrast(),
-		saturation: m.video_editor_effects_saturation(),
-		'hue-rotate': m.video_editor_effects_hue_rotate(),
-		sepia: m.video_editor_effects_sepia(),
-		grayscale: m.video_editor_effects_grayscale(),
-		invert: m.video_editor_effects_invert(),
-		blur: m.video_editor_effects_blur()
-	});
-
-	const gpuCategories = $derived(getGpuCategoriesWithEffects());
-	const gpuCategoryLabels = $derived<Record<string, string>>({
-		color: m.video_editor_gpu_category_color(),
-		blur: m.video_editor_gpu_category_blur(),
-		distort: m.video_editor_gpu_category_distort(),
-		stylize: m.video_editor_gpu_category_stylize(),
-		keying: m.video_editor_gpu_category_keying(),
-		shader: m.video_editor_shader_title()
-	});
-	const builtInPresetLabels = $derived<Record<string, string>>({
-		'trigger-wave-layer': m.video_editor_effect_preset_trigger_wave_layer(),
-		crt: m.video_editor_effect_preset_crt(),
-		'retro-tv': m.video_editor_effect_preset_retro_tv(),
-		vintage: m.video_editor_effect_preset_vintage(),
-		noir: m.video_editor_effect_preset_noir(),
-		cold: m.video_editor_effect_preset_cold(),
-		warm: m.video_editor_effect_preset_warm(),
-		dramatic: m.video_editor_effect_preset_dramatic(),
-		faded: m.video_editor_effect_preset_faded()
-	});
+	const catalog = $derived(effectCatalog());
 
 	const effectOptions = $derived<EffectPickerOption[]>([
-		...(gpuOnly || visibleGpuEffects !== null
-			? []
-			: EFFECT_DEFINITIONS.map((definition) => ({
-					value: definition.type,
-					label: typeLabels[definition.type],
-					group: m.video_editor_effects_basic(),
-					cssEffect: definition.type,
-					cssAmount: definition.defaultAmount
-				}))),
-		...gpuCategories.flatMap((group) =>
-			group.effects
-				.filter((definition) => gpuEffectVisible(definition.id))
-				.map((definition) => ({
-					value: `gpu:${definition.id}`,
-					label: gpuEffectLabel(definition),
-					group: gpuCategoryLabels[group.category],
-					gpuEffectId: definition.id
+		...catalog.flatMap((group) =>
+			group.items
+				.filter((entry) => presetIsVisible(entry.effects))
+				.map((entry) => ({
+					value: entry.id,
+					label: entry.label,
+					group: group.label,
+					gpuEffectId: entry.effectId,
+					previewEffects: entry.effectId ? undefined : entry.effects,
+					hint: effectHint(entry.id)
 				}))
-		),
-		...BUILT_IN_EFFECT_PRESETS.filter((preset) => presetIsVisible(preset.effects)).map(
-			(preset) => ({
-				value: `preset:${preset.id}`,
-				label: builtInPresetLabels[preset.id] ?? preset.name,
-				group: m.video_editor_effects_presets(),
-				previewEffects: preset.effects
-			})
 		),
 		...userPresets
 			.filter((preset) => presetIsVisible(preset.effects))
@@ -237,17 +210,47 @@
 		}
 	});
 
-	function definitionFor(type: string) {
-		return EFFECT_DEFINITIONS.find((entry) => entry.type === type);
+	function effectHint(id: string): string | undefined {
+		switch (id) {
+			case 'preset:crt':
+				return m.video_editor_effect_hint_crt();
+			case 'preset:retro-tv':
+				return m.video_editor_effect_hint_retro_tv();
+			case 'preset:vintage':
+				return m.video_editor_effect_hint_vintage();
+			case 'preset:noir':
+				return m.video_editor_effect_hint_noir();
+			case 'preset:cold':
+				return m.video_editor_effect_hint_cold();
+			case 'preset:warm':
+				return m.video_editor_effect_hint_warm();
+			case 'preset:dramatic':
+				return m.video_editor_effect_hint_dramatic();
+			case 'preset:faded':
+				return m.video_editor_effect_hint_faded();
+			case 'gpu-lut':
+				return m.video_editor_effect_hint_lut();
+			case 'gpu-vignette':
+				return m.video_editor_effect_hint_vignette();
+			case 'gpu-grain':
+				return m.video_editor_effect_hint_grain();
+			case 'gpu-chroma-key':
+				return m.video_editor_effect_hint_chroma_key();
+			case 'gpu-curves':
+				return m.video_editor_effect_hint_curves();
+			case 'gpu-levels':
+				return m.video_editor_effect_hint_levels();
+			case 'gpu-posterize':
+				return m.video_editor_effect_hint_posterize();
+			case 'gpu-dither':
+				return m.video_editor_effect_hint_dither();
+			default:
+				return undefined;
+		}
 	}
 
 	function presetIsVisible(templates: readonly EffectTemplate[]): boolean {
-		return templates.every(
-			(template) =>
-				(!gpuOnly || template.kind === 'gpu') &&
-				(visibleGpuEffects === null || template.kind === 'gpu') &&
-				(template.kind !== 'gpu' || gpuEffectVisible(template.effectId))
-		);
+		return templates.every((template) => gpuEffectVisible(template.effectId));
 	}
 
 	function addSelectedEffect(kind: string): void {
@@ -257,24 +260,15 @@
 	}
 
 	function pendingEffectTemplates(kind = pendingKind): EffectTemplate[] {
-		if (kind.startsWith('gpu:')) {
-			const effectId = kind.slice(4);
-			return getGpuEffect(effectId) && gpuEffectVisible(effectId)
-				? [{ kind: 'gpu', effectId }]
-				: [];
-		}
-		if (kind.startsWith('preset:')) {
-			return (
-				BUILT_IN_EFFECT_PRESETS.find((preset) => preset.id === kind.slice(7))?.effects ?? []
-			).map(cloneTemplate);
-		}
 		if (kind.startsWith('user-preset:')) {
 			return (userPresets.find((preset) => preset.id === kind.slice(12))?.effects ?? []).map(
 				cloneTemplate
 			);
 		}
-		const definition = definitionFor(kind);
-		return definition ? [{ kind: 'css', effectType: definition.type }] : [];
+		const entry = catalog
+			.flatMap((group) => group.items)
+			.find((candidate) => candidate.id === kind);
+		return entry && presetIsVisible(entry.effects) ? entry.effects.map(cloneTemplate) : [];
 	}
 
 	function pendingEffectLabel(): string {
@@ -298,12 +292,7 @@
 	}
 
 	function cloneTemplate(template: EffectTemplate): EffectTemplate {
-		return template.kind === 'gpu'
-			? {
-					...template,
-					params: template.params ? { ...template.params } : undefined
-				}
-			: { ...template };
+		return { ...template, params: template.params ? { ...template.params } : undefined };
 	}
 
 	function saveCurrentPreset(): void {
@@ -334,7 +323,7 @@
 			return;
 		}
 		userPresets = next;
-		if (pendingKind === value) pendingKind = 'brightness';
+		if (pendingKind === value) pendingKind = 'gpu-brightness';
 		presetStatus = m.video_editor_effects_preset_deleted({ name: preset.name });
 	}
 
@@ -353,15 +342,9 @@
 		if (spatialEffectEditorStore.editingItemId === itemId) stopSpatialEditing();
 	});
 
-	function commitAmount(effectId: string, amount: number): void {
-		if (!itemId) return;
-		if (updateEffect(itemId, effectId, { amount })) onedit();
-		delete draftAmounts[effectId];
-	}
-
 	function resolvedGpuEffect(effect: GpuEffect): GpuEffect {
 		const resolved = resolvedEffects.find((candidate) => candidate.id === effect.id);
-		return resolved?.type === 'gpu' ? resolved : effect;
+		return resolved ?? effect;
 	}
 
 	function gpuRecovery(effect: GpuEffect): { message: string; params: string[] } | null {
@@ -399,9 +382,10 @@
 	}
 
 	function commitGpuParam(effect: GpuEffect, paramName: string, value: GpuParamValue): void {
+		if (withRealEffect(effect, (real) => commitGpuParam(real, paramName, value))) return;
+		clearCurveDraft();
 		if (!itemId || !item) return;
 		if (!displayItemEditable) {
-			clearCurveDraft();
 			if (
 				setGpuEffectDataOnItems(itemId, selectedEffectItemIds, effect.id, { [paramName]: value })
 			) {
@@ -418,13 +402,14 @@
 						property,
 						timelineStore.currentFrame,
 						encoded,
-						autoKeyframeStore.isEnabled(itemId, property)
+						autoKeyframeStore.recording
 					)
 				: setGpuEffectParam(itemId, effect.id, paramName, value);
 		if (updated) onedit();
 	}
 
 	function commitGpuParams(effect: GpuEffect, updates: Record<string, GpuParamValue>): void {
+		if (withRealEffect(effect, (real) => commitGpuParams(real, updates))) return;
 		if (!itemId || !item) return;
 		if (!displayItemEditable) {
 			clearCurveDraft();
@@ -443,7 +428,7 @@
 								property,
 								timelineStore.currentFrame,
 								encoded,
-								autoKeyframeStore.isEnabled(itemId, property)
+								autoKeyframeStore.recording
 							)
 						: setGpuEffectParam(itemId, effect.id, paramName, value);
 				changed = updated || changed;
@@ -480,6 +465,7 @@
 	}
 
 	function commitCurveParams(effect: GpuEffect, params: Record<string, GpuParamValue>): void {
+		if (withRealEffect(effect, (real) => commitCurveParams(real, params))) return;
 		const sourceItemId = curveDraftSourceItemId ?? itemId;
 		const targetItemIds = curveDraftSourceItemId ? curveDraftTargetItemIds : selectedEffectItemIds;
 		const effectId = curveDraftEffectId ?? effect.id;
@@ -499,6 +485,7 @@
 	}
 
 	function toggleEffectKeyframe(effect: GpuEffect, paramName: string): void {
+		if (withRealEffect(effect, (real) => toggleEffectKeyframe(real, paramName))) return;
 		if (!itemId || !item) return;
 		const property = getGpuEffectKeyframeProperty(effect, paramName);
 		const relativeFrame = effectRelativeFrame();
@@ -524,17 +511,17 @@
 		const relativeFrame = effectRelativeFrame();
 		const track = item.keyframes?.[property];
 		return {
-			autoEnabled: autoKeyframeStore.isEnabled(itemId, property),
 			hasTrack: Boolean(track?.frames.length),
 			atCurrentFrame: relativeFrame !== null && Boolean(track?.frames.includes(relativeFrame)),
 			canKeyframe: displayItemEditable && relativeFrame !== null,
-			onToggleAuto: () => autoKeyframeStore.toggle(itemId, property),
 			onToggleKeyframe: () => toggleEffectKeyframe(effect, paramName)
 		};
 	}
 
-	async function importLut(effect: GpuEffect): Promise<void> {
+	async function importLut(pending: GpuEffect): Promise<void> {
 		if (!itemId) return;
+		const effect = materialize(pending);
+		if (!effect) return;
 		lutStatusEffectId = effect.id;
 		if (!window.showOpenFilePicker) {
 			lutStatus = m.video_editor_effects_lut_picker_unsupported();
@@ -548,7 +535,7 @@
 			if (!handles[0]) return;
 			const file = await handles[0].getFile();
 			const { parseCubeLut, packCubeLutForStorage } =
-				await import('$lib/video-editor/effects/gpu/lut');
+				await import('#lib/video-editor/effects/gpu/lut.ts');
 			const parsed = parseCubeLut(await file.text());
 			// packCubeLutForStorage resamples to MAX_EMBEDDED_LUT_SIZE (33^3);
 			// larger .cube files keep full fidelity only outside the project.
@@ -567,7 +554,7 @@
 			lutStatus = m.video_editor_effects_lut_imported({ name });
 			onedit();
 		} catch (error) {
-			if (error instanceof DOMException && error.name === 'AbortError') return;
+			if (isAbortError(error)) return;
 			lutStatus = m.video_editor_effects_lut_import_failed();
 		}
 	}
@@ -590,7 +577,6 @@
 	}
 
 	function effectLabel(effect: ItemEffect): string {
-		if (effect.type !== 'gpu') return typeLabels[effect.type];
 		const definition = getGpuEffect(effect.effectId);
 		return definition ? gpuEffectLabel(definition) : effect.effectId;
 	}
@@ -703,69 +689,64 @@
 	role="region"
 	aria-label={m.video_editor_effects()}
 >
-	{#if showColorTools}<ColorWorkspace {itemId} {itemIds} {onedit} />{/if}
-	{#if !dedicatedGpuEffectId || effects.length > 0}
+	{#if !dedicatedGpuEffectId}
 		<div
 			class="flex h-8 shrink-0 items-center gap-1 border-b border-[var(--video-editor-border)] px-1 [@media(pointer:coarse)]:h-12"
 		>
-			{#if dedicatedGpuEffectId}
-				<button
-					type="button"
-					class="flex h-7 min-w-0 flex-1 items-center justify-center gap-1 rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-control)] px-2 text-xs hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] disabled:opacity-40 [@media(pointer:coarse)]:h-11"
-					disabled={selectedEffectItemIds.length === 0 || !dedicatedGpuEffect}
-					aria-label={dedicatedAddLabel}
-					title={dedicatedAddLabel}
-					onclick={() => addSelectedEffect(`gpu:${dedicatedGpuEffectId}`)}
-				>
-					<ThemeIcon role="add" class="size-3.5 shrink-0" />
-					<span class="truncate">{dedicatedAddLabel}</span>
-				</button>
-			{:else}
-				<EffectPicker
-					bind:value={pendingKind}
-					options={effectOptions}
-					ariaLabel={m.video_editor_effects_add()}
-					triggerLabel={m.video_editor_effects_add()}
-					searchPlaceholder={m.video_editor_effects_search()}
-					emptyLabel={m.video_editor_effects_no_results()}
-					disabled={selectedEffectItemIds.length === 0}
-					draggable={selectedEffectItemIds.length > 0}
-					dragTitle={itemId ? m.video_editor_effects_add_or_drag() : m.video_editor_effects_add()}
-					onSelect={addSelectedEffect}
-					onDragStart={startEffectDrag}
-					onDragEnd={finishEffectDrag}
-					onRemoveOption={deleteUserPreset}
-					removeOptionLabel={(name) => m.video_editor_effects_preset_delete_named({ name })}
-				/>
-			{/if}
+			<EffectPicker
+				bind:value={pendingKind}
+				options={effectOptions}
+				ariaLabel={m.video_editor_effects_add()}
+				triggerLabel={m.video_editor_effects_add()}
+				searchPlaceholder={m.video_editor_effects_search()}
+				emptyLabel={m.video_editor_effects_no_results()}
+				disabled={selectedEffectItemIds.length === 0}
+				draggable={selectedEffectItemIds.length > 0}
+				dragTitle={itemId ? m.video_editor_effects_add_or_drag() : m.video_editor_effects_add()}
+				onSelect={addSelectedEffect}
+				onDragStart={startEffectDrag}
+				onDragEnd={finishEffectDrag}
+				onRemoveOption={deleteUserPreset}
+				removeOptionLabel={(name) => m.video_editor_effects_preset_delete_named({ name })}
+			/>
 			{#if effects.length > 0}
-				<button
-					type="button"
-					class="flex size-7 shrink-0 items-center justify-center rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-control)] hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] [@media(pointer:coarse)]:size-11"
-					aria-label={m.video_editor_effects_preset_save_current()}
-					title={m.video_editor_effects_preset_save_current()}
-					aria-expanded={showPresetSave}
-					onclick={() => (showPresetSave = !showPresetSave)}
-				>
-					<ThemeIcon role="save" class="size-3.5" />
-				</button>
-				<button
-					type="button"
-					class="flex size-7 shrink-0 items-center justify-center rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-control)] hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] [@media(pointer:coarse)]:size-11"
-					disabled={selectedEffectItemIds.length === 0}
-					aria-label={allEffectsEnabled
+				<Tip label={m.video_editor_effects_preset_save_current()}>
+					{#snippet trigger(props)}
+						<button
+							{...props}
+							type="button"
+							class="flex size-7 shrink-0 items-center justify-center rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-control)] hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] [@media(pointer:coarse)]:size-11"
+							aria-label={m.video_editor_effects_preset_save_current()}
+							aria-expanded={showPresetSave}
+							onclick={() => (showPresetSave = !showPresetSave)}
+						>
+							<ThemeIcon role="save" class="size-3.5" />
+						</button>
+					{/snippet}
+				</Tip>
+				<Tip
+					label={allEffectsEnabled
 						? m.video_editor_effects_disable_all()
 						: m.video_editor_effects_enable_all()}
-					title={allEffectsEnabled
-						? m.video_editor_effects_disable_all()
-						: m.video_editor_effects_enable_all()}
-					onclick={toggleAllEffects}
 				>
-					{#if allEffectsEnabled}<ThemeIcon role="eye-off" class="size-3.5" />{:else}<ThemeIcon
-							role="eye"
-							class="size-3.5"
-						/>{/if}
-				</button>
+					{#snippet trigger(props)}
+						<button
+							{...props}
+							type="button"
+							class="flex size-7 shrink-0 items-center justify-center rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-control)] hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] [@media(pointer:coarse)]:size-11"
+							disabled={selectedEffectItemIds.length === 0}
+							aria-label={allEffectsEnabled
+								? m.video_editor_effects_disable_all()
+								: m.video_editor_effects_enable_all()}
+							onclick={toggleAllEffects}
+						>
+							{#if allEffectsEnabled}<ThemeIcon role="eye-off" class="size-3.5" />{:else}<ThemeIcon
+									role="eye"
+									class="size-3.5"
+								/>{/if}
+						</button>
+					{/snippet}
+				</Tip>
 			{/if}
 		</div>
 	{/if}
@@ -790,38 +771,25 @@
 			>
 				<ThemeIcon role="save" class="size-3" />{m.video_editor_effects_preset_save()}
 			</button>
-			<button
-				type="button"
-				class="rounded p-1.5 hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)]"
-				aria-label={m.common_cancel()}
-				title={m.common_cancel()}
-				onclick={() => (showPresetSave = false)}
-			>
-				<ThemeIcon role="close" class="size-3" />
-			</button>
+			<Tip label={m.common_cancel()}>
+				{#snippet trigger(props)}
+					<button
+						{...props}
+						type="button"
+						class="rounded p-1.5 hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)]"
+						aria-label={m.common_cancel()}
+						onclick={() => (showPresetSave = false)}
+					>
+						<ThemeIcon role="close" class="size-3" />
+					</button>
+				{/snippet}
+			</Tip>
 		</div>
 	{/if}
-	{#if presetStatus}<p class="px-1 text-[10px] text-[var(--video-editor-muted)]" role="status">
+	{#if presetStatus}<p class="px-1 text-xs text-[var(--video-editor-muted)]" role="status">
 			{presetStatus}
 		</p>{/if}
-	{#if dedicatedGpuEffectId && effects.length === 0}
-		<div class="flex min-h-0 flex-1 items-center justify-center p-4 text-center">
-			<div class="flex max-w-64 flex-col items-center gap-2">
-				<p class="text-xs font-medium text-[var(--video-editor-text)]">
-					{dedicatedGpuEffectLabel}
-				</p>
-				<button
-					type="button"
-					class="flex min-h-8 items-center justify-center gap-1.5 rounded-md bg-[var(--video-editor-primary)] px-3 text-xs font-medium text-[var(--video-editor-primary-text)] hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--video-editor-focus)] disabled:opacity-40 [@media(pointer:coarse)]:min-h-11"
-					disabled={selectedEffectItemIds.length === 0 || !dedicatedGpuEffect}
-					onclick={() => addSelectedEffect(`gpu:${dedicatedGpuEffectId}`)}
-				>
-					<ThemeIcon role="add" class="size-3.5" />
-					{dedicatedAddLabel}
-				</button>
-			</div>
-		</div>
-	{:else if !itemId || effects.length === 0}
+	{#if !itemId || listedEffects.length === 0}
 		<p class="px-1 text-xs text-[var(--video-editor-muted)]">
 			{m.video_editor_effects_none()}
 		</p>
@@ -830,9 +798,9 @@
 			class="min-h-0 flex-1 overflow-y-auto {scrollWithParent ? 'short-scroll-effect-list' : ''}"
 			inert={selectedEffectItemIds.length === 0}
 		>
-			{#each effects as effect, index (effect.id)}
-				{@const definition = definitionFor(effect.type)}
-				{@const gpuDefinition = effect.type === 'gpu' ? getGpuEffect(effect.effectId) : undefined}
+			{#each listedEffects as effect, index (effect.id)}
+				{@const pending = effect.id === PENDING_EFFECT_ID}
+				{@const gpuDefinition = getGpuEffect(effect.effectId)}
 				<li
 					class="border-b border-[var(--video-editor-border)] bg-[var(--video-editor-panel)]"
 					data-effect-id={effect.id}
@@ -848,7 +816,7 @@
 								>
 									<button
 										type="button"
-										class="flex min-w-0 flex-1 items-center gap-1 px-1 text-left text-xs text-[var(--video-editor-muted)] hover:text-[var(--video-editor-text)]"
+										class="flex min-w-0 flex-1 items-center gap-1 px-1 text-start text-xs text-[var(--video-editor-muted)] hover:text-[var(--video-editor-text)]"
 										class:opacity-55={!effect.enabled}
 										aria-expanded={!collapsedEffects.has(effect.id)}
 										onclick={() => toggleEffectCollapsed(effect.id)}
@@ -860,18 +828,11 @@
 										{/if}
 										<span class="truncate">{effectLabel(effect)}</span>
 										{#if collapsedEffects.has(effect.id)}
-											{#if effect.type !== 'gpu' && definition}
-												<span class="shrink-0 font-mono text-[10px]"
-													>{(draftAmounts[effect.id] ?? effect.amount).toFixed(
-														definition.step < 1 ? 2 : 0
-													)}</span
-												>{/if}
 											{#if !isEffectAtDefaults(effect)}
 												<span
 													class="inline-flex size-4 shrink-0 items-center justify-center"
 													role="img"
 													aria-label={m.video_editor_effects_modified()}
-													data-effect-modified
 												>
 													<span
 														class="size-1.5 rounded-full bg-[var(--video-editor-primary)]"
@@ -881,65 +842,82 @@
 											{/if}
 										{/if}
 									</button>
-									<div class="flex shrink-0 items-center">
-										<button
-											type="button"
-											class="flex size-[22px] items-center justify-center rounded hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)]"
-											aria-label={effect.enabled
-												? m.video_editor_effects_disable()
-												: m.video_editor_effects_enable()}
-											title={effect.enabled
-												? m.video_editor_effects_disable()
-												: m.video_editor_effects_enable()}
-											onclick={() => toggleStackEffect(effect)}
-										>
-											{#if effect.enabled}
-												<ThemeIcon role="eye" class="size-3.5" />
-											{:else}
-												<ThemeIcon role="eye-off" class="size-3.5" />
-											{/if}
-										</button>
-										<DropdownMenu.Root>
-											<DropdownMenu.Trigger>
-												{#snippet child({ props })}
+									{#if pending}
+										<span class="shrink-0 px-1 text-xs text-[var(--video-editor-muted)]">
+											{m.video_editor_effects_applies_on_edit()}
+										</span>
+									{:else}
+										<div class="flex shrink-0 items-center">
+											<Tip
+												label={effect.enabled
+													? m.video_editor_effects_disable()
+													: m.video_editor_effects_enable()}
+											>
+												{#snippet trigger(props)}
 													<button
 														{...props}
 														type="button"
 														class="flex size-[22px] items-center justify-center rounded hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)]"
-														aria-label={effectLabel(effect)}
-														title={effectLabel(effect)}
+														aria-label={effect.enabled
+															? m.video_editor_effects_disable()
+															: m.video_editor_effects_enable()}
+														onclick={() => toggleStackEffect(effect)}
 													>
-														<ThemeIcon role="more-horizontal" class="size-3.5" />
+														{#if effect.enabled}
+															<ThemeIcon role="eye" class="size-3.5" />
+														{:else}
+															<ThemeIcon role="eye-off" class="size-3.5" />
+														{/if}
 													</button>
 												{/snippet}
-											</DropdownMenu.Trigger>
-											<DropdownMenu.Content class="video-editor-theme w-52" align="end">
-												<DropdownMenu.Item
-													disabled={index === 0}
-													onclick={() => moveStackEffect(effect.id, -1)}
-												>
-													{m.video_editor_effects_move_up()}
-												</DropdownMenu.Item>
-												<DropdownMenu.Item
-													disabled={index === effects.length - 1}
-													onclick={() => moveStackEffect(effect.id, 1)}
-												>
-													{m.video_editor_effects_move_down()}
-												</DropdownMenu.Item>
-												<DropdownMenu.Separator />
-												<DropdownMenu.Item
-													disabled={isEffectAtDefaults(effect)}
-													onclick={() => resetStackEffect(effect.id)}
-												>
-													{m.video_editor_effects_reset()}
-												</DropdownMenu.Item>
-												<DropdownMenu.Separator />
-												<DropdownMenu.Item onclick={() => removeStackEffect(effect.id)}>
-													{m.video_editor_effects_remove()}
-												</DropdownMenu.Item>
-											</DropdownMenu.Content>
-										</DropdownMenu.Root>
-									</div>
+											</Tip>
+											<DropdownMenu.Root>
+												<DropdownMenu.Trigger>
+													{#snippet child({ props })}
+														<Tip label={m.common_more_actions()}>
+															{#snippet trigger(tipProps)}
+																<button
+																	{...mergeProps(props, tipProps)}
+																	type="button"
+																	class="flex size-[22px] items-center justify-center rounded hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)]"
+																	aria-label={m.video_editor_effects_more_actions({
+																		name: effectLabel(effect)
+																	})}
+																>
+																	<ThemeIcon role="more-horizontal" class="size-3.5" />
+																</button>
+															{/snippet}
+														</Tip>
+													{/snippet}
+												</DropdownMenu.Trigger>
+												<DropdownMenu.Content class="video-editor-theme w-52" align="end">
+													<DropdownMenu.Item
+														disabled={index === 0}
+														onclick={() => moveStackEffect(effect.id, -1)}
+													>
+														{m.video_editor_effects_move_up()}
+													</DropdownMenu.Item>
+													<DropdownMenu.Item
+														disabled={index === effects.length - 1}
+														onclick={() => moveStackEffect(effect.id, 1)}
+													>
+														{m.video_editor_effects_move_down()}
+													</DropdownMenu.Item>
+													<DropdownMenu.Separator />
+													<DropdownMenu.Item
+														disabled={isEffectAtDefaults(effect)}
+														onclick={() => resetStackEffect(effect.id)}
+													>
+														{m.video_editor_effects_reset()}
+													</DropdownMenu.Item>
+													<DropdownMenu.Separator />
+													<DropdownMenu.Item onclick={() => removeStackEffect(effect.id)}>
+														{m.video_editor_effects_remove()}
+													</DropdownMenu.Item>
+												</DropdownMenu.Content>
+											</DropdownMenu.Root>
+										</div>
+									{/if}
 								</div>
 							{/snippet}
 						</ContextMenu.Trigger>
@@ -981,21 +959,7 @@
 					</ContextMenu.Root>
 					{#if !collapsedEffects.has(effect.id)}
 						<div class="px-2 pb-1.5" class:opacity-55={!effect.enabled}>
-							{#if definition && effect.type !== 'gpu'}
-								<Slider
-									class="mt-1"
-									min={definition.min}
-									max={definition.max}
-									step={definition.step}
-									value={draftAmounts[effect.id] ?? effect.amount}
-									ariaLabel={`${typeLabels[effect.type]} — ${m.video_editor_effects_amount()}`}
-									onValueChange={(value) => {
-										draftAmounts[effect.id] = value;
-									}}
-									onValueCommit={(value) => commitAmount(effect.id, value)}
-								/>
-							{/if}
-							{#if gpuDefinition && effect.type === 'gpu'}
+							{#if gpuDefinition}
 								{@const resolvedEffect = resolvedGpuEffect(effect)}
 								{@const recovery = gpuRecovery(resolvedEffect)}
 								{@const recoveryId = `${panelId}-gpu-recovery-${effect.id}`}
@@ -1005,7 +969,7 @@
 										class="mt-1 flex h-7 w-full items-center justify-center gap-1.5 rounded border border-[var(--video-editor-border)] px-2 text-xs hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] disabled:cursor-not-allowed disabled:opacity-40 [@media(pointer:coarse)]:h-11 {isSpatialEditing(
 											effect.id
 										)
-											? 'border-[oklch(0.66_0.14_45)] bg-[var(--video-editor-primary)] text-[var(--video-editor-primary-text)] hover:bg-[var(--video-editor-primary)]'
+											? 'border-[var(--video-editor-primary)] bg-[var(--video-editor-primary)] text-[var(--video-editor-primary-text)] hover:bg-[var(--video-editor-primary)]'
 											: ''}"
 										disabled={!effect.enabled || selectedEffectItemIds.length !== 1}
 										aria-pressed={isSpatialEditing(effect.id)}
@@ -1026,29 +990,37 @@
 								{/if}
 								{#if effect.effectId === 'gpu-lut'}
 									<div class="mt-1 flex items-center gap-1">
-										<button
-											type="button"
-											class="h-[25px] min-w-0 flex-1 truncate rounded border border-[var(--video-editor-border)] px-2 text-left text-[11px] hover:bg-[var(--video-editor-control-hover)]"
-											title={m.video_editor_effects_lut_size_note()}
-											onclick={() => importLut(effect)}
-											>{typeof effect.params.lutName === 'string' &&
-											effect.params.lutName.length > 0
-												? effect.params.lutName
-												: m.video_editor_effects_choose_lut()}</button
-										>
+										<Tip label={m.video_editor_effects_lut_size_note()}>
+											{#snippet trigger(props)}
+												<button
+													{...props}
+													type="button"
+													class="h-[25px] min-w-0 flex-1 truncate rounded border border-[var(--video-editor-border)] px-2 text-start text-[11px] hover:bg-[var(--video-editor-control-hover)]"
+													onclick={() => importLut(effect)}
+													>{typeof effect.params.lutName === 'string' &&
+													effect.params.lutName.length > 0
+														? effect.params.lutName
+														: m.video_editor_effects_choose_lut()}</button
+												>
+											{/snippet}
+										</Tip>
 										{#if typeof effect.params.lutName === 'string' && effect.params.lutName.length > 0}
-											<button
-												type="button"
-												class="flex size-[22px] shrink-0 items-center justify-center rounded hover:bg-[var(--video-editor-control-hover)]"
-												aria-label={m.video_editor_effects_lut_reset()}
-												title={m.video_editor_effects_lut_reset()}
-												onclick={() => resetLut(effect)}
-												><ThemeIcon role="undo" class="size-3" /></button
-											>
+											<Tip label={m.video_editor_effects_lut_reset()}>
+												{#snippet trigger(props)}
+													<button
+														{...props}
+														type="button"
+														class="flex size-[22px] shrink-0 items-center justify-center rounded hover:bg-[var(--video-editor-control-hover)]"
+														aria-label={m.video_editor_effects_lut_reset()}
+														onclick={() => resetLut(effect)}
+														><ThemeIcon role="undo" class="size-3" /></button
+													>
+												{/snippet}
+											</Tip>
 										{/if}
 									</div>
 									{#if lutStatusEffectId === effect.id && lutStatus}
-										<p class="mt-0.5 text-[10px] text-[var(--video-editor-muted)]" role="status">
+										<p class="mt-0.5 text-xs text-[var(--video-editor-muted)]" role="status">
 											{lutStatus}
 										</p>
 									{/if}
@@ -1111,6 +1083,7 @@
 														: undefined}
 													effectLabel={effectLabel(effect)}
 													oncommit={(value) => commitGpuParam(effect, param.name, value)}
+													ondraft={(params) => draftCurveParams(resolvedEffect, params)}
 													keyframe={effectKeyframeControl(effect, param.name)}
 												/>
 											{/if}

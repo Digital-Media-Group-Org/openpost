@@ -1,16 +1,16 @@
-import type { TimelineItem } from '$lib/video-editor/project/types';
-import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
-import { executeAtomic } from '$lib/video-editor/timeline/commands/command-store.svelte';
-import { effectiveMediaTracks } from '$lib/video-editor/timeline/utils/track-groups';
-import { getSynchronizedLinkedItems } from '$lib/video-editor/timeline/utils/linked-items';
+import type { TimelineItem } from '#lib/video-editor/project/types.ts';
+import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
+import { executeAtomic } from '#lib/video-editor/timeline/commands/command-store.svelte.ts';
+import { effectiveMediaTracks } from '#lib/video-editor/timeline/utils/track-groups.ts';
+import { getSynchronizedLinkedItems } from '#lib/video-editor/timeline/utils/linked-items.ts';
 import {
 	getMaxTimelineDuration,
 	timelineToSourceFrames
-} from '$lib/video-editor/timeline/utils/source-calculations';
-import { scaleItemKeyframes } from '$lib/video-editor/timeline/edit-constraints';
-import { scaleItemVectorKeyframes } from '$lib/video-editor/timeline/vector-keyframes';
-import { pruneInvalidTransitions } from '$lib/video-editor/timeline/actions/transitions.svelte';
-import { updatesIntroduceExclusiveTrackOverlap } from '$lib/video-editor/timeline/track-occupancy';
+} from '#lib/video-editor/timeline/utils/source-calculations.ts';
+import { scaleItemKeyframes } from '#lib/video-editor/timeline/edit-constraints.ts';
+import { scaleItemVectorKeyframes } from '#lib/video-editor/timeline/vector-keyframes.ts';
+import { pruneInvalidTransitions } from '#lib/video-editor/timeline/actions/transitions.svelte.ts';
+import { updatesIntroduceExclusiveTrackOverlap } from '#lib/video-editor/timeline/track-occupancy.ts';
 
 export type BeatSyncMode = 'smart' | 'one-per-beat' | 'preserve-duration';
 export type BeatCadence = 1 | 2 | 4;
@@ -42,12 +42,6 @@ export interface BeatSyncRequest {
 	excludedItemIds?: readonly string[];
 }
 
-export const DEFAULT_BEAT_SYNC_CONFIG: BeatSyncConfig = {
-	mode: 'smart',
-	cadence: 1,
-	offsetFrames: 0
-};
-
 const EXCLUDED_SYNC_ITEM_TYPES = new Set<TimelineItem['type']>([
 	'adjustment',
 	'background',
@@ -71,7 +65,8 @@ function normalizedBeatFrames(beatFrames: readonly number[], config: BeatSyncCon
 export function planBeatSync(
 	items: readonly TimelineItem[],
 	beatFrames: readonly number[],
-	config: BeatSyncConfig
+	config: BeatSyncConfig,
+	availableDuration: (item: TimelineItem) => number = () => Number.POSITIVE_INFINITY
 ): BeatSyncTiming[] {
 	const clips = items
 		.filter(isBeatSyncEligibleItem)
@@ -106,7 +101,12 @@ export function planBeatSync(
 			config.mode === 'one-per-beat'
 				? 1
 				: Math.max(1, Math.round(clip.durationInFrames / Math.max(1, averageInterval)));
-		const endIndex = Math.min(beatIndex + beatsToSpan, beats.length - 1);
+		let endIndex = Math.min(beatIndex + beatsToSpan, beats.length - 1);
+		// End on the last beat the clip's footage reaches; a longer span would be
+		// capped when applied and leave a gap before the next clip.
+		const available = availableDuration(clip);
+		while (endIndex > beatIndex + 1 && (beats[endIndex] ?? start) - start > available)
+			endIndex -= 1;
 		const end = beats[endIndex];
 		if (end === undefined || end <= start) break;
 		timings.push({
@@ -198,7 +198,11 @@ export function syncTracksToBeatMarkersAtomic(request: BeatSyncRequest): BeatSyn
 			skippedLocked += trackItems.length;
 			continue;
 		}
-		const trackTimings = planBeatSync(trackItems, request.beatFrames, request.config);
+		const trackTimings = planBeatSync(trackItems, request.beatFrames, request.config, (item) =>
+			Math.min(
+				...getSynchronizedLinkedItems(timelineStore.items, item.id).map(availableTimelineDuration)
+			)
+		);
 		timings.push(...trackTimings);
 		for (const timing of trackTimings) {
 			for (const linked of getSynchronizedLinkedItems(timelineStore.items, timing.id)) {

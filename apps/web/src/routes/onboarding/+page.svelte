@@ -1,14 +1,15 @@
 <script lang="ts">
+	import { appBranding } from '#lib/app-branding.svelte.ts';
 	import { onDestroy, onMount } from 'svelte';
-	import { ThemeIcon, ProtectedIcon } from '$lib/themes/icons';
+	import { ThemeIcon, ProtectedIcon } from '#lib/themes/icons/index.ts';
 	import { get } from 'svelte/store';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { resolveAppPath } from '$lib/app-path';
-	import { auth } from '$lib/stores/auth';
-	import { client } from '$lib/api/client';
-	import type { AuthConfiguration } from '$lib/api/client';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import { auth } from '#lib/stores/auth.ts';
+	import { client } from '#lib/api/client.ts';
+	import type { AuthConfiguration } from '#lib/api/client.ts';
 	import {
 		authConfigurationQueryOptions,
 		authQueryKeys,
@@ -16,22 +17,23 @@
 		OpenPostQueryError,
 		workspaceCreationCachePlan
 	} from '@openpost/query-catalog';
-	import { authQueryAPI } from '$lib/query/auth';
-	import { executeQueryCachePlan } from '$lib/query/cache-plan';
-	import { queryClient } from '$lib/query/client';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { ui } from '$lib/stores/ui.svelte';
-	import FeedbackDialog from '$lib/components/feedback-dialog.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import * as RadioGroup from '$lib/components/ui/radio-group';
-	import StandaloneShell from '$lib/components/standalone-shell.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import PurchaseChoiceError from '$lib/components/purchase-choice-error.svelte';
-	import PurchaseChoiceSummary from '$lib/components/purchase-choice-summary.svelte';
-	import { getLocaleTag } from '$lib/i18n';
-	import { m } from '$lib/paraglide/messages';
-	import { safeSameOriginRedirect } from '$lib/redirects';
+	import { authQueryAPI } from '#lib/query/auth.ts';
+	import { executeQueryCachePlan } from '#lib/query/cache-plan.ts';
+	import { queryClient } from '#lib/query/client.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import * as RadioGroup from '#lib/components/ui/radio-group/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import TimezoneSelect from '#lib/components/timezone-select.svelte';
+	import WorkStyleChoice from '#lib/components/work-style-choice.svelte';
+	import StandaloneShell from '#lib/components/standalone-shell.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import PurchaseChoiceError from '#lib/components/purchase-choice-error.svelte';
+	import PurchaseChoiceSummary from '#lib/components/purchase-choice-summary.svelte';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { safeSameOriginRedirect } from '#lib/redirects.ts';
 	import {
 		billingPeriodFromSearchParams,
 		hostedPlanFromSearchParams,
@@ -39,13 +41,13 @@
 		planPriceUSD,
 		type BillingPeriod,
 		type HostedPlanID
-	} from '$lib/billing';
+	} from '#lib/billing.ts';
 	import {
 		purchaseChoiceErrorCode,
 		resolvePurchaseChoice,
 		type PurchaseChoice,
 		type PurchaseChoiceErrorCode
-	} from '$lib/purchase-choice';
+	} from '#lib/purchase-choice.ts';
 
 	let isSubmitting = $state(false);
 	let choiceLoading = $state(false);
@@ -62,6 +64,7 @@
 	let purchaseChoice = $state.raw<PurchaseChoice | null>(null);
 	let choiceErrorCode = $state<PurchaseChoiceErrorCode | null>(null);
 	let purchaseChoiceRequired = $state(true);
+	let timezone = $state(browserTimezone());
 	let onboardingLoadSequence = 0;
 	let onboardingSubmissionSequence = 0;
 	let purchaseChoiceRequestSequence = 0;
@@ -193,7 +196,7 @@
 	async function loadPurchaseChoice() {
 		const actorID = get(auth).user?.id ?? '';
 		const requestSequence = ++purchaseChoiceRequestSequence;
-		const sourceURL = new URL(page.url);
+		const sourceURL = new URL(page.url.href);
 		const route = `${sourceURL.pathname}${sourceURL.search}`;
 		const isCurrentRequest = () =>
 			active &&
@@ -217,7 +220,7 @@
 		const actorID = get(auth).user?.id ?? '';
 		if (!actorID) return;
 		const requestSequence = ++purchaseChoiceRequestSequence;
-		const sourceURL = new URL(page.url);
+		const sourceURL = new URL(page.url.href);
 		const route = `${sourceURL.pathname}${sourceURL.search}`;
 		const isCurrentOperation = () =>
 			active && requestSequence === purchaseChoiceRequestSequence && get(auth).user?.id === actorID;
@@ -247,6 +250,17 @@
 			}
 		} finally {
 			if (isCurrentOperation()) choiceLoading = false;
+		}
+	}
+
+	// New workspaces schedule in the browser's timezone unless the owner picks another.
+	async function applyWorkspaceTimezone(isCurrent: () => boolean) {
+		if (!timezone || timezone === workspaceCtx.settings.timezone || !isCurrent()) return;
+		try {
+			await workspaceCtx.saveSettings({ timezone });
+		} catch (cause) {
+			// The workspace exists; the timezone stays editable in Settings.
+			console.error('Failed to apply the onboarding timezone:', cause);
 		}
 	}
 
@@ -281,6 +295,8 @@
 				});
 				if (!isSameActor() || !auth.projectBootstrap(bootstrap, projection)) return;
 				if (!isCurrentSubmission()) return;
+				await applyWorkspaceTimezone(isCurrentSubmission);
+				if (!isCurrentSubmission()) return;
 				await goto(resolveAppPath('/'));
 				return;
 			}
@@ -312,6 +328,8 @@
 			});
 			if (!isSameActor() || !auth.projectBootstrap(bootstrap, projection)) return;
 			if (!isCurrentSubmission()) return;
+			await applyWorkspaceTimezone(isCurrentSubmission);
+			if (!isCurrentSubmission()) return;
 			await goto(resolveAppPath(checkoutTarget(data.checkout.id, confirmedPurchaseChoice)));
 		} catch (caught) {
 			if (isCurrentSubmission()) {
@@ -321,17 +339,23 @@
 			if (isCurrentSubmission()) isSubmitting = false;
 		}
 	}
+
+	function browserTimezone() {
+		try {
+			return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+		} catch {
+			return 'UTC';
+		}
+	}
 </script>
 
 <svelte:head>
-	<title>{m.onboarding_title()}</title>
+	<title>{appBranding.title(m.onboarding_title())}</title>
 </svelte:head>
 
 <StandaloneShell
 	title={purchaseChoiceRequired ? m.onboarding_heading() : m.onboarding_selfhost_heading()}
-	description={purchaseChoiceRequired
-		? m.onboarding_description()
-		: m.onboarding_selfhost_description()}
+	description={purchaseChoiceRequired ? m.onboarding_description() : undefined}
 	loading={pageLoading}
 	loadingLabel={m.common_loading()}
 >
@@ -371,6 +395,8 @@
 			<PurchaseChoiceError code={choiceErrorCode} />
 		{:else if purchaseChoiceRequired ? purchaseChoice : true}
 			<form class="space-y-6" onsubmit={confirmWelcome}>
+				<WorkStyleChoice />
+
 				<div class="space-y-2">
 					<label for="workspace-name" class="text-sm font-medium"
 						>{m.onboarding_workspace_name()}</label
@@ -383,9 +409,11 @@
 						placeholder={m.onboarding_workspace_placeholder()}
 						autocomplete="organization"
 					/>
-					<p class="text-xs leading-5 text-muted-foreground">
-						{m.onboarding_workspace_hint()}
-					</p>
+				</div>
+
+				<div class="space-y-2">
+					<Label for="onboarding-timezone">{m.settings_timezone()}</Label>
+					<TimezoneSelect id="onboarding-timezone" bind:value={timezone} />
 				</div>
 
 				{#if purchaseChoiceRequired}
@@ -455,7 +483,10 @@
 						!workspaceName.trim() ||
 						(purchaseChoiceRequired && !purchaseChoice)}
 				>
-					{#if isSubmitting}<ProtectedIcon icon="loading" class="size-4 animate-spin" />{/if}
+					{#if isSubmitting}<ProtectedIcon
+							icon="loading"
+							class="size-4 animate-spin motion-reduce:animate-none"
+						/>{/if}
 					{isSubmitting
 						? purchaseChoiceRequired
 							? m.onboarding_confirming()
@@ -466,19 +497,5 @@
 				</Button>
 			</form>
 		{/if}
-		<div class="rounded-lg border bg-muted/35 p-4">
-			<p class="flex items-center gap-2 text-sm font-medium">
-				<ThemeIcon role="feedback" class="size-4 text-primary" />
-				{m.onboarding_feedback_title()}
-			</p>
-			<p class="mt-1 text-sm leading-6 text-muted-foreground">
-				{m.onboarding_feedback_body()}
-			</p>
-			<Button variant="outline" class="mt-3" onclick={() => ui.openFeedback()}>
-				{m.feedback_open()}
-			</Button>
-		</div>
 	</div>
 </StandaloneShell>
-
-<FeedbackDialog />

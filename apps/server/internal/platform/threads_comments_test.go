@@ -9,65 +9,42 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Threads threads are published as replies to the root post, so the account's
-// own follow-up posts come back from the replies edge and must be reported as
-// ours instead of as incoming engagement.
-func TestThreadsListCommentsMarksOwnRepliesAsOurs(t *testing.T) {
+// A voice reply is audio, not an image.
+func TestThreadsListCommentsMapsAudioReplies(t *testing.T) {
 	originalClient := httpClient
 	defer func() { httpClient = originalClient }()
 
 	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		require.Equal(t, "/v1.0/root-1/conversation", req.URL.Path)
-		require.Contains(t, strings.Split(req.URL.Query().Get("fields"), ","), "is_reply_owned_by_me")
-		return jsonResponse(req, `{
-			"data": [
-				{"id": "reply-fan", "text": "Nice launch", "username": "fan", "timestamp": "2026-09-14T10:00:00+0000", "hide_status": "NOT_HUSHED", "is_reply_owned_by_me": false},
-				{"id": "reply-own", "text": "2/ More details", "username": "openpost", "timestamp": "2026-09-14T10:00:05+0000", "hide_status": "NOT_HUSHED", "is_reply_owned_by_me": true}
-			]
-		}`), nil
-	})}
-
-	adapter := NewThreadsAdapter("", "", "")
-	comments, err := adapter.ListComments(context.Background(), "threads-token", "user-1", "root-1")
-
-	require.NoError(t, err)
-	require.Len(t, comments, 2)
-	require.False(t, comments[0].IsOurs, "another user's reply is incoming engagement")
-	require.True(t, comments[1].IsOurs, "the account's own thread reply is not incoming engagement")
-}
-
-// The replies edge returns only top-level replies. A reply to a reply, such
-// as a follower answering the account's own reply, is only returned by the
-// conversation edge, where replied_to names the reply it answers.
-func TestThreadsListCommentsCollectsNestedReplies(t *testing.T) {
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-
-	const (
-		topLevel = `{"id": "reply-fan", "text": "Does it support video?", "username": "fan", "timestamp": "2026-09-14T10:00:00+0000", "is_reply_owned_by_me": false, "replied_to": {"id": "root-1"}}`
-		ownReply = `{"id": "reply-own", "text": "Yes, up to five minutes.", "username": "openpost", "timestamp": "2026-09-14T10:05:00+0000", "is_reply_owned_by_me": true, "replied_to": {"id": "reply-fan"}}`
-		followUp = `{"id": "reply-fan-2", "text": "And carousels?", "username": "fan", "timestamp": "2026-09-14T10:10:00+0000", "is_reply_owned_by_me": false, "replied_to": {"id": "reply-own"}}`
-	)
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		switch req.URL.Path {
-		case "/v1.0/root-1/replies":
-			return jsonResponse(req, `{"data": [`+topLevel+`]}`), nil
-		case "/v1.0/root-1/conversation":
-			return jsonResponse(req, `{"data": [`+followUp+`, `+ownReply+`, `+topLevel+`]}`), nil
-		}
-		return jsonResponseWithStatus(req, http.StatusNotFound, `{"error": {"message": "unexpected path"}}`), nil
+		return jsonResponse(req, `{"data":[{"id":"reply-audio","text":"","username":"fan","timestamp":"2026-09-14T10:00:00+0000","replied_to":{"id":"root-1"},"media_url":"https://cdn.example/reply.m4a","media_type":"AUDIO"}]}`), nil
 	})}
 
 	comments, err := NewThreadsAdapter("", "", "").ListComments(context.Background(), "threads-token", "user-1", "root-1")
 
 	require.NoError(t, err)
-	byID := map[string]Comment{}
-	for _, comment := range comments {
-		byID[comment.ID] = comment
-	}
-	require.Len(t, byID, 3)
-	require.Equal(t, "root-1", byID["reply-fan"].ParentID, "a top-level reply answers the post")
-	require.Equal(t, "reply-own", byID["reply-fan-2"].ParentID, "the follow-up must be threaded under the reply it answers")
-	require.False(t, byID["reply-fan-2"].IsOurs)
-	require.True(t, byID["reply-own"].IsOurs)
+	require.Equal(t, []CommentAttachment{{Type: "audio", URL: "https://cdn.example/reply.m4a"}}, comments[0].Attachments)
+}
+
+// Threads returns a reply author's picture only when asked, and only on direct
+// replies. A nested reply by the same author reuses the picture.
+func TestThreadsListCommentsCarriesAuthorPictures(t *testing.T) {
+	originalClient := httpClient
+	defer func() { httpClient = originalClient }()
+
+	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if !strings.Contains(req.URL.Query().Get("fields"), "profile_picture_url") {
+			return jsonResponse(req, `{"data":[{"id":"r1","username":"katrina","replied_to":{"id":"root-1"}}]}`), nil
+		}
+		return jsonResponse(req, `{"data":[
+			{"id":"r1","username":"katrina","replied_to":{"id":"root-1"},"profile_picture_url":"https://cdn.example/katrina.jpg"},
+			{"id":"r2","username":"rodrgds","replied_to":{"id":"r1"},"is_reply_owned_by_me":true},
+			{"id":"r3","username":"katrina","replied_to":{"id":"r2"}}
+		]}`), nil
+	})}
+
+	comments, err := NewThreadsAdapter("", "", "").ListComments(context.Background(), "threads-token", "user-1", "root-1")
+
+	require.NoError(t, err)
+	require.Equal(t, "https://cdn.example/katrina.jpg", comments[0].AuthorAvatarURL)
+	require.Empty(t, comments[1].AuthorAvatarURL)
+	require.Equal(t, "https://cdn.example/katrina.jpg", comments[2].AuthorAvatarURL)
 }

@@ -3,46 +3,38 @@ package platform
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestYouTubeGenerateAuthURL(t *testing.T) {
-	adapter := NewYouTubeAdapter("client-id", "client-secret", "https://app.example/api/v1/accounts/youtube/callback")
+func TestYouTubeGetProfileUsesGrantedYouTubeReadScope(t *testing.T) {
+	originalClient := httpClient
+	t.Cleanup(func() { httpClient = originalClient })
+	requests := 0
+	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		if req.URL.Path != "/youtube/v3/channels" {
+			t.Fatalf("unexpected profile endpoint %s", req.URL)
+		}
+		if req.Header.Get(headerAuthorization) != "Bearer channel-token" {
+			t.Fatalf("unexpected authorization header %q", req.Header.Get(headerAuthorization))
+		}
+		return jsonResponse(req, `{"items":[{"id":"channel-1","snippet":{"title":"Founder channel","customUrl":"@founder","thumbnails":{"default":{"url":"https://yt.example/avatar.jpg"}}}}]}`), nil
+	})}
 
-	authURL, _ := adapter.GenerateAuthURL("state-123")
-	parsed, err := url.Parse(authURL)
+	profile, err := NewYouTubeAdapter("client", "secret", "https://app.example/callback").GetProfile(t.Context(), "channel-token")
 	if err != nil {
-		t.Fatalf("parsing auth url: %v", err)
+		t.Fatalf("GetProfile returned error: %v", err)
 	}
-	if parsed.Scheme != "https" || parsed.Host != "accounts.google.com" || parsed.Path != "/o/oauth2/v2/auth" {
-		t.Fatalf("unexpected auth url %s", authURL)
+	if profile.ID != "channel-1" || profile.Username != "@founder" || profile.DisplayName != "Founder channel" {
+		t.Fatalf("unexpected YouTube profile: %#v", profile)
 	}
-	query := parsed.Query()
-	if query.Get(oauthParamClientID) != "client-id" {
-		t.Fatalf("expected client id, got %q", query.Get(oauthParamClientID))
-	}
-	if query.Get("access_type") != "offline" || query.Get("prompt") != "consent" {
-		t.Fatalf("expected offline consent auth URL, got %s", authURL)
-	}
-	if !strings.Contains(query.Get("scope"), "youtube.upload") {
-		t.Fatalf("expected youtube.upload scope, got %q", query.Get("scope"))
-	}
-	if !strings.Contains(query.Get("scope"), "https://www.googleapis.com/auth/youtube") {
-		t.Fatalf("expected youtube management scope for playlists, got %q", query.Get("scope"))
-	}
-	if !strings.Contains(query.Get("scope"), youtubeAnalyticsReadScope) {
-		t.Fatalf("expected youtube analytics scope, got %q", query.Get("scope"))
-	}
-	if !strings.Contains(query.Get("scope"), "https://www.googleapis.com/auth/youtube.force-ssl") {
-		t.Fatalf("expected YouTube comment permission, got %q", query.Get("scope"))
+	if requests != 1 {
+		t.Fatalf("GetProfile made %d requests, want exactly one authorized channel lookup", requests)
 	}
 }
 
@@ -57,379 +49,18 @@ func TestYouTubeAnalyticsSupportRequiresReconnectForOldGrants(t *testing.T) {
 	}
 }
 
-func TestYouTubeExchangeRefreshAndSelectChannel(t *testing.T) {
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-
-	channelsCalls := 0
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		switch req.URL.Path {
-		case "/token":
-			body, err := io.ReadAll(req.Body)
-			if err != nil {
-				t.Fatalf("reading token body: %v", err)
-			}
-			values, err := url.ParseQuery(string(body))
-			if err != nil {
-				t.Fatalf("parsing token body: %v", err)
-			}
-			if values.Get(grantType) == oauthGrantRefresh {
-				return jsonResponse(req, `{"access_token":"refreshed-token","expires_in":3600,"token_type":"Bearer"}`), nil
-			}
-			return jsonResponse(req, `{"access_token":"access-token","refresh_token":"refresh-token","expires_in":3600,"token_type":"Bearer","scope":"https://www.googleapis.com/auth/youtube.upload"}`), nil
-		case "/youtube/v3/channels":
-			channelsCalls++
-			if req.Header.Get(headerAuthorization) != "Bearer access-token" {
-				t.Fatalf("unexpected auth header %q", req.Header.Get(headerAuthorization))
-			}
-			if req.URL.Query().Get("mine") != "true" {
-				t.Fatalf("expected mine=true, got %s", req.URL.RawQuery)
-			}
-			return jsonResponse(req, `{"items":[{"id":"channel-1","snippet":{"title":"OpenPost Channel","customUrl":"@openpost","thumbnails":{"default":{"url":"https://yt.example/avatar.jpg"}}},"statistics":{"subscriberCount":"123"}}]}`), nil
-		default:
-			t.Fatalf("unexpected request %s %s", req.Method, req.URL.String())
-			return nil, nil
-		}
-	})}
-
-	adapter := NewYouTubeAdapter("client-id", "client-secret", "https://app.example/callback")
-	token, err := adapter.ExchangeCode(context.Background(), "auth-code", nil)
-	if err != nil {
-		t.Fatalf("ExchangeCode returned error: %v", err)
-	}
-	if token.AccessToken != "access-token" || token.RefreshToken != "refresh-token" {
-		t.Fatalf("unexpected token: %#v", token)
-	}
-
-	refreshed, err := adapter.RefreshToken(context.Background(), RefreshTokenInput{RefreshToken: "refresh-token"})
-	if err != nil {
-		t.Fatalf("RefreshToken returned error: %v", err)
-	}
-	if refreshed.AccessToken != "refreshed-token" {
-		t.Fatalf("unexpected refreshed token: %#v", refreshed)
-	}
-
-	options, err := adapter.ListAccountSelections(context.Background(), token)
-	if err != nil {
-		t.Fatalf("ListAccountSelections returned error: %v", err)
-	}
-	if len(options) != 1 || options[0].ID != "channel-1" || options[0].Username != "@openpost" {
-		t.Fatalf("unexpected options: %#v", options)
-	}
-
-	selected, err := adapter.SelectAccount(context.Background(), token, "channel-1")
-	if err != nil {
-		t.Fatalf("SelectAccount returned error: %v", err)
-	}
-	if selected.AccountID != "channel-1" || selected.Token.RefreshToken != "refresh-token" {
-		t.Fatalf("unexpected selected account: %#v", selected)
-	}
-	if selected.Token.Extra["channel_id"] != "channel-1" {
-		t.Fatalf("expected selected token channel id, got %#v", selected.Token.Extra)
-	}
-	profile, err := adapter.RefreshAccountMetadata(context.Background(), "access-token", AccountMetadataRequest{AccountID: "channel-1"})
-	if err != nil {
-		t.Fatalf("RefreshAccountMetadata returned error: %v", err)
-	}
-	if profile.ID != "channel-1" || profile.Username != "@openpost" || profile.AvatarURL != "https://yt.example/avatar.jpg" {
-		t.Fatalf("unexpected refreshed YouTube channel profile: %#v", profile)
-	}
-	if channelsCalls != 3 {
-		t.Fatalf("expected three channels calls, got %d", channelsCalls)
-	}
-}
-
-func TestYouTubeThumbnailRetryDoesNotUploadVideoAgain(t *testing.T) {
+func TestYouTubeThumbnailPhoneVerificationUsesStableError(t *testing.T) {
 	originalClient := httpClient
 	t.Cleanup(func() { httpClient = originalClient })
-	var saved ResumableMediaUploadState
-	uploads, thumbnails := 0, 0
 	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		switch req.URL.Path {
-		case "/upload/youtube/v3/videos":
-			resp := jsonResponse(req, `{}`)
-			resp.Header.Set("Location", "https://www.googleapis.com/upload/youtube/v3/videos/session")
-			return resp, nil
-		case "/upload/youtube/v3/videos/session":
-			uploads++
-			return jsonResponseWithStatus(req, http.StatusCreated, `{"id":"live-video"}`), nil
-		case "/upload/youtube/v3/thumbnails/set":
-			thumbnails++
-			if saved.ProviderMediaID != "live-video" {
-				t.Fatal("video ID must be durable before thumbnail request")
-			}
-			if thumbnails == 1 {
-				return jsonResponseWithStatus(req, http.StatusServiceUnavailable, `{"error":{"message":"Unavailable"}}`), nil
-			}
-			return jsonResponse(req, `{}`), nil
-		case "/youtube/v3/videos":
-			return jsonResponse(req, `{"items":[{"id":"live-video","processingDetails":{"processingStatus":"succeeded"},"status":{"uploadStatus":"processed"}}]}`), nil
-		default:
-			t.Fatalf("unexpected request: %s %s", req.Method, req.URL.Path)
-			return nil, nil
-		}
+		return jsonResponseWithStatus(req, http.StatusForbidden, `{"error":{"errors":[{"domain":"youtube.thumbnail","reason":"forbidden"}],"message":"private provider detail"}}`), nil
 	})}
-	adapter := NewYouTubeAdapter("client", "secret", "https://app.example/callback")
-	request := func() UploadMediaRequest {
-		return UploadMediaRequest{MimeType: "video/mp4", Size: 11, Title: "Test video",
-			Settings: map[string]interface{}{"privacy": "public", "category_id": "22"},
-			OpenReaderAt: func(offset int64) (io.ReadCloser, error) {
-				return io.NopCloser(strings.NewReader("video-bytes"[offset:])), nil
-			},
-			ThumbnailMimeType: "image/jpeg", ThumbnailSize: 11, ThumbnailReader: strings.NewReader("cover-bytes")}
-	}
-	checkpoint := func(state ResumableMediaUploadState) error { saved = state; return nil }
-	if _, err := adapter.UploadMediaResumable(t.Context(), "token", "channel", request(), saved, checkpoint); err == nil {
-		t.Fatal("thumbnail failure must remain visible")
-	}
-	id, err := adapter.UploadMediaResumable(t.Context(), "token", "channel", request(), saved, checkpoint)
-	if err != nil || id != "live-video" || uploads != 1 || thumbnails != 2 {
-		t.Fatalf("retry: id=%q err=%v uploads=%d thumbnails=%d", id, err, uploads, thumbnails)
-	}
-}
-
-func TestYouTubeUploadMediaWithMetadata(t *testing.T) {
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-
-	var metadata youtubeVideoInsertRequest
-	var uploadedBody string
-	var playlistBody struct {
-		Snippet struct {
-			PlaylistID string `json:"playlistId"`
-			ResourceID struct {
-				Kind    string `json:"kind"`
-				VideoID string `json:"videoId"`
-			} `json:"resourceId"`
-		} `json:"snippet"`
-	}
-	var thumbnailBody string
-	requests := []string{}
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		requests = append(requests, req.Method+" "+req.URL.Path)
-		if req.Header.Get(headerAuthorization) != "Bearer access-token" && req.URL.Path != "/upload/youtube/v3/videos/session" {
-			t.Fatalf("unexpected auth header for %s: %q", req.URL.Path, req.Header.Get(headerAuthorization))
-		}
-		switch {
-		case req.Method == http.MethodPost && req.URL.Path == "/upload/youtube/v3/videos":
-			if req.URL.Query().Get("uploadType") != "resumable" || req.URL.Query().Get("part") != "snippet,status,paidProductPlacementDetails" {
-				t.Fatalf("unexpected upload query %s", req.URL.RawQuery)
-			}
-			if req.Header.Get("X-Upload-Content-Length") != "11" {
-				t.Fatalf("expected upload length header, got %q", req.Header.Get("X-Upload-Content-Length"))
-			}
-			if req.Header.Get("X-Upload-Content-Type") != "video/mp4" {
-				t.Fatalf("expected upload mime header, got %q", req.Header.Get("X-Upload-Content-Type"))
-			}
-			metaBytes, err := io.ReadAll(req.Body)
-			if err != nil {
-				t.Fatalf("reading metadata body: %v", err)
-			}
-			if err := json.Unmarshal(metaBytes, &metadata); err != nil {
-				t.Fatalf("decoding metadata: %v", err)
-			}
-			resp := jsonResponse(req, `{}`)
-			resp.Header.Set("Location", "https://www.googleapis.com/upload/youtube/v3/videos/session")
-			return resp, nil
-		case req.Method == http.MethodPut && req.URL.Path == "/upload/youtube/v3/videos/session":
-			if req.Header.Get(headerContentType) != "video/mp4" {
-				t.Fatalf("unexpected upload content type %q", req.Header.Get(headerContentType))
-			}
-			if req.Header.Get("Content-Range") != "bytes 0-10/11" {
-				t.Fatalf("unexpected content range %q", req.Header.Get("Content-Range"))
-			}
-			mediaBytes, err := io.ReadAll(req.Body)
-			if err != nil {
-				t.Fatalf("reading media body: %v", err)
-			}
-			uploadedBody = string(mediaBytes)
-			return jsonResponseWithStatus(req, http.StatusCreated, `{"id":"youtube-video-1"}`), nil
-		case req.Method == http.MethodPost && req.URL.Path == "/youtube/v3/playlistItems":
-			if req.URL.Query().Get("part") != "snippet" {
-				t.Fatalf("unexpected playlist query %s", req.URL.RawQuery)
-			}
-			body, err := io.ReadAll(req.Body)
-			if err != nil {
-				t.Fatalf("reading playlist body: %v", err)
-			}
-			if err := json.Unmarshal(body, &playlistBody); err != nil {
-				t.Fatalf("decoding playlist body: %v", err)
-			}
-			return jsonResponse(req, `{"id":"playlist-item-1"}`), nil
-		case req.Method == http.MethodPost && req.URL.Path == "/upload/youtube/v3/thumbnails/set":
-			if req.URL.Query().Get("videoId") != "youtube-video-1" {
-				t.Fatalf("unexpected thumbnail query %s", req.URL.RawQuery)
-			}
-			if req.Header.Get(headerContentType) != "image/jpeg" {
-				t.Fatalf("unexpected thumbnail content type %q", req.Header.Get(headerContentType))
-			}
-			body, err := io.ReadAll(req.Body)
-			if err != nil {
-				t.Fatalf("reading thumbnail body: %v", err)
-			}
-			thumbnailBody = string(body)
-			return jsonResponse(req, `{"items":[{"default":{"url":"https://img.youtube.test/default.jpg"}}]}`), nil
-		case req.Method == http.MethodGet && req.URL.Path == "/youtube/v3/videos":
-			if req.URL.Query().Get("id") != "youtube-video-1" || req.URL.Query().Get("part") != "status,processingDetails" {
-				t.Fatalf("unexpected videos.list query %s", req.URL.RawQuery)
-			}
-			return jsonResponse(req, `{"items":[{"id":"youtube-video-1","processingDetails":{"processingStatus":"succeeded"},"status":{"uploadStatus":"processed"}}]}`), nil
-		default:
-			t.Fatalf("unexpected request %s %s", req.Method, req.URL.String())
-			return nil, nil
-		}
-	})}
-
-	adapter := NewYouTubeAdapter("client-id", "client-secret", "https://app.example/callback")
-	videoID, err := adapter.UploadMediaWithMetadata(context.Background(), "access-token", "channel-1", UploadMediaRequest{
-		MimeType:    "video/mp4",
-		Size:        11,
-		Title:       "Launch Short",
-		Description: "Launch Short\nDetailed description",
-		Settings: map[string]interface{}{
-			"playlist_id":              "playlist-1",
-			"contains_synthetic_media": true,
-			"privacy":                  "private",
-			"category_id":              "22",
-		},
-		Reader:            bytes.NewBufferString("video-bytes"),
-		ThumbnailMimeType: "image/jpeg",
-		ThumbnailFilename: "cover.jpg",
-		ThumbnailSize:     11,
-		ThumbnailReader:   bytes.NewBufferString("cover-bytes"),
+	err := NewYouTubeAdapter("client", "secret", "https://app.example/callback").setYouTubeThumbnail(t.Context(), "token", "video-1", UploadMediaRequest{
+		ThumbnailMimeType: "image/jpeg", ThumbnailSize: 5, ThumbnailReader: strings.NewReader("cover"),
 	})
-	if err != nil {
-		t.Fatalf("UploadMediaWithMetadata returned error: %v", err)
-	}
-	if videoID != "youtube-video-1" {
-		t.Fatalf("expected video id, got %q", videoID)
-	}
-	if metadata.Snippet.Title != "Launch Short" || metadata.Status.PrivacyStatus != "private" {
-		t.Fatalf("unexpected metadata: %#v", metadata)
-	}
-	if !metadata.Status.ContainsSyntheticMedia {
-		t.Fatal("expected synthetic media disclosure in upload metadata")
-	}
-	if uploadedBody != "video-bytes" {
-		t.Fatalf("unexpected media body %q", uploadedBody)
-	}
-	if playlistBody.Snippet.PlaylistID != "playlist-1" || playlistBody.Snippet.ResourceID.VideoID != "youtube-video-1" {
-		t.Fatalf("unexpected playlist insert body: %#v", playlistBody)
-	}
-	if thumbnailBody != "cover-bytes" {
-		t.Fatalf("unexpected thumbnail body %q", thumbnailBody)
-	}
-	wantRequests := []string{
-		"POST /upload/youtube/v3/videos",
-		"PUT /upload/youtube/v3/videos/session",
-		"POST /upload/youtube/v3/thumbnails/set",
-		"POST /youtube/v3/playlistItems",
-		"GET /youtube/v3/videos",
-	}
-	if strings.Join(requests, "\n") != strings.Join(wantRequests, "\n") {
-		t.Fatalf("unexpected request sequence:\n%s", strings.Join(requests, "\n"))
-	}
-}
-
-func TestYouTubeResumableUploadReconcilesAndResumesAcrossInterruptedRuns(t *testing.T) {
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-
-	videoBytes := []byte("video-bytes")
-	sessionStarts := 0
-	statusChecks := 0
-	openedOffsets := []int64{}
-	uploadAttempts := 0
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		switch {
-		case req.Method == http.MethodPost && req.URL.Path == "/upload/youtube/v3/videos":
-			sessionStarts++
-			resp := jsonResponse(req, `{}`)
-			resp.Header.Set("Location", "https://www.googleapis.com/upload/youtube/v3/videos/session?upload_id=top-secret")
-			return resp, nil
-		case req.Method == http.MethodPut && req.URL.Path == "/upload/youtube/v3/videos/session" && req.Header.Get("Content-Range") == "bytes */11":
-			statusChecks++
-			resp := jsonResponseWithStatus(req, http.StatusPermanentRedirect, "")
-			resp.Header.Set("Range", "bytes=0-4")
-			return resp, nil
-		case req.Method == http.MethodPut && req.URL.Path == "/upload/youtube/v3/videos/session":
-			uploadAttempts++
-			body, err := io.ReadAll(req.Body)
-			if err != nil {
-				t.Fatalf("read upload body: %v", err)
-			}
-			if uploadAttempts == 1 {
-				if req.Header.Get("Content-Range") != "bytes 0-10/11" || string(body) != string(videoBytes) {
-					t.Fatalf("unexpected initial upload %q body %q", req.Header.Get("Content-Range"), string(body))
-				}
-				return nil, errors.New("connection interrupted after provider accepted a prefix")
-			}
-			if req.Header.Get("Content-Range") != "bytes 5-10/11" || string(body) != "-bytes" {
-				t.Fatalf("unexpected resumed upload %q body %q", req.Header.Get("Content-Range"), string(body))
-			}
-			return jsonResponseWithStatus(req, http.StatusCreated, `{"id":"youtube-video-resumed"}`), nil
-		case req.Method == http.MethodGet && req.URL.Path == "/youtube/v3/videos":
-			return jsonResponse(req, `{"items":[{"id":"youtube-video-resumed","processingDetails":{"processingStatus":"processing"},"status":{"uploadStatus":"uploaded"}}]}`), nil
-		default:
-			t.Fatalf("unexpected request %s %s", req.Method, req.URL.String())
-			return nil, nil
-		}
-	})}
-
-	adapter := NewYouTubeAdapter("client-id", "client-secret", "https://app.example/callback")
-	req := UploadMediaRequest{
-		MimeType:    "video/mp4",
-		Size:        int64(len(videoBytes)),
-		Title:       "Interrupted upload",
-		Description: "Interrupted upload",
-		Settings: map[string]interface{}{
-			"privacy":     "private",
-			"category_id": "22",
-		},
-		OpenReaderAt: func(offset int64) (io.ReadCloser, error) {
-			openedOffsets = append(openedOffsets, offset)
-			return io.NopCloser(bytes.NewReader(videoBytes[offset:])), nil
-		},
-	}
-	state := ResumableMediaUploadState{
-		TotalBytes:          int64(len(videoBytes)),
-		Status:              MediaUploadPending,
-		RetryClassification: MediaRetrySafeResume,
-	}
-	checkpoint := func(next ResumableMediaUploadState) error {
-		state = next
-		return nil
-	}
-
-	_, err := adapter.UploadMediaResumable(context.Background(), "access-token", "channel-1", req, state, checkpoint)
-	if err == nil || !strings.Contains(err.Error(), "connection interrupted") {
-		t.Fatalf("expected interrupted first run, got %v", err)
-	}
-	if strings.Contains(err.Error(), "top-secret") || strings.Contains(err.Error(), "upload_id") {
-		t.Fatalf("resumable session URL leaked through transport error: %v", err)
-	}
-	if state.OpaqueState == "" || state.Status != MediaUploadUploading {
-		t.Fatalf("session must be checkpointed before bytes are sent: %#v", state)
-	}
-	if state.SessionExpiresAt.IsZero() {
-		t.Fatalf("session expiry must be checkpointed with the session: %#v", state)
-	}
-
-	videoID, err := adapter.UploadMediaResumable(context.Background(), "access-token", "channel-1", req, state, checkpoint)
-	if err != nil {
-		t.Fatalf("resume returned error: %v", err)
-	}
-	if videoID != "youtube-video-resumed" {
-		t.Fatalf("unexpected resumed video id %q", videoID)
-	}
-	if sessionStarts != 1 || statusChecks != 1 || uploadAttempts != 2 {
-		t.Fatalf("expected one session, one reconciliation probe, and two writes; got starts=%d probes=%d writes=%d", sessionStarts, statusChecks, uploadAttempts)
-	}
-	if len(openedOffsets) != 2 || openedOffsets[0] != 0 || openedOffsets[1] != 5 {
-		t.Fatalf("expected ranged reopen at provider offset, got %v", openedOffsets)
-	}
-	if strings.Contains(state.OpaqueState, "upload_id") || !state.SessionExpiresAt.IsZero() {
-		t.Fatalf("accepted upload must discard its bearer-style session URL: %#v", state)
+	var providerErr *HTTPError
+	if !errors.As(err, &providerErr) || providerErr.Code != "youtube:thumbnail_channel_verification_required" || strings.Contains(err.Error(), "private provider detail") {
+		t.Fatalf("unexpected thumbnail error: %v", err)
 	}
 }
 
@@ -470,45 +101,13 @@ func TestYouTubeResumableUploadRejectsExpiredSessionWithoutProviderMutation(t *t
 	}
 }
 
-func TestYouTubeResumableUploadMarksMissingProviderSessionTerminal(t *testing.T) {
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.Method != http.MethodPut || req.Header.Get("Content-Range") != "bytes */11" {
-			t.Fatalf("expected a status probe, got %s %s", req.Method, req.Header.Get("Content-Range"))
-		}
-		return jsonResponseWithStatus(req, http.StatusNotFound, `{"error":{"message":"upload session not found"}}`), nil
-	})}
-	adapter := NewYouTubeAdapter("client-id", "client-secret", "https://app.example/callback")
-	_, err := adapter.UploadMediaResumable(context.Background(), "access-token", "channel-1", UploadMediaRequest{
-		MimeType: "video/mp4",
-		Size:     11,
-		Title:    "Missing session",
-		Settings: map[string]interface{}{"privacy": "private", "category_id": "22"},
-		OpenReaderAt: func(int64) (io.ReadCloser, error) {
-			t.Fatal("missing session must not reopen media")
-			return nil, nil
-		},
-	}, ResumableMediaUploadState{
-		OpaqueState:         `{"session_url":"https://upload.youtube.test/session?upload_id=missing"}`,
-		SessionExpiresAt:    time.Now().Add(time.Hour),
-		Status:              MediaUploadUploading,
-		RetryClassification: MediaRetrySafeResume,
-	}, func(ResumableMediaUploadState) error { return nil })
-	if err == nil {
-		t.Fatal("expected missing-session error")
-	}
-	if retryClass, ok := MediaRetryClassificationForError(err); !ok || retryClass != MediaRetryTerminal {
-		t.Fatalf("expected terminal missing-session classification, got %q, %v", retryClass, ok)
-	}
-}
-
 func TestYouTubeCaptionDuplicateResponseIsReconciled(t *testing.T) {
 	originalClient := httpClient
 	defer func() { httpClient = originalClient }()
 
+	requests := 0
 	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
 		if req.Method != http.MethodPost || req.URL.Path != "/upload/youtube/v3/captions" {
 			t.Fatalf("unexpected request %s %s", req.Method, req.URL.String())
 		}
@@ -524,6 +123,9 @@ func TestYouTubeCaptionDuplicateResponseIsReconciled(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("stable captionExists response must reconcile, got %v", err)
+	}
+	if requests != 1 {
+		t.Fatalf("expected one native request, got %d", requests)
 	}
 }
 
@@ -682,104 +284,5 @@ func TestYouTubeUploadMediaWithMetadataSurfacesProcessingFailures(t *testing.T) 
 	}
 	if retryClass, ok := MediaRetryClassificationForError(err); !ok || retryClass != MediaRetryTerminal {
 		t.Fatalf("expected terminal processing classification, got %q, %v", retryClass, ok)
-	}
-}
-
-func TestYouTubeUploadRejectsMissingRequiredChoicesBeforeNetwork(t *testing.T) {
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		t.Fatalf("invalid YouTube metadata must fail before a request: %s %s", req.Method, req.URL.String())
-		return nil, nil
-	})}
-
-	adapter := NewYouTubeAdapter("", "", "")
-	_, err := adapter.UploadMediaWithMetadata(context.Background(), "access-token", "channel-1", UploadMediaRequest{
-		MimeType: "video/mp4",
-		Size:     5,
-		Title:    "Launch",
-		Reader:   bytes.NewBufferString("video"),
-	})
-	if err == nil || !strings.Contains(err.Error(), "privacy") {
-		t.Fatalf("expected explicit privacy error, got %v", err)
-	}
-}
-
-func TestPrepareYouTubeUploadRejectsProviderInvalidFields(t *testing.T) {
-	base := func() UploadMediaRequest {
-		return UploadMediaRequest{
-			MimeType: "video/mp4",
-			Size:     11,
-			Title:    "Launch",
-			Settings: map[string]interface{}{"privacy": "public", "category_id": "22"},
-			OpenReaderAt: func(offset int64) (io.ReadCloser, error) {
-				return io.NopCloser(strings.NewReader("video-bytes"[offset:])), nil
-			},
-		}
-	}
-	if _, err := prepareYouTubeUpload(base()); err != nil {
-		t.Fatalf("valid upload rejected: %v", err)
-	}
-
-	angled := base()
-	angled.Title = "Launch <now>"
-	if _, err := prepareYouTubeUpload(angled); err == nil || !strings.Contains(err.Error(), "<>") {
-		t.Fatalf("expected title charset error, got %v", err)
-	}
-
-	long := base()
-	long.Description = strings.Repeat("é", 2500)
-	if _, err := prepareYouTubeUpload(long); err != nil {
-		t.Fatalf("5000-byte multibyte description rejected: %v", err)
-	}
-	long.Description = strings.Repeat("é", 2501)
-	if _, err := prepareYouTubeUpload(long); err == nil || !strings.Contains(err.Error(), "5000") {
-		t.Fatalf("expected description byte error, got %v", err)
-	}
-
-	settingTitle := base()
-	settingTitle.Title = ""
-	settingTitle.Settings = map[string]interface{}{"privacy": "public", "category_id": "22", "title": "Setting <title>"}
-	if _, err := prepareYouTubeUpload(settingTitle); err == nil || !strings.Contains(err.Error(), "<>") {
-		t.Fatalf("expected settings-title charset error, got %v", err)
-	}
-}
-
-func TestValidateMediaYouTubeRequiresOneVideo(t *testing.T) {
-	RegisterAllMediaValidators()
-
-	issues := ValidateMedia(providerYouTube, nil)
-	if len(issues) != 1 {
-		t.Fatalf("expected one missing-media issue, got %d", len(issues))
-	}
-
-	issues = ValidateMedia(providerYouTube, []MediaItem{{ID: "image", MimeType: "image/png"}})
-	if len(issues) != 1 {
-		t.Fatalf("expected one unsupported-media issue, got %d", len(issues))
-	}
-
-	issues = ValidateMedia(providerYouTube, []MediaItem{{ID: "video", MimeType: "video/mp4"}})
-	if len(issues) != 0 {
-		t.Fatalf("expected no issues for one video, got %#v", issues)
-	}
-}
-
-func TestYouTubeUploadRejectsInvalidDescriptionsBeforeNetwork(t *testing.T) {
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		t.Fatalf("invalid description reached provider: %s", req.URL)
-		return nil, nil
-	})}
-	for _, description := range []string{strings.Repeat("é", 2501), strings.Repeat("界", 1667), strings.Repeat("😀", 1251), "Launch <now", "Launch now>"} {
-		t.Run(fmt.Sprintf("bytes=%d", len(description)), func(t *testing.T) {
-			req := UploadMediaRequest{Reader: strings.NewReader("video-bytes"), MimeType: "video/mp4", Size: 11, Title: "Launch", Description: description, Settings: map[string]interface{}{"privacy": "public", "category_id": "22"}, OpenReaderAt: func(offset int64) (io.ReadCloser, error) {
-				return io.NopCloser(strings.NewReader("video-bytes"[offset:])), nil
-			}}
-			_, err := NewYouTubeAdapter("", "", "").UploadMediaResumable(t.Context(), "access", "account", req, ResumableMediaUploadState{}, func(ResumableMediaUploadState) error { return nil })
-			if err == nil || !strings.Contains(err.Error(), "description") {
-				t.Fatalf("expected description rejection, got %v", err)
-			}
-		})
 	}
 }

@@ -5,10 +5,13 @@
   "pages": [
     "---Install and configure---",
     "index",
+    "upgrade-to-v8",
     "configuration",
+    "settings-reference",
     "---Install on a platform---",
     "zimaos",
     "casaos",
+    "umbrelos",
     "coolify",
     "dokploy",
     "portainer",
@@ -22,6 +25,7 @@
     "---Optional services---",
     "ai",
     "email",
+    "sso",
     "---Keep it running---",
     "maintenance"
   ]

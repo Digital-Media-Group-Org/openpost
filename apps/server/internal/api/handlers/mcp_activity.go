@@ -8,6 +8,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/openpost/backend/internal/api/middleware"
 	"github.com/openpost/backend/internal/models"
+	"github.com/openpost/backend/internal/services/workspaceaccess"
 	"github.com/uptrace/bun"
 )
 
@@ -71,7 +72,7 @@ func (h *MCPActivityHandler) RegisterRoutes(api huma.API) {
 		}
 
 		if input.WorkspaceID != "" {
-			if err := h.checkWorkspaceAccess(ctx, input.WorkspaceID, userID); err != nil {
+			if err := requireWorkspaceLevel(ctx, h.db, input.WorkspaceID, userID, workspaceaccess.LevelRead); err != nil {
 				return nil, err
 			}
 		}
@@ -84,7 +85,7 @@ func (h *MCPActivityHandler) RegisterRoutes(api huma.API) {
 			Model(&calls).
 			Where("user_id = ?", userID).
 			Order("created_at DESC").
-			Limit(limit)
+			Limit(int64(limit))
 		switch {
 		case input.WorkspaceID != "":
 			query = query.Where("workspace_id = ?", input.WorkspaceID)
@@ -132,17 +133,6 @@ func (h *MCPActivityHandler) accessibleWorkspaceIDs(
 		}
 	}
 	return workspaceIDs, nil
-}
-
-func (h *MCPActivityHandler) checkWorkspaceAccess(ctx context.Context, workspaceID, userID string) error {
-	allowed, err := workspaceReadAllowed(ctx, h.db, workspaceID, userID)
-	if err != nil {
-		return huma.Error500InternalServerError("failed to check workspace access")
-	}
-	if !allowed {
-		return huma.Error403Forbidden("workspace not accessible")
-	}
-	return nil
 }
 
 func mcpActivityItems(calls []models.MCPToolCall) []MCPActivityItem {

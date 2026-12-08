@@ -3,8 +3,8 @@
 </script>
 
 <script lang="ts">
-	import { Button, type ButtonProps } from '$lib/components/ui/button';
-	import type { ThemeIconRole } from '$lib/themes/contracts';
+	import { Button, type ButtonProps } from '#lib/components/ui/button/index.ts';
+	import type { ThemeIconRole } from '#lib/themes/contracts.ts';
 	import type { HTMLButtonAttributes } from 'svelte/elements';
 	import ActionLabel, { type ActionFace } from './action-label.svelte';
 
@@ -51,6 +51,11 @@
 	}
 
 	async function activate(event: ActionEvent) {
+		// Guard rapid re-activation (double click, repeat Enter/Space) while the
+		// handler is in flight. For `type="submit"` inside a native form this
+		// covers the button's own click; an Enter-key submission bypasses button
+		// click handlers, so the form's submit handler must gate on the same
+		// pending flag the caller passes via `state`.
 		if (!isButtonEvent(event)) return;
 		if (disabled || running || actionState === 'pending') return;
 		running = true;

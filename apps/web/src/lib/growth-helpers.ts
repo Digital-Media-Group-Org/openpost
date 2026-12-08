@@ -1,5 +1,5 @@
-import type { components } from '$lib/api/types';
-import { getPlatformKey } from '$lib/utils';
+import type { components } from '#lib/api/types.js';
+import { getPlatformKey } from '#lib/utils.ts';
 
 export type RecommendationView = components['schemas']['RecommendationView'];
 export type SyncStateView = components['schemas']['SyncStateView'];
@@ -118,10 +118,6 @@ export function shouldPollSync(
 export function isSyncBusy(syncState: SyncStateView | null | undefined): boolean {
 	if (!syncState) return false;
 	return syncState.status === 'queued' || syncState.status === 'refreshing';
-}
-
-export function isSyncOk(syncState: SyncStateView | null | undefined): boolean {
-	return syncState?.status === 'ok';
 }
 
 export const canonicalSyncStatuses = [
@@ -303,20 +299,6 @@ export function followButtonState(followState: string): FollowButtonState {
 }
 
 export const growthGridClasses = 'grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3';
-
-export class StaleGuard {
-	private seq = 0;
-	next(): number {
-		this.seq += 1;
-		return this.seq;
-	}
-	isStale(seq: number): boolean {
-		return seq !== this.seq;
-	}
-	current(): number {
-		return this.seq;
-	}
-}
 
 export function prefersReducedMotion(): boolean {
 	// eslint-disable-next-line anti-slop/no-runtime-typeof -- safe: guards for SSR where window is undefined

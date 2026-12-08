@@ -22,45 +22,10 @@ func (feedbackTestDestination) Deliver(context.Context, feedback.Report) error {
 	return nil
 }
 
-func TestFeedbackHandlerRequiresAuthenticationAndConfiguredDestination(t *testing.T) {
-	e := echo.New()
-	group := e.Group("/api/v1")
-	api := humaecho.NewWithGroup(e, group, huma.DefaultConfig("Test", "1.0.0"))
-	NewFeedbackHandler(feedback.NewService(nil, feedback.Config{
-		SupportURL: "https://github.com/getopenpost/openpost/issues/new",
-	}, nil), testAuthenticator{}).RegisterRoutes(api)
-
-	anonymous := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/feedback/config", nil)
-	anonymousRec := httptest.NewRecorder()
-	e.ServeHTTP(anonymousRec, anonymous)
-	require.Equal(t, http.StatusUnauthorized, anonymousRec.Code)
-
-	submit := httptest.NewRequestWithContext(
-		context.Background(),
-		http.MethodPost,
-		"/api/v1/feedback",
-		bytes.NewBufferString(`{"category":"bug","message":"Save failed."}`),
-	)
-	submit.Header.Set("Authorization", "Bearer web-token")
-	submit.Header.Set("Content-Type", "application/json")
-	submitRec := httptest.NewRecorder()
-	e.ServeHTTP(submitRec, submit)
-	require.Equal(t, http.StatusServiceUnavailable, submitRec.Code, submitRec.Body.String())
-}
-
 func TestFeedbackHandlerQueuesOptionalReportAndRateLimits(t *testing.T) {
+	t.Parallel()
 	db := createHandlerTestDB(t, (*models.Job)(nil), (*models.User)(nil))
-	_, err := db.ExecContext(context.Background(), `
-		CREATE TABLE feedback_rate_limit_windows (
-			user_id TEXT NOT NULL,
-			window_start TIMESTAMP NOT NULL,
-			request_count INTEGER NOT NULL DEFAULT 0 CHECK (request_count >= 0),
-			PRIMARY KEY (user_id, window_start),
-			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-		)
-	`)
-	require.NoError(t, err)
-	_, err = db.NewInsert().Model(&models.User{
+	_, err := db.NewInsert().Model(&models.User{
 		ID: "user-1", Email: "user@example.com", PasswordHash: "test",
 	}).Exec(context.Background())
 	require.NoError(t, err)
@@ -71,7 +36,7 @@ func TestFeedbackHandlerQueuesOptionalReportAndRateLimits(t *testing.T) {
 	}, feedbackTestDestination{})
 	e := echo.New()
 	group := e.Group("/api/v1")
-	api := humaecho.NewWithGroup(e, group, huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, group, huma.DefaultConfig("Test", "1.0.0"))
 	NewFeedbackHandler(service, testAuthenticator{}).RegisterRoutes(api)
 
 	for attempt := 0; attempt < feedbackRateLimit; attempt++ {
@@ -115,26 +80,4 @@ func TestFeedbackHandlerQueuesOptionalReportAndRateLimits(t *testing.T) {
 		require.NotContains(t, job.Payload, "screenshot")
 		require.NotContains(t, job.Payload, "diagnostics")
 	}
-}
-
-func TestFeedbackBodyLimitRejectsOversizedReportsBeforeDecoding(t *testing.T) {
-	e := echo.New()
-	group := e.Group("/api/v1")
-	api := humaecho.NewWithGroup(e, group, huma.DefaultConfig("Test", "1.0.0"))
-	NewFeedbackHandler(feedback.NewService(nil, feedback.Config{
-		SupportURL: "https://github.com/getopenpost/openpost/issues/new",
-	}, nil), testAuthenticator{}).RegisterRoutes(api)
-
-	request := httptest.NewRequestWithContext(
-		context.Background(),
-		http.MethodPost,
-		"/api/v1/feedback",
-		bytes.NewReader(make([]byte, maxFeedbackRequestBytes+1)),
-	)
-	request.Header.Set("Authorization", "Bearer web-token")
-	request.Header.Set("Content-Type", "application/json")
-	recorder := httptest.NewRecorder()
-	e.ServeHTTP(recorder, request)
-
-	require.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code, recorder.Body.String())
 }

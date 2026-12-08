@@ -5,25 +5,23 @@ import (
 	"errors"
 	"io"
 	"strings"
-	"sync"
 	"time"
 )
 
-// PublishRequest contains everything needed to publish a single post.
 type PublishRequest struct {
-	Content          string // Post text content
-	RenditionID      string // Owning Rendition for provider-specific durable receipts
-	Profile          string // OpenPost content profile, e.g. short_text, carousel, story, short_video
-	OutputProfile    string // Provider-qualified output profile, e.g. instagram.carousel
-	Title            string // Provider-specific title for video/link surfaces
-	Description      string // Provider-specific description for video/link surfaces
-	SettingsJSON     string // Raw provider settings JSON
+	Content          string
+	RenditionID      string
+	Profile          string
+	OutputProfile    string
+	Title            string
+	Description      string
+	SettingsJSON     string
 	Settings         map[string]interface{}
-	PlatformMediaIDs []string                 // Platform-specific media IDs from UploadMedia
-	MediaAltTexts    []string                 // Alt text for each media item (parallel to PlatformMediaIDs)
-	MediaSettings    []map[string]interface{} // Per-media settings parallel to PlatformMediaIDs
+	PlatformMediaIDs []string
+	MediaAltTexts    []string
+	MediaSettings    []map[string]interface{}
 	Media            []MediaItem
-	ReplyToID        string // External ID of parent post (empty for first post in thread)
+	ReplyToID        string
 
 	// OperationID and IdempotencyKey identify one logical provider mutation.
 	// They never contain content or credentials. Adapters may use the
@@ -147,14 +145,24 @@ type MediaItem struct {
 	ID               string
 	MimeType         string
 	Size             int64
+	Width            int
+	Height           int
 	DurationMS       int64
 	OriginalFilename string
 }
 
 type UploadMediaRequest struct {
+	// BeforeWrite revalidates the owning publication immediately before upload
+	// mutations. Resumable adapters must leave read-only reconciliation available.
+	BeforeWrite       func(context.Context) error
+	Profile           string
+	OutputProfile     string
 	MimeType          string
 	Filename          string
 	Size              int64
+	Width             int
+	Height            int
+	DurationMS        int64
 	Title             string
 	Description       string
 	Settings          map[string]interface{}
@@ -171,6 +179,13 @@ type UploadMediaRequest struct {
 	// Resumable adapters use it after a worker restart or an ambiguous network
 	// response; ordinary upload adapters can keep using Reader.
 	OpenReaderAt func(offset int64) (io.ReadCloser, error)
+}
+
+func checkUploadWrite(ctx context.Context, req UploadMediaRequest) error {
+	if req.BeforeWrite != nil {
+		return req.BeforeWrite(ctx)
+	}
+	return nil
 }
 
 // DirectMediaPublisher is an optional publishing extension for providers, such
@@ -208,47 +223,7 @@ type PublishResumer interface {
 	ResumePublish(ctx context.Context, accessToken, accountID string, request *PublishRequest, providerReference string) (PublishResult, error)
 }
 
-type MediaValidationIssue struct {
-	Provider string
-	MediaID  string
-	Severity string
-	Message  string
-}
-
-type MediaValidator func([]MediaItem) []MediaValidationIssue
-
-var MediaValidators = map[string]MediaValidator{}
-var registerMediaValidatorsOnce sync.Once
-
 var ErrUnsupportedCommentAction = errors.New("comment action unsupported")
-
-func RegisterAllMediaValidators() {
-	registerMediaValidatorsOnce.Do(func() {
-		MediaValidators[providerBluesky] = validateBlueskyMedia
-		MediaValidators[providerDiscord] = validateDiscordMedia
-		MediaValidators[providerFacebook] = validateFacebookMedia
-		MediaValidators[providerGoogleBusiness] = validateGoogleBusinessMedia
-		MediaValidators[providerInstagram] = validateInstagramMedia
-		MediaValidators[providerLinkedIn] = validateLinkedInMedia
-		MediaValidators[providerMastodon] = validateMastodonMedia
-		MediaValidators[providerPixelfed] = validatePixelfedMedia
-		MediaValidators[providerPeerTube] = validatePeerTubeMedia
-		MediaValidators[providerLemmy] = validateLemmyMedia
-		MediaValidators[providerPieFed] = validatePieFedMedia
-		MediaValidators[providerPinterest] = validatePinterestMedia
-		MediaValidators[providerTikTok] = validateTikTokMedia
-		MediaValidators[providerThreads] = validateThreadsMedia
-		MediaValidators[providerX] = validateXMedia
-		MediaValidators[providerYouTube] = validateYouTubeMedia
-	})
-}
-
-func ValidateMedia(platformName string, media []MediaItem) []MediaValidationIssue {
-	if validator, ok := MediaValidators[platformName]; ok {
-		return validator(media)
-	}
-	return nil
-}
 
 func isVideoMime(mimeType string) bool {
 	return strings.HasPrefix(strings.ToLower(mimeType), "video/")
@@ -366,14 +341,30 @@ type AccountCapabilityResult struct {
 	CompleteOptionSources []string
 	Constraints           map[string]interface{}
 	AvailableFeatures     map[string]bool
-	UnavailableReason     string
-	State                 map[string]string
+	// FeatureUnavailableReasons explains, keyed by setting key, what the
+	// account needs before an unavailable feature can be used.
+	FeatureUnavailableReasons map[string]string
+	// SettingOptions narrows a select setting's catalogue options to the
+	// values this installation or account can use, keyed by setting key.
+	SettingOptions    map[string][]string
+	UnavailableReason string
+	State             map[string]string
+	// PostingAs is the provider's display name for the account that will
+	// publish, for providers that require showing it before posting.
+	PostingAs string
 }
 
 // AccountCapabilityProvider resolves provider state that varies per connected
 // account, permission set, or instance.
 type AccountCapabilityProvider interface {
 	ResolveAccountPublishingCapabilities(ctx context.Context, accessToken string, input AccountCapabilityInput) (AccountCapabilityResult, error)
+}
+
+// AccountCapabilityKeyer declares which inputs can change an adapter's
+// ResolveAccountPublishingCapabilities result. Adapters that ignore their input
+// return an empty key.
+type AccountCapabilityKeyer interface {
+	AccountCapabilityKeyInput(input AccountCapabilityInput) string
 }
 
 // TokenResult is a platform-agnostic token response.

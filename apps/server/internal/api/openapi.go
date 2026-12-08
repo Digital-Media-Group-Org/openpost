@@ -5,7 +5,9 @@ import "github.com/danielgtaylor/huma/v2"
 const openAPIDescription = "OpenPost HTTP API for workspace-scoped social publishing. Use it to inspect accounts and provider readiness, manage media and publications, schedule work, and read publishing results. Every operation still follows token scopes, workspace roles, plan limits, provider capabilities, and destination validation."
 
 // OpenAPIConfig returns the shared public contract metadata used by the server and generator.
+// It also installs the problem details error model, so both describe the same errors.
 func OpenAPIConfig(version string) huma.Config {
+	InstallProblemDetails()
 	config := huma.DefaultConfig("OpenPost API", version)
 	configureAutomationContract(&config)
 	// Huma builds the reference URL while registering routes, before finalization.

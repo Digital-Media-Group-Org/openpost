@@ -33,6 +33,7 @@ import (
 	growthservice "github.com/openpost/backend/internal/services/growth"
 	"github.com/openpost/backend/internal/services/identity"
 	"github.com/openpost/backend/internal/services/imagecaption"
+	"github.com/openpost/backend/internal/services/imagegeneration"
 	"github.com/openpost/backend/internal/services/instancesettings"
 	"github.com/openpost/backend/internal/services/mastodonapps"
 	"github.com/openpost/backend/internal/services/mcpoauth"
@@ -42,6 +43,7 @@ import (
 	messagingservice "github.com/openpost/backend/internal/services/messaging"
 	"github.com/openpost/backend/internal/services/mfa"
 	"github.com/openpost/backend/internal/services/notifications"
+	"github.com/openpost/backend/internal/services/oauth2messaging"
 	"github.com/openpost/backend/internal/services/organizationownership"
 	"github.com/openpost/backend/internal/services/passwordmail"
 	"github.com/openpost/backend/internal/services/postgeneration"
@@ -51,6 +53,7 @@ import (
 	"github.com/openpost/backend/internal/services/publicationbuilder"
 	"github.com/openpost/backend/internal/services/publicationdiscovery"
 	"github.com/openpost/backend/internal/services/publicurl"
+	"github.com/openpost/backend/internal/services/ratelimit"
 	repostservice "github.com/openpost/backend/internal/services/reposts"
 	"github.com/openpost/backend/internal/services/repurpose"
 	"github.com/openpost/backend/internal/services/sessions"
@@ -63,6 +66,7 @@ import (
 )
 
 type RouteDeps struct {
+	ImageGeneration              *imagegeneration.Service
 	WorkflowService              *workflows.Service
 	DB                           *bun.DB
 	Readiness                    *Readiness
@@ -127,6 +131,7 @@ type RouteDeps struct {
 	AnalyticsService             *analyticsservice.Service
 	PostImportService            *postimport.Service
 	MessagingService             *messagingservice.Service
+	XMessagingService            *oauth2messaging.Service
 	EngagementService            *engagementservice.Service
 	RepostService                *repostservice.Service
 	NotificationService          *notifications.Service
@@ -147,11 +152,14 @@ type RouteDeps struct {
 	// in server configuration and never reaches API responses.
 	DiagnosticsIngester *diagnostics.Ingester
 
-	MediaHandler    *handlers.MediaHandler
-	BillingHandler  *handlers.BillingHandler
-	MCPOAuthHandler *handlers.MCPOAuthHandler
-	MCPHandler      *handlers.MCPHandler
-	ProfileHandler  *handlers.ProfileHandler
+	MediaHandler *handlers.MediaHandler
+	// TemplateRenderer is shared with the publication builder so headless
+	// commits render visuals with the same renderer as the editor.
+	TemplateRenderer *handlers.ScreenshotTemplateRenderer
+	BillingHandler   *handlers.BillingHandler
+	MCPOAuthHandler  *handlers.MCPOAuthHandler
+	MCPHandler       *handlers.MCPHandler
+	ProfileHandler   *handlers.ProfileHandler
 }
 
 func RegisterHumaRoutes(api huma.API, deps RouteDeps) {
@@ -170,15 +178,18 @@ func RegisterHumaRoutes(api huma.API, deps RouteDeps) {
 	mediaHandler.SetPublicMediaVerifier(deps.PublicMediaVerifier)
 	mediaHandler.RegisterRoutes(api)
 	mediaHandler.RegisterImageCaptionRoutes(api, deps.ImageCaptioner)
-	handlers.NewScreenshotTemplateHandler(deps.DB, deps.Authenticator).RegisterRoutes(api)
-	handlers.NewMemeHandler(
+	memeHandler := handlers.NewMemeHandler(
 		deps.DB,
 		deps.Authenticator,
 		mediaHandler,
 		deps.PublicMediaVerifier,
 		deps.MemeProvider,
 		deps.MemeSuggester,
-	).RegisterRoutes(api)
+	)
+	templateRenderer := templateRendererFor(deps, mediaHandler)
+	templateRenderer.SetMemes(memeHandler)
+	handlers.NewScreenshotTemplateHandler(deps.DB, deps.Authenticator, templateRenderer).RegisterRoutes(api)
+	memeHandler.RegisterRoutes(api)
 	handlers.NewImageEditorHandler(
 		deps.DB,
 		deps.Authenticator,
@@ -209,6 +220,7 @@ func RegisterHumaRoutes(api huma.API, deps RouteDeps) {
 		deps.MFAService,
 		deps.DisableRegistrations,
 	)
+	authHandler.SetRateLimiter(ratelimit.NewShared(deps.DB))
 	authHandler.SetWaitlist(deps.WaitlistService)
 	authHandler.JoinWaitlist(api)
 	authHandler.SetSessionService(deps.SessionService)
@@ -280,6 +292,7 @@ func RegisterHumaRoutes(api huma.API, deps RouteDeps) {
 	handlers.NewExternalApplicationHandler(deps.ExternalApps, deps.DB, deps.Authenticator).RegisterRoutes(api)
 	handlers.NewExternalWebhookHandler(deps.ExternalWebhooks, deps.DB, deps.Authenticator).RegisterRoutes(api)
 	cliAuthHandler := handlers.NewCLIAuthHandler(deps.CLIAuthService, deps.Authenticator, deps.PublicURL)
+	cliAuthHandler.SetRateLimiter(ratelimit.NewShared(deps.DB))
 	cliAuthHandler.SetIdentityService(deps.IdentityService)
 	cliAuthHandler.RegisterRoutes(api)
 	handlers.NewMCPActivityHandler(deps.DB, deps.Authenticator).RegisterRoutes(api)
@@ -292,7 +305,9 @@ func RegisterHumaRoutes(api huma.API, deps RouteDeps) {
 	).RegisterRoutes(api)
 	handlers.NewTelegramConnectionHandler(deps.DB, deps.Authenticator, deps.BotIngressService, deps.TelegramService, deps.Entitlement).RegisterRoutes(api)
 	handlers.NewCapabilityHandler().RegisterRoutes(api)
+	handlers.NewLinkPreviewHandler(deps.Authenticator).RegisterRoutes(api)
 	capabilityResolverHandler := handlers.NewCapabilityResolverHandler(deps.DB, deps.Authenticator, deps.Providers, deps.TokenSource)
+	mediaHandler.SetCapabilityResolver(capabilityResolverHandler)
 	capabilityResolverHandler.SetPublicMediaVerifier(deps.PublicMediaVerifier)
 	capabilityResolverHandler.SetProviderReadiness(deps.ProviderReadinessService)
 	capabilityResolverHandler.SetConnectorRegistry(deps.ConnectorRegistry, deps.ConnectorStore)
@@ -307,6 +322,7 @@ func RegisterHumaRoutes(api huma.API, deps RouteDeps) {
 	}
 	destinationOptionsHandler.RegisterRoutes(api)
 	publicationHandler := handlers.NewPublicationHandler(deps.DB, deps.Authenticator, deps.Entitlement)
+	publicationHandler.SetTextCardStorage(deps.MediaStorage)
 	publicationHandler.SetCapabilityDependencies(deps.Providers, deps.TokenSource)
 	providerRegistrars = append(providerRegistrars, publicationHandler.SetProvider)
 	publicationHandler.SetConnectorRegistry(deps.ConnectorRegistry)
@@ -314,6 +330,7 @@ func RegisterHumaRoutes(api huma.API, deps RouteDeps) {
 	publicationHandler.SetRepostService(deps.RepostService)
 	publicationHandler.SetProviderReadiness(deps.ProviderReadinessService)
 	publicationHandler.SetTelemetry(deps.Telemetry)
+	publicationHandler.SetNotificationService(deps.NotificationService)
 	publicationHandler.RegisterRoutes(api)
 	publicationBuildHandler := handlers.NewPublicationBuildHandler(deps.DB, deps.Authenticator, deps.PublicationBuilder)
 	publicationBuildHandler.SetPublicationApplication(publicationHandler.BuilderApplication())
@@ -321,10 +338,12 @@ func RegisterHumaRoutes(api huma.API, deps RouteDeps) {
 	publicationBuildHandler.SetPlanner(deps.PublicationPlanner)
 	publicationBuildHandler.RegisterRoutes(api)
 	handlers.NewRepurposeHandler(deps.RepurposeSuggestions, deps.Authenticator).RegisterRoutes(api)
+	handlers.NewImageGenerationHandler(deps.ImageGeneration, deps.Authenticator).RegisterRoutes(api)
 	registerWorkflowRoutes(api, deps, publicationHandler, publicationBuildHandler)
 	handlers.NewPublicationDiscoveryHandler(deps.DB, deps.Authenticator, deps.PublicationDiscovery).RegisterRoutes(api)
 	handlers.NewVoiceProfileHandler(deps.DB, deps.Authenticator).RegisterRoutes(api)
 	handlers.NewThemeHandler(deps.DB, deps.Authenticator, deps.MediaStorage).RegisterRoutes(api)
+	handlers.NewAppBrandingHandler(deps.DB, deps.Authenticator, deps.MediaStorage).RegisterRoutes(api)
 	handlers.NewPostBuilderHandler(deps.DB, deps.Authenticator, deps.PostBuilder).RegisterRoutes(api)
 	socialSetHandler := handlers.NewSocialSetHandler(deps.DB, deps.Authenticator)
 	socialSetHandler.SetCapabilityResolver(capabilityResolverHandler)
@@ -342,6 +361,7 @@ func RegisterHumaRoutes(api huma.API, deps RouteDeps) {
 	analyticsHandler.RegisterRoutes(api)
 	engagementMessagingHandler := handlers.NewEngagementMessagingHandler(deps.Authenticator, deps.MessagingService, deps.EngagementService)
 	engagementMessagingHandler.RegisterRoutes(api)
+	handlers.NewXMessagingHandler(deps.Authenticator, deps.XMessagingService).RegisterRoutes(api)
 	handlers.NewNotificationHandler(deps.DB, deps.Authenticator, deps.NotificationService).RegisterRoutes(api)
 	growthHandler := handlers.NewGrowthHandler(deps.GrowthService, deps.Authenticator)
 	growthHandler.RegisterRoutes(api)
@@ -361,6 +381,7 @@ func RegisterHumaRoutes(api huma.API, deps RouteDeps) {
 	if mcpOAuthHandler == nil {
 		mcpOAuthHandler = handlers.NewMCPOAuthHandler(deps.MCPOAuthService, deps.Authenticator, deps.PublicURL)
 	}
+	mcpOAuthHandler.SetRateLimiter(ratelimit.NewShared(deps.DB))
 	mcpOAuthHandler.SetIdentityService(deps.IdentityService)
 	mcpOAuthHandler.SetExternalApplicationService(deps.ExternalApps)
 	mcpOAuthHandler.RegisterAPIRoutes(api)
@@ -411,6 +432,7 @@ func RegisterHumaRoutes(api huma.API, deps RouteDeps) {
 	postingScheduleHandler.GetNextAvailableSlot(api)
 
 	promptHandler := handlers.NewPromptHandler(deps.DB, deps.Authenticator)
+	handlers.RegisterSavedMentionRoutes(api, deps.DB, deps.Authenticator)
 	promptHandler.ListPrompts(api)
 	promptHandler.CreatePrompt(api)
 	promptHandler.UpdatePrompt(api)
@@ -450,6 +472,7 @@ func RegisterHumaRoutes(api huma.API, deps RouteDeps) {
 	oauthHandler.Callback(api)
 	oauthHandler.ExchangeCode(api)
 	oauthHandler.BlueskyLogin(api)
+	oauthHandler.DevNullLogin(api)
 	oauthHandler.PeerTubeLogin(api)
 	oauthHandler.LemmyLogin(api)
 	oauthHandler.PieFedLogin(api)
@@ -656,6 +679,19 @@ func registerWorkflowRoutes(api huma.API, deps RouteDeps, publicationHandler *ha
 	if workflowService == nil {
 		workflowService = workflows.NewService(deps.DB, nil, deps.TokenEncryptor)
 	}
-	workflowService.SetActions(handlers.NewWorkflowActions(publicationHandler, publicationBuildHandler, deps.AnalyticsService))
+	workflowService.SetActions(handlers.NewWorkflowActionsWithEngagement(publicationHandler, publicationBuildHandler, deps.AnalyticsService, deps.EngagementService))
+	workflowService.SetNotificationService(deps.NotificationService)
+	if deps.EngagementService != nil {
+		deps.EngagementService.SetAutomationRunStopper(workflowService.CancelCommentReplyRuns)
+	}
 	handlers.NewWorkflowHandler(workflowService, deps.Authenticator).RegisterRoutes(api)
+}
+
+// templateRendererFor shares the publication builder's renderer when one is
+// configured, so editor and headless builds use the same instance.
+func templateRendererFor(deps RouteDeps, mediaHandler *handlers.MediaHandler) *handlers.ScreenshotTemplateRenderer {
+	if deps.TemplateRenderer != nil {
+		return deps.TemplateRenderer
+	}
+	return handlers.NewScreenshotTemplateRenderer(deps.DB, deps.MediaStorage, mediaHandler)
 }

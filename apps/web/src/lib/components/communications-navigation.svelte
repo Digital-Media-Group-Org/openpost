@@ -1,75 +1,52 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
-	import { resolveAppPath } from '$lib/app-path';
-	import { goto } from '$app/navigation';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import { m } from '$lib/paraglide/messages';
+	import PageTabs from '#lib/components/page-tabs.svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import { createQuery } from '@tanstack/svelte-query';
+	import { inboxUnreadQueryOptions } from '#lib/query/inbox.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+
+	type InboxTab = 'all' | 'comments' | 'messages' | 'reviews';
 
 	interface Props {
-		active: 'engagement' | 'messages' | 'notifications';
+		active: InboxTab;
 	}
 
 	let { active }: Props = $props();
 
-	function navigate(
-		event: MouseEvent,
-		href: '/inbox/engagement' | '/inbox/messages' | '/inbox/notifications'
-	) {
-		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
-			return;
-		event.preventDefault();
-		void goto(resolveAppPath(href));
+	const summary = createQuery(() =>
+		inboxUnreadQueryOptions(workspaceCtx.currentWorkspace?.id ?? '')
+	);
+	// The summary counts unread engagement across kinds, so it badges All, not Comments.
+	function count(tab: InboxTab) {
+		if (tab === 'all') return summary.data?.unread_comments ?? 0;
+		if (tab === 'messages') return summary.data?.unread_conversations ?? 0;
+		return 0;
 	}
+
+	const tabs: { id: InboxTab; href: string; label: () => string }[] = [
+		{ id: 'all', href: '/inbox/engagement', label: m.common_all },
+		{
+			id: 'comments',
+			href: '/inbox/engagement?kind=comment',
+			label: m.engagement_activity_comments
+		},
+		{ id: 'messages', href: '/inbox/messages', label: m.messages_heading },
+		{
+			id: 'reviews',
+			href: '/inbox/engagement?kind=review',
+			label: m.engagement_activity_reviews
+		}
+	];
 </script>
 
-<nav
-	class="flex min-w-0 gap-1 overflow-x-auto border-b"
-	aria-label={m.communications_navigation()}
-	data-testid="communications-navigation"
->
-	<a
-		href={resolve('/inbox/engagement' as '/')}
-		data-cuelume-toggle="toggle"
-		onclick={(event) => navigate(event, '/inbox/engagement')}
-		class={[
-			'flex min-h-11 shrink-0 items-center gap-2 border-b-2 px-3 text-sm font-medium transition-colors',
-			active === 'engagement'
-				? 'border-primary text-foreground'
-				: 'border-transparent text-muted-foreground hover:text-foreground'
-		]}
-		aria-current={active === 'engagement' ? 'page' : undefined}
-	>
-		<ThemeIcon role="communications" class="size-4" />
-		{m.engagement_heading()}
-	</a>
-	<a
-		href={resolve('/inbox/messages' as '/')}
-		data-cuelume-toggle="toggle"
-		onclick={(event) => navigate(event, '/inbox/messages')}
-		class={[
-			'flex min-h-11 shrink-0 items-center gap-2 border-b-2 px-3 text-sm font-medium transition-colors',
-			active === 'messages'
-				? 'border-primary text-foreground'
-				: 'border-transparent text-muted-foreground hover:text-foreground'
-		]}
-		aria-current={active === 'messages' ? 'page' : undefined}
-	>
-		<ThemeIcon role="mail" class="size-4" />
-		{m.messages_heading()}
-	</a>
-	<a
-		href={resolve('/inbox/notifications' as '/')}
-		data-cuelume-toggle="toggle"
-		onclick={(event) => navigate(event, '/inbox/notifications')}
-		class={[
-			'flex min-h-11 shrink-0 items-center gap-2 border-b-2 px-3 text-sm font-medium transition-colors',
-			active === 'notifications'
-				? 'border-primary text-foreground'
-				: 'border-transparent text-muted-foreground hover:text-foreground'
-		]}
-		aria-current={active === 'notifications' ? 'page' : undefined}
-	>
-		<ThemeIcon role="notification" class="size-4" />
-		{m.notifications_heading()}
-	</a>
-</nav>
+<PageTabs
+	{active}
+	label={m.communications_navigation()}
+	testId="communications-navigation"
+	tabs={tabs.map((tab) => ({
+		id: tab.id,
+		href: tab.href,
+		label: tab.label(),
+		count: count(tab.id)
+	}))}
+/>

@@ -15,7 +15,7 @@
 import type {
 	EditorColorCompositor,
 	EditorColorRenderEffect
-} from '$lib/editor-color-grade/rendering';
+} from '#lib/editor-color-grade/rendering.ts';
 import { BLEND_MODE_INDEX, type BlendMode } from './blend-modes';
 import { BLEND_MODES_GLSL, EFFECT_COMMON_GLSL, FULLSCREEN_VERTEX_GLSL } from './shader-source';
 import { getGpuEffect } from './registry';
@@ -837,6 +837,9 @@ export class GpuCompositor implements EditorColorCompositor {
 		this.pingTextures = [null, null];
 		this.framebuffers = [null, null];
 		this.programs.clear();
+		// Deleting resources alone retains the browser's limited native context slot.
+		// This compositor is terminally disposed and its canvas is no longer rendered.
+		if (!lost) gl.getExtension('WEBGL_lose_context')?.loseContext();
 	}
 }
 

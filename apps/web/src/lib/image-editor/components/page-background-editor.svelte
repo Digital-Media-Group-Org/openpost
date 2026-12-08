@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { Button } from '$lib/components/ui/button';
-	import { Slider } from '$lib/components/ui/slider';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import MediaPreviewImage from '$lib/components/media-preview-image.svelte';
-	import { m } from '$lib/paraglide/messages';
+	import IconTooltip from './icon-tooltip.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Slider } from '#lib/components/ui/slider/index.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import MediaPreviewImage from '#lib/components/media-preview-image.svelte';
+	import { m } from '#lib/paraglide/messages.js';
 	import { defaultImageEditorPageGradient, imageEditorPageBackground } from '../document';
 	import {
 		gradientColorAt,
@@ -11,15 +12,17 @@
 		orientImageEditorGradient,
 		retargetImageEditorGradient
 	} from '../gradient';
-	import { normalizeHex } from '../color';
+	import { normalizeHex } from '@openpost/ui/color';
 	import { useImageEditor } from '../editor.svelte';
+	import { imageEditorPageDimensions } from '../page-dimensions';
 	import type {
 		ImageEditorGradientType,
 		ImageEditorGradientValue,
 		ImageEditorPageBackground
 	} from '../types';
-	import ColorPicker from '$lib/components/color-picker.svelte';
-	import { ThemeIcon } from '$lib/themes/icons';
+	import ColorPicker from '#lib/components/color-picker.svelte';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { formatPercent } from '#lib/i18n.ts';
 
 	let { onOpenMedia = () => undefined }: { onOpenMedia?: () => void } = $props();
 
@@ -57,6 +60,29 @@
 			},
 			coalesceKey
 		);
+	}
+
+	/** Copies this page's background to every page, refitting gradients to each page's size. */
+	function applyBackgroundToAllPages(): void {
+		const document = editor.document;
+		if (!document) return;
+		const source = background;
+		editor.mutate(m.image_editor_apply_background_all_pages(), (draft) => {
+			for (const target of draft.pages) {
+				const next = structuredClone(source);
+				if (next.type === 'gradient' && next.gradient) {
+					const size = imageEditorPageDimensions(draft, target);
+					next.gradient = retargetImageEditorGradient(
+						next.gradient,
+						next.gradient.type,
+						size.width,
+						size.height
+					);
+				}
+				target.background = next;
+				if (next.type === 'solid' && next.color) target.background_color = next.color;
+			}
+		});
 	}
 
 	function setBackgroundType(type: ImageEditorPageBackground['type']): void {
@@ -196,28 +222,28 @@
 </script>
 
 <section class="space-y-4">
-	<div>
-		<h3 class="text-sm font-semibold">{m.image_editor_page_background()}</h3>
-		<p class="mt-1 text-xs leading-relaxed text-muted-foreground">
-			{m.image_editor_page_background_help()}
-		</p>
-	</div>
+	<h3 class="text-sm font-semibold">{m.image_editor_page_background()}</h3>
 
 	{#if brandBackgrounds.length > 0}
 		<div class="space-y-2">
 			<p class="text-xs font-medium">{m.brand_page_backgrounds()}</p>
 			<div class="grid grid-cols-6 gap-2">
 				{#each brandBackgrounds as color (color)}
-					<Button
-						variant="outline"
-						size="icon-sm"
-						class="size-11 p-1"
-						aria-label={m.image_editor_apply_brand_background({ color })}
-						disabled={!editor.canEdit}
-						onclick={() => updateBackground({ type: 'solid', color, opacity: 1 })}
-					>
-						<span class="size-full rounded border" style:background-color={color}></span>
-					</Button>
+					<IconTooltip label={m.image_editor_apply_brand_background({ color })}>
+						{#snippet trigger(props)}
+							<Button
+								{...props}
+								variant="outline"
+								size="icon-sm"
+								class="size-11 p-1"
+								aria-label={m.image_editor_apply_brand_background({ color })}
+								disabled={!editor.canEdit}
+								onclick={() => updateBackground({ type: 'solid', color, opacity: 1 })}
+							>
+								<span class="size-full rounded border" style:background-color={color}></span>
+							</Button>
+						{/snippet}
+					</IconTooltip>
 				{/each}
 			</div>
 		</div>
@@ -309,11 +335,6 @@
 					{m.image_editor_gradient_reverse()}
 				</Button>
 			</div>
-			{#if background.gradient.type === 'angle'}
-				<p class="text-xs leading-relaxed text-muted-foreground">
-					{m.image_editor_gradient_angle_seam_help()}
-				</p>
-			{/if}
 			<label class="grid gap-1 text-xs">
 				<span>
 					{m.image_editor_gradient_direction({
@@ -339,15 +360,20 @@
 							<span class="min-w-0 flex-1 text-xs font-medium">
 								{m.image_editor_gradient_stop({ number: index + 1 })}
 							</span>
-							<Button
-								variant="ghost"
-								size="icon-xs"
-								disabled={!editor.canEdit || background.gradient.stops.length <= 2}
-								aria-label={m.image_editor_remove_gradient_stop({ number: index + 1 })}
-								onclick={() => removeGradientStop(index)}
-							>
-								<ThemeIcon role="delete" />
-							</Button>
+							<IconTooltip label={m.image_editor_remove_gradient_stop({ number: index + 1 })}>
+								{#snippet trigger(props)}
+									<Button
+										{...props}
+										variant="ghost"
+										size="icon-xs"
+										disabled={!editor.canEdit || (background.gradient?.stops.length ?? 0) <= 2}
+										aria-label={m.image_editor_remove_gradient_stop({ number: index + 1 })}
+										onclick={() => removeGradientStop(index)}
+									>
+										<ThemeIcon role="delete" />
+									</Button>
+								{/snippet}
+							</IconTooltip>
 						</div>
 						<ColorPicker
 							label={m.image_editor_gradient_stop_color({ number: index + 1 })}
@@ -462,9 +488,7 @@
 
 	{#if background.type !== 'transparent'}
 		<label class="grid gap-1 text-xs">
-			<span
-				>{m.image_editor_background_opacity({ value: Math.round(background.opacity * 100) })}</span
-			>
+			<span>{m.image_editor_background_opacity({ value: formatPercent(background.opacity) })}</span>
 			<Slider
 				value={background.opacity}
 				min={0}
@@ -472,11 +496,23 @@
 				step={0.01}
 				disabled={!editor.canEdit}
 				ariaLabel={m.image_editor_background_opacity({
-					value: Math.round(background.opacity * 100)
+					value: formatPercent(background.opacity)
 				})}
 				onValueChange={setOpacity}
 			/>
 		</label>
+	{/if}
+	{#if (editor.document?.pages.length ?? 0) > 1}
+		<Button
+			variant="ghost"
+			size="sm"
+			class="h-8 w-full justify-start [@media(pointer:coarse)]:h-11"
+			disabled={!editor.canEdit}
+			onclick={applyBackgroundToAllPages}
+		>
+			<ThemeIcon role="copy" />
+			{m.image_editor_apply_background_all_pages()}
+		</Button>
 	{/if}
 </section>
 

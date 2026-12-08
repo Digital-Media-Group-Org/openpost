@@ -5,17 +5,21 @@ import {
 	createBundleExportService,
 	type BundleExportRuntime
 } from '../project-bundle/bundle-export';
-import { sanitizeBundleFileName, throwIfBundleAborted } from '../project-bundle/bundle-utils';
+import {
+	sanitizeBundleFileName,
+	throwIfBundleAborted
+} from '@openpost/editor-shared/project-bundle';
 import type {
 	BundleExportResult,
 	BundleOutput,
 	BundleProgress
-} from '../project-bundle/bundle-types';
+} from '@openpost/editor-shared/project-bundle';
 import { resolveMediaBlob } from '../media/resolve-media-blob';
-import type { MediaMetadata } from '../media/types';
+import type { MediaMetadata } from '@openpost/editor-shared/media';
 import type { Project } from '../project/types';
-import { m } from '$lib/paraglide/messages';
+import { m } from '#lib/paraglide/messages.js';
 
+// fallow-ignore-next-line code-duplication -- pre-existing clone of snapshot-service.ts; flagged because this file was edited.
 export interface CloudBundleRepository {
 	get(projectId: string): Promise<{ document: Project }>;
 	listMedia(projectId: string): Promise<MediaMetadata[]>;
@@ -35,7 +39,7 @@ function mediaReference(media: MediaMetadata): SnapshotMediaReference {
 	};
 }
 
-export function createCloudBundleRuntime(repository: CloudBundleRepository): BundleExportRuntime {
+function createCloudBundleRuntime(repository: CloudBundleRepository): BundleExportRuntime {
 	const mediaByProject = new Map<string, Promise<MediaMetadata[]>>();
 	const media = (projectId: string) => {
 		const existing = mediaByProject.get(projectId);

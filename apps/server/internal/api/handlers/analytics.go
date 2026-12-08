@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/openpost/backend/internal/api/middleware"
@@ -32,9 +33,12 @@ func (h *AnalyticsHandler) SetFeatureGate(g AnalyticsFeatureGate) {
 
 type GetAnalyticsOverviewInput struct {
 	WorkspaceID string `query:"workspace_id" required:"true" doc:"Workspace ID"`
-	Days        int    `query:"days" default:"30" doc:"Reporting window in days (7, 30, or 90)"`
+	Days        int    `query:"days" default:"30" doc:"Reporting window: 7, 30, 90, 365 days, or 0 for all time. Custom dates override days."`
+	From        string `query:"from" doc:"Inclusive start date (YYYY-MM-DD) in the Workspace timezone, supplied together with to"`
+	To          string `query:"to" doc:"Inclusive end date (YYYY-MM-DD) in the Workspace timezone, supplied together with from"`
 	AccountID   string `query:"account_id" doc:"Optional social account ID used to filter results and content totals"`
-	Sort        string `query:"sort" default:"engagement" enum:"engagement,views,newest" doc:"Stored result ordering"`
+	AccountIDs  string `query:"account_ids" doc:"Optional comma-separated social account IDs, combined with account_id"`
+	Sort        string `query:"sort" default:"engagement" enum:"engagement,views,visibility,newest" doc:"Stored result ordering"`
 	Cursor      string `query:"cursor" doc:"Opaque source-bound content cursor"`
 	Limit       int    `query:"limit" default:"50" minimum:"1" maximum:"100" doc:"Content results per page"`
 }
@@ -69,6 +73,8 @@ type RepurposeAnalyticsOutput struct {
 }
 
 func (h *AnalyticsHandler) RegisterRoutes(api huma.API) {
+	h.registerExportRoute(api)
+
 	huma.Register(api, huma.Operation{
 		OperationID: "get-analytics-overview",
 		Method:      http.MethodGet,
@@ -81,15 +87,18 @@ func (h *AnalyticsHandler) RegisterRoutes(api huma.API) {
 		if err := h.requireWorkspaceAccess(ctx, input.WorkspaceID, false); err != nil {
 			return nil, err
 		}
-		if input.Days != 7 && input.Days != 30 && input.Days != 90 {
-			return nil, huma.Error400BadRequest("days must be 7, 30, or 90")
+		if err := analyticsservice.ValidateRange(input.Days, input.From, input.To); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
 		}
 		overview, err := h.service.OverviewWithOptions(ctx, input.WorkspaceID, input.Days, analyticsservice.OverviewOptions{
-			AccountID: input.AccountID,
-			Sort:      input.Sort,
-			Cursor:    input.Cursor,
-			Limit:     input.Limit,
+			From: input.From, To: input.To, AccountID: input.AccountID, AccountIDs: strings.Split(input.AccountIDs, ","),
+			Sort:   input.Sort,
+			Cursor: input.Cursor,
+			Limit:  input.Limit,
 		})
+		if errors.Is(err, analyticsservice.ErrInvalidRange) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 		if errors.Is(err, analyticsservice.ErrInvalidOverviewCursor) {
 			return nil, huma.Error400BadRequest("invalid analytics cursor")
 		}
@@ -155,20 +164,5 @@ func (h *AnalyticsHandler) requireWorkspaceAccess(ctx context.Context, workspace
 	if h.db == nil || h.service == nil {
 		return huma.Error500InternalServerError("analytics service is unavailable")
 	}
-	var (
-		ok  bool
-		err error
-	)
-	if edit {
-		ok, err = workspaceEditAllowed(ctx, h.db, workspaceID, middleware.GetUserID(ctx))
-	} else {
-		ok, err = workspaceReadAllowed(ctx, h.db, workspaceID, middleware.GetUserID(ctx))
-	}
-	if err != nil {
-		return huma.Error500InternalServerError("failed to verify workspace access")
-	}
-	if !ok {
-		return huma.Error403Forbidden("workspace access denied")
-	}
-	return nil
+	return requireWorkspaceLevel(ctx, h.db, workspaceID, middleware.GetUserID(ctx), workspaceEditOrRead(edit))
 }

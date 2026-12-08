@@ -190,6 +190,7 @@ function bootstrap(): AppBootstrap {
       media_cleanup_days: 14,
       name: "Workspace",
       random_delay_minutes: 0,
+      require_client_review: false,
       slot_end_hour: 17,
       slot_interval_minutes: 60,
       slot_start_hour: 9,
@@ -217,6 +218,8 @@ function bootstrap(): AppBootstrap {
       {
         avatar_url: "",
         can_edit: true,
+        can_connect: true,
+        can_approve: true,
         color: "#000000",
         created_at: "2026-09-01T00:00:00Z",
         id: "workspace-1",

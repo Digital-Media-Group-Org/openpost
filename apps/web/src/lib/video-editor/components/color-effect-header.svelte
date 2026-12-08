@@ -1,15 +1,16 @@
 <script lang="ts">
-	import { ThemeIcon } from '$lib/themes/icons';
-	import { m } from '$lib/paraglide/messages';
-	import type { GpuEffect } from '$lib/video-editor/effects/types';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import type { GpuEffect } from '#lib/video-editor/effects/types.ts';
 	import {
 		isEffectAtDefaults,
 		removeEffectOnItems,
 		resetEffectOnItems,
 		setEffectEnabledOnItems
-	} from '$lib/video-editor/timeline/actions/effects';
-	import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
-	import { resolveEditableColorTargetIds } from '$lib/video-editor/effects/color-targets';
+	} from '#lib/video-editor/timeline/actions/effects.ts';
+	import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
+	import { resolveEditableColorTargetIds } from '#lib/video-editor/effects/color-targets.ts';
 
 	let {
 		itemId,
@@ -69,46 +70,60 @@
 	<h3 class="min-w-0 truncate text-xs font-medium text-[var(--video-editor-text)]">{label}</h3>
 	<div class="flex min-w-0 items-center justify-end gap-0.5">
 		{#if badge}
-			<span class="mr-1 font-mono text-[9px] tracking-wide text-[var(--video-editor-muted)]"
+			<span class="me-1 font-mono text-[9px] tracking-wide text-[var(--video-editor-muted)]"
 				>{badge}</span
 			>
 		{/if}
-		<button
-			type="button"
-			class="effect-action"
-			disabled={!displayItemEditable || !effect || isDefault}
-			title={m.video_editor_effects_reset()}
-			aria-label={m.video_editor_effects_reset()}
-			onclick={reset}
+		<Tip label={m.video_editor_effects_reset()}>
+			{#snippet trigger(props)}
+				<button
+					{...props}
+					type="button"
+					class="effect-action"
+					disabled={!displayItemEditable || !effect || isDefault}
+					aria-label={m.video_editor_effects_reset()}
+					onclick={reset}
+				>
+					<ThemeIcon role="undo" class="size-3" />
+				</button>
+			{/snippet}
+		</Tip>
+		<Tip
+			label={effect?.enabled ? m.video_editor_effects_disable() : m.video_editor_effects_enable()}
 		>
-			<ThemeIcon role="undo" class="size-3" />
-		</button>
-		<button
-			type="button"
-			class="effect-action"
-			disabled={!displayItemEditable || !effect}
-			title={effect?.enabled ? m.video_editor_effects_disable() : m.video_editor_effects_enable()}
-			aria-label={effect?.enabled
-				? m.video_editor_effects_disable()
-				: m.video_editor_effects_enable()}
-			onclick={toggle}
-		>
-			{#if effect?.enabled}
-				<ThemeIcon role="eye" class="size-3" />
-			{:else}
-				<ThemeIcon role="eye-off" class="size-3" />
-			{/if}
-		</button>
-		<button
-			type="button"
-			class="effect-action"
-			disabled={!displayItemEditable || !effect}
-			title={m.video_editor_effects_remove()}
-			aria-label={m.video_editor_effects_remove()}
-			onclick={remove}
-		>
-			<ThemeIcon role="delete" class="size-3" />
-		</button>
+			{#snippet trigger(props)}
+				<button
+					{...props}
+					type="button"
+					class="effect-action"
+					disabled={!displayItemEditable || !effect}
+					aria-label={effect?.enabled
+						? m.video_editor_effects_disable()
+						: m.video_editor_effects_enable()}
+					onclick={toggle}
+				>
+					{#if effect?.enabled}
+						<ThemeIcon role="eye" class="size-3" />
+					{:else}
+						<ThemeIcon role="eye-off" class="size-3" />
+					{/if}
+				</button>
+			{/snippet}
+		</Tip>
+		<Tip label={m.video_editor_effects_remove()}>
+			{#snippet trigger(props)}
+				<button
+					{...props}
+					type="button"
+					class="effect-action"
+					disabled={!displayItemEditable || !effect}
+					aria-label={m.video_editor_effects_remove()}
+					onclick={remove}
+				>
+					<ThemeIcon role="delete" class="size-3" />
+				</button>
+			{/snippet}
+		</Tip>
 	</div>
 </header>
 

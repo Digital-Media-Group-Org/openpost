@@ -9,6 +9,7 @@ import {
   copyFrontendWithoutImmutableAssets,
   validateImmutableFrontendAssets,
 } from "./immutable-frontend-assets.mjs";
+import { uploadPostHogWorkerSourceMaps } from "./posthog-source-maps.ts";
 
 export const frontendBuildHeapMiB = 8192;
 
@@ -69,7 +70,6 @@ export async function runFrontendViteBuild() {
       ...process.env,
       NODE_OPTIONS: frontendBuildNodeOptions(process.env.NODE_OPTIONS),
       OPENPOST_BUILD_PUBLIC_DIR: publicDirectory,
-      OPENPOST_PARAGLIDE_PRECOMPILED: "1",
     };
     const result = spawnSync(
       process.execPath,
@@ -90,6 +90,9 @@ export async function runFrontendViteBuild() {
   }
   if (exitStatus !== 0) process.exit(exitStatus);
   await validateCompiledWorkerRunes(
+    path.join(repositoryRoot, "apps/web/build/_app/immutable/workers"),
+  );
+  await uploadPostHogWorkerSourceMaps(
     path.join(repositoryRoot, "apps/web/build/_app/immutable/workers"),
   );
 }

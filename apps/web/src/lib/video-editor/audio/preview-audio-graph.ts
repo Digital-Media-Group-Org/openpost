@@ -13,8 +13,9 @@ import {
 	type PreviewAudioEffectNodes
 } from './preview-audio-effects';
 
-export const PREVIEW_AUDIO_GAIN_RAMP_SECONDS = 0.008;
-const PREVIEW_AUDIO_EQ_RAMP_SECONDS = 0.012;
+import { createPreviewLoudnessStage, type PreviewLoudnessStage } from './loudness-limiter-node';
+
+const PREVIEW_AUDIO_GAIN_RAMP_SECONDS = 0.008;
 
 interface PreviewClipAudioEqStageNodes {
 	band1BypassNode: GainNode;
@@ -39,7 +40,14 @@ export interface PreviewClipAudioGraph {
 	eqStageNodes: PreviewClipAudioEqStageNodes[];
 	effectNodes: PreviewAudioEffectNodes[];
 	resolvedEffects: AudioEffect[];
+	/** Loudness normalization after the rack (Enhance voice). */
+	loudnessStage: PreviewLoudnessStage | null;
 	dispose: () => void;
+}
+
+export interface PreviewClipLoudness {
+	gainDb: number;
+	ceilingDb: number;
 }
 
 let sharedPreviewAudioContext: AudioContext | null = null;
@@ -55,7 +63,9 @@ export function getSharedPreviewAudioContext(): AudioContext | null {
 	if (!AudioContextCtor) return null;
 
 	if (sharedPreviewAudioContext === null || sharedPreviewAudioContext.state === 'closed') {
-		sharedPreviewAudioContext = new AudioContextCtor({ latencyHint: 'interactive' });
+		sharedPreviewAudioContext = new AudioContextCtor({
+			latencyHint: 'interactive'
+		});
 	}
 
 	return sharedPreviewAudioContext;
@@ -398,6 +408,11 @@ function reconnectPreviewClipAudioGraph(graph: PreviewClipAudioGraph): void {
 		}
 	}
 
+	if (graph.loudnessStage) {
+		graph.loudnessStage.output.disconnect();
+		previousNode.connect(graph.loudnessStage.input);
+		previousNode = graph.loudnessStage.output;
+	}
 	previousNode.connect(graph.outputGainNode);
 }
 
@@ -522,6 +537,7 @@ function ensurePreviewClipEqStage(
 export function createPreviewClipAudioGraph(options?: {
 	eqStageCount?: number;
 	effects?: AudioEffect[];
+	loudness?: PreviewClipLoudness | null;
 	/** Omit to use the speakers, pass null when another owner routes the output. */
 	outputNode?: AudioNode | null;
 }): PreviewClipAudioGraph | null {
@@ -552,12 +568,16 @@ export function createPreviewClipAudioGraph(options?: {
 		eqStageNodes,
 		effectNodes,
 		resolvedEffects,
+		loudnessStage: options?.loudness
+			? createPreviewLoudnessStage(context, options.loudness.gainDb, options.loudness.ceilingDb)
+			: null,
 		dispose: () => {
 			sourceInputNode.disconnect();
 			for (const stageNodes of eqStageNodes) {
 				disconnectStageInternals(stageNodes);
 			}
 			for (const fx of effectNodes) fx.dispose();
+			graph.loudnessStage?.dispose();
 			outputGainNode.disconnect();
 		}
 	};
@@ -579,25 +599,6 @@ export function rampPreviewClipGain(
 	gainParam.cancelScheduledValues(startAt);
 	gainParam.setValueAtTime(gainParam.value, startAt);
 	gainParam.linearRampToValueAtTime(safeGain, startAt + rampSeconds);
-}
-
-export function setPreviewClipGain(graph: PreviewClipAudioGraph, targetGain: number): void {
-	graph.outputGainNode.gain.value = Math.max(0, targetGain);
-}
-
-export function rampPreviewClipEq(
-	graph: PreviewClipAudioGraph,
-	targetStages: ReadonlyArray<ResolvedAudioEqSettings> | undefined,
-	startAt: number = graph.context.currentTime,
-	rampSeconds: number = PREVIEW_AUDIO_EQ_RAMP_SECONDS
-): void {
-	const targetCount = targetStages?.length ?? 0;
-	const iterCount = Math.max(graph.eqStageNodes.length, targetCount);
-	for (let i = 0; i < iterCount; i++) {
-		const targetStage = targetStages?.[i] ?? DEFAULT_AUDIO_EQ_SETTINGS;
-		const stageNodes = ensurePreviewClipEqStage(graph, i, targetStage);
-		applyStageParams(stageNodes, targetStage, graph.context.sampleRate, startAt, rampSeconds);
-	}
 }
 
 export function setPreviewClipEq(
@@ -635,9 +636,19 @@ export function setPreviewAudioEffects(
 	reconnectPreviewClipAudioGraph(graph);
 }
 
-export function rampPreviewAudioEffects(
+/** Adds, retunes or removes the clip's loudness stage. */
+export function setPreviewClipLoudness(
 	graph: PreviewClipAudioGraph,
-	effects: AudioEffect[] | undefined
+	loudness: PreviewClipLoudness | null
 ): void {
-	setPreviewAudioEffects(graph, effects);
+	if (loudness && graph.loudnessStage) {
+		graph.loudnessStage.setGainDb(loudness.gainDb);
+		return;
+	}
+	if (!loudness && !graph.loudnessStage) return;
+	graph.loudnessStage?.dispose();
+	graph.loudnessStage = loudness
+		? createPreviewLoudnessStage(graph.context, loudness.gainDb, loudness.ceilingDb)
+		: null;
+	reconnectPreviewClipAudioGraph(graph);
 }

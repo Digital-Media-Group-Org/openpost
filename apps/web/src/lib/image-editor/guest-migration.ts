@@ -1,17 +1,19 @@
-import { uploadMediaFile } from '$lib/media-upload-client';
+import { uploadMediaFile } from '#lib/media-upload-client.ts';
 import { createImageEditorDesign, saveImageEditorDesign } from './api';
 import {
 	getGuestImageEditorMediaForMigration,
 	guestImageEditorMediaIDs,
 	guestImageEditorMigrationTarget,
 	loadGuestImageEditorDesign,
-	markGuestImageEditorDesignMigrated,
+	finishGuestImageEditorMigration,
 	replaceGuestImageEditorMediaIDs
 } from './local-persistence';
 
+/** Copies a local design into the workspace; see `finishGuestImageEditorMigration` for `discardLocal`. */
 export async function migrateGuestImageEditorDesign(
 	localDesignID: string,
-	workspaceID: string
+	workspaceID: string,
+	options: { discardLocal?: boolean } = {}
 ): Promise<{ id: string; alreadyMigrated: boolean }> {
 	const existingTarget = await guestImageEditorMigrationTarget(localDesignID);
 	if (existingTarget) {
@@ -47,6 +49,6 @@ export async function migrateGuestImageEditorDesign(
 		created.revision,
 		importedDocument
 	);
-	await markGuestImageEditorDesignMigrated(localDesignID, saved.id);
+	await finishGuestImageEditorMigration(localDesignID, saved.id, options);
 	return { id: saved.id, alreadyMigrated: false };
 }

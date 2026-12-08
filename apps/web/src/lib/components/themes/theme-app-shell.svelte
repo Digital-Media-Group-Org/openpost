@@ -4,19 +4,19 @@
 	import { captureClientException, isUnsupportedBrowserError } from '@openpost/telemetry';
 
 	import { resolvedThemeQueryOptions } from '@openpost/query-catalog';
-	import { auth } from '$lib/stores/auth';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { createThemeQueryAPI } from '$lib/query/themes';
-	import { toWebResolvedTheme } from '$lib/themes/web-resolved';
-	import type { ThemeManifest, ThemeScheme, WebResolvedTheme } from '$lib/themes';
+	import { auth } from '#lib/stores/auth.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { createThemeQueryAPI } from '#lib/query/themes.ts';
+	import { toWebResolvedTheme } from '#lib/themes/web-resolved.ts';
+	import type { ThemeManifest, ThemeScheme, WebResolvedTheme } from '#lib/themes/index.ts';
 
 	let { publicDefault = false }: { publicDefault?: boolean } = $props();
 	let publicManifest = $state.raw<ThemeManifest | null>(null);
 	$effect(() => {
 		if (!publicDefault || publicManifest) return;
-		void import('$lib/themes/builtins/dither')
-			.then(({ ditherTheme }) => {
-				publicManifest = ditherTheme;
+		void import('@openpost/ui/themes/builtins/default')
+			.then(({ defaultTheme }) => {
+				publicManifest = defaultTheme;
 			})
 			.catch((error) =>
 				captureClientException(error, {

@@ -3,8 +3,8 @@
 Generated from the canonical OpenAPI `x-openpost-automation` metadata.
 
 - Source version: 1.0.0
-- Actions emitted: 21
-- Checksum: 4ec731ce799b39764410f3a2359448dd3403b4e4c59ba6d27ba0b1598b9c2200
+- Actions emitted: 22
+- Checksum: e05dbdad4d0745a33728019ac841b94975ecf7ed0fa04caa38f4025bea58b510
 
 ## Actions
 
@@ -13,23 +13,24 @@ Generated from the canonical OpenAPI `x-openpost-automation` metadata.
 | Workspace        | Get Many                | list-workspaces                                            | query           | transient            | none        |
 | Account          | Get Many                | list-accounts                                              | query           | transient            | none        |
 | Account          | Get Destination Options | get-account-destination-options                            | query           | transient            | none        |
+| Account          | Lookup Mentions         | lookup-account-mentions                                    | query           | transient            | none        |
 | Account          | Get Provider Readiness  | get-provider-readiness                                     | query           | transient            | none        |
 | Social Set       | Get Many                | list-social-sets                                           | query           | transient            | none        |
 | Social Set       | Get                     | get-social-set                                             | query           | transient            | none        |
 | Posting Schedule | Get Next Available Slot | get-next-available-slot                                    | query           | transient            | none        |
 | Media            | Get Many                | list-media                                                 | query           | transient            | none        |
 | Media            | Upload Binary           | create-media-upload-session, complete-media-upload-session | local-mutation  | idempotent-transient | required    |
-| Publication      | Get Many                | list-publications                                          | query           | transient            | none        |
-| Publication      | Create                  | create-publication                                         | local-mutation  | idempotent-transient | required    |
-| Publication      | Get                     | get-publication                                            | query           | transient            | none        |
-| Publication      | Update                  | update-publication                                         | local-mutation  | idempotent-transient | required    |
-| Publication      | Set Renditions          | upsert-publication-renditions                              | local-mutation  | idempotent-transient | required    |
-| Publication      | Validate                | validate-publication                                       | query           | transient            | none        |
-| Publication      | Schedule                | schedule-publication                                       | local-mutation  | idempotent-transient | required    |
-| Publication      | Cancel                  | cancel-publication                                         | local-mutation  | idempotent-transient | required    |
-| Publication      | Publish Now             | publish-publication-now                                    | external-action | idempotent-transient | required    |
-| Publication      | Retry Failed Renditions | retry-failed-publication-renditions                        | external-action | idempotent-transient | required    |
-| Publication      | Get Events              | list-publication-events                                    | query           | transient            | none        |
+| Post             | Get Many                | list-publications                                          | query           | transient            | none        |
+| Post             | Create                  | create-publication                                         | local-mutation  | idempotent-transient | required    |
+| Post             | Get                     | get-publication                                            | query           | transient            | none        |
+| Post             | Update                  | update-publication                                         | local-mutation  | idempotent-transient | required    |
+| Post             | Set Variants            | upsert-publication-renditions                              | local-mutation  | idempotent-transient | required    |
+| Post             | Validate                | validate-publication                                       | query           | transient            | none        |
+| Post             | Schedule                | schedule-publication                                       | local-mutation  | idempotent-transient | required    |
+| Post             | Cancel                  | cancel-publication                                         | local-mutation  | idempotent-transient | required    |
+| Post             | Publish Now             | publish-publication-now                                    | external-action | idempotent-transient | required    |
+| Post             | Retry Failed Variants   | retry-failed-publication-renditions                        | external-action | idempotent-transient | required    |
+| Post             | Get Events              | list-publication-events                                    | query           | transient            | none        |
 | Job              | Get                     | get-job                                                    | query           | transient            | none        |
 
 ## Findings

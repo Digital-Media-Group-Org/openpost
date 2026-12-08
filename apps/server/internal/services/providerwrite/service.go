@@ -12,12 +12,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/openpost/backend/internal/database"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/platform"
 	"github.com/uptrace/bun"
 )
 
 var safeStateValue = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{0,128}$`)
+
+const reconciliationExpiredCode = "provider_reconciliation_expired"
 
 type Service struct {
 	db  *bun.DB
@@ -32,6 +35,9 @@ type Control struct {
 	service *Service
 	attempt *models.ProviderWriteAttempt
 	ctx     context.Context
+	// entered records that this control committed the sending fence. Only
+	// the owner of the fence may persist the attempt's send outcome.
+	entered bool
 }
 
 // BindPublishRequest attaches the persisted logical identity and durable
@@ -49,7 +55,11 @@ func (c *Control) BindPublishRequest(req *platform.PublishRequest) {
 	req.SetWriteFence(c.Begin, c.Checkpoint)
 }
 
-func (c *Control) Begin(result platform.PublishResult) error {
+func (c *Control) Begin(result platform.PublishResult) error { return c.BeginGuarded(result, nil) }
+
+// BeginGuarded commits owner authorization and write admission under one fence.
+// The guard must not perform provider I/O; the transaction ends before sending.
+func (c *Control) BeginGuarded(result platform.PublishResult, guard func(context.Context, bun.Tx) error) error {
 	if c == nil || c.service == nil || c.attempt == nil {
 		return errors.New("provider write control is unavailable")
 	}
@@ -74,6 +84,14 @@ func (c *Control) Begin(result platform.PublishResult) error {
 	durableCtx, cancel := durableContext(c.ctx)
 	defer cancel()
 	err := c.service.db.RunInTx(durableCtx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
+		if guard != nil {
+			if err := guard(txCtx, tx); err != nil {
+				return err
+			}
+		}
+		if err := RequireCurrentJobExecution(txCtx, tx, c.attempt.JobID); err != nil {
+			return err
+		}
 		updated, updateErr := query.Conn(tx).Exec(txCtx)
 		if updateErr != nil {
 			return fmt.Errorf("enter provider write fence: %w", updateErr)
@@ -87,6 +105,7 @@ func (c *Control) Begin(result platform.PublishResult) error {
 	if err != nil {
 		return err
 	}
+	c.entered = true
 	c.attempt.Status = StatusSending
 	c.attempt.SubmissionState = string(platform.PublishSubmissionUnknown)
 	c.attempt.ProviderState = result.ProviderState
@@ -147,6 +166,9 @@ func (s *Service) executeAttempt(
 	reconcile ReconcileFunc,
 	resume ResumeFunc,
 ) (platform.PublishResult, error) {
+	if s.reconciliationExpired(attempt) {
+		return s.expireReconciliation(ctx, attempt)
+	}
 	switch attempt.Status {
 	case StatusAccepted:
 		return resultFromAttempt(attempt), nil
@@ -181,6 +203,43 @@ func (s *Service) executeAttempt(
 	}
 }
 
+func (s *Service) reconciliationExpired(attempt *models.ProviderWriteAttempt) bool {
+	if attempt.Status != StatusSending && attempt.Status != StatusAmbiguous {
+		return false
+	}
+	if attempt.SafeErrorCode == reconciliationExpiredCode {
+		return true
+	}
+	if attempt.ProviderState == "scheduled" || attempt.ProviderState == DeliveryProviderScheduled {
+		return false
+	}
+	limit := 24 * time.Hour
+	if attempt.Provider == "tiktok" && attempt.ProviderState == "inbox_delivered" {
+		limit = 30 * 24 * time.Hour
+	}
+	started := attempt.SendingStartedAt
+	if started.IsZero() {
+		started = attempt.CreatedAt
+	}
+	return !started.IsZero() && !s.now().Before(started.Add(limit))
+}
+
+func (s *Service) expireReconciliation(ctx context.Context, attempt *models.ProviderWriteAttempt) (platform.PublishResult, error) {
+	result := resultFromAttempt(attempt)
+	result.RetrySafety = platform.PublishRetryNever
+	if err := s.persistAmbiguous(ctx, attempt, result, ErrReconciliationExpired); err != nil {
+		return platform.PublishResult{}, err
+	}
+	current, err := s.loadAttempt(context.WithoutCancel(ctx), attempt.ID)
+	if err != nil {
+		return platform.PublishResult{}, err
+	}
+	if current.Status == StatusAccepted {
+		return resultFromAttempt(current), nil
+	}
+	return platform.PublishResult{}, &OutcomeError{Kind: StatusAmbiguous, ProviderState: current.ProviderState, Err: ErrReconciliationExpired}
+}
+
 func (s *Service) resumeAmbiguous(
 	ctx context.Context,
 	input Input,
@@ -211,6 +270,7 @@ func (s *Service) resume(ctx context.Context, attempt *models.ProviderWriteAttem
 	if !attempt.ReconcileAfter.IsZero() && s.now().Before(attempt.ReconcileAfter) {
 		return platform.PublishResult{}, pendingError(resultFromAttempt(attempt))
 	}
+	previousHTTPStatus := attempt.ErrorHTTPStatus
 	control := &Control{service: s, attempt: attempt, ctx: ctx}
 	result, resumeErr := resume(ctx, control, attempt.ProviderReference)
 	current, loadErr := s.loadAttempt(context.WithoutCancel(ctx), attempt.ID)
@@ -244,6 +304,7 @@ func (s *Service) resume(ctx context.Context, attempt *models.ProviderWriteAttem
 	default:
 		result.SubmissionState = platform.PublishSubmissionPending
 		result.RetrySafety = platform.PublishRetryReconcileOnly
+		result = applyPendingReconcileBackoff(current, previousHTTPStatus, result, resumeErr, s.now())
 		if err := s.persistResult(ctx, current, result, resumeErr, true); err != nil {
 			return platform.PublishResult{}, err
 		}
@@ -278,6 +339,15 @@ func (s *Service) sendPrepared(ctx context.Context, attempt *models.ProviderWrit
 	if current.Status == StatusAccepted {
 		return resultFromAttempt(current), nil
 	}
+	if !control.entered && (errors.Is(sendErr, ErrWriteInProgress) || current.Status == StatusSending || current.Status == StatusAmbiguous) {
+		// This caller never owned the fence: its lease was reclaimed, another
+		// caller entered first, or a pre-send check failed while an active
+		// owner holds the attempt. Leave the owner's durable state untouched.
+		if sendErr == nil || errors.Is(sendErr, ErrWriteInProgress) {
+			return platform.PublishResult{}, &OutcomeError{Kind: StatusAmbiguous, Err: ErrWriteInProgress}
+		}
+		return platform.PublishResult{}, sendErr
+	}
 	if current.Status == StatusPrepared {
 		if sendErr == nil {
 			sendErr = ErrFenceNotEntered
@@ -287,10 +357,24 @@ func (s *Service) sendPrepared(ctx context.Context, attempt *models.ProviderWrit
 		}
 		return platform.PublishResult{}, sendErr
 	}
-	if current.Status != StatusSending {
+	adapterClaimedAccepted := sendErr == nil && result.SubmissionState == platform.PublishSubmissionAccepted
+	if current.Status == StatusAmbiguous && control.entered {
+		// Stale-lease recovery marked this in-flight send ambiguous. A
+		// confirmed provider outcome is stronger evidence than the
+		// interruption marker, so record it instead of discarding a live
+		// post id. Any other outcome stays ambiguous.
+		confirmed := sendErr == nil && (result.SubmissionState == platform.PublishSubmissionAccepted ||
+			result.SubmissionState == platform.PublishSubmissionPending)
+		if !confirmed {
+			cause := sendErr
+			if cause == nil {
+				cause = errors.New("provider returned an unconfirmed submission state")
+			}
+			return platform.PublishResult{}, &OutcomeError{Kind: StatusAmbiguous, Err: errors.Join(ErrOutcomeAmbiguous, cause)}
+		}
+	} else if current.Status != StatusSending {
 		return platform.PublishResult{}, fmt.Errorf("provider write attempt changed to %q during send", current.Status)
 	}
-	adapterClaimedAccepted := sendErr == nil && result.SubmissionState == platform.PublishSubmissionAccepted
 	result = mergeResult(resultFromAttempt(current), result)
 	if sendErr == nil && result.SubmissionState == "" {
 		result.SubmissionState = platform.PublishSubmissionAccepted
@@ -318,6 +402,7 @@ func (s *Service) sendPrepared(ctx context.Context, attempt *models.ProviderWrit
 		return result, nil
 	}
 	if result.SubmissionState == platform.PublishSubmissionPending {
+		result = applyPendingReconcileBackoff(current, current.ErrorHTTPStatus, result, sendErr, s.now())
 		if err := s.persistResult(ctx, current, result, sendErr, false); err != nil {
 			return platform.PublishResult{}, &OutcomeError{Kind: StatusAmbiguous, Err: errors.Join(ErrOutcomeAmbiguous, err)}
 		}
@@ -349,6 +434,7 @@ func (s *Service) reconcile(ctx context.Context, attempt *models.ProviderWriteAt
 	default:
 		result.SubmissionState = platform.PublishSubmissionPending
 		result.RetrySafety = platform.PublishRetryReconcileOnly
+		result = applyPendingReconcileBackoff(attempt, attempt.ErrorHTTPStatus, result, reconcileErr, s.now())
 		if err := s.persistResult(ctx, attempt, result, reconcileErr, true); err != nil {
 			return platform.PublishResult{}, err
 		}
@@ -389,6 +475,10 @@ func (s *Service) persistResult(
 	reconciled bool,
 ) error {
 	result = normalizeResult(result)
+	if result.SubmissionState != platform.PublishSubmissionAccepted && s.reconciliationExpired(attempt) {
+		_, err := s.expireReconciliation(ctx, attempt)
+		return err
+	}
 	now := s.now()
 	status := StatusSending
 	completedAt := any(nil)
@@ -404,7 +494,7 @@ func (s *Service) persistResult(
 	durableCtx, cancel := durableContext(ctx)
 	defer cancel()
 	err := s.db.RunInTx(durableCtx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
-		updated, updateErr := tx.NewUpdate().Model((*models.ProviderWriteAttempt)(nil)).
+		query := tx.NewUpdate().Model((*models.ProviderWriteAttempt)(nil)).
 			Set("status = ?", status).
 			Set("submission_state = ?", result.SubmissionState).
 			Set("provider_state = ?", result.ProviderState).
@@ -418,13 +508,23 @@ func (s *Service) persistResult(
 			Set("reconcile_after = ?", reconcileAt).
 			Set("completed_at = ?", completedAt).
 			Set("updated_at = ?", now).
-			Where("id = ? AND status IN (?, ?)", attempt.ID, StatusSending, StatusAmbiguous).
-			Exec(txCtx)
+			Where("id = ? AND status IN (?, ?)", attempt.ID, StatusSending, StatusAmbiguous)
+		if result.SubmissionState != platform.PublishSubmissionAccepted {
+			query = query.Where("safe_error_code != ?", reconciliationExpiredCode)
+		}
+		updated, updateErr := query.Exec(txCtx)
 		if updateErr != nil {
 			return updateErr
 		}
 		rows, _ := updated.RowsAffected()
 		if rows != 1 {
+			var current models.ProviderWriteAttempt
+			if err := tx.NewSelect().Model(&current).Where("id = ?", attempt.ID).Scan(txCtx); err != nil {
+				return err
+			}
+			if current.SafeErrorCode == reconciliationExpiredCode {
+				return &OutcomeError{Kind: StatusAmbiguous, ProviderState: current.ProviderState, Err: ErrReconciliationExpired}
+			}
 			return errors.New("attempt is no longer active")
 		}
 		return s.syncDeliveryTx(txCtx, tx, attempt.ID, reconciled)
@@ -485,9 +585,10 @@ func (s *Service) persistAmbiguous(ctx context.Context, attempt *models.Provider
 			Set("safe_error_class = ?", errorClass).
 			Set("safe_error_code = ?", errorCode).
 			Set("error_http_status = ?", httpStatus).
+			Set("reconcile_after = NULL").
 			Set("completed_at = ?", now).
 			Set("updated_at = ?", now).
-			Where("id = ? AND status = ?", attempt.ID, StatusSending).
+			Where("id = ? AND status IN (?, ?)", attempt.ID, StatusSending, StatusAmbiguous).
 			Exec(txCtx)
 		if err != nil {
 			return err
@@ -537,12 +638,17 @@ func (s *Service) createNextAttempt(ctx context.Context, input Input, number int
 		return s.syncDeliveryTx(txCtx, tx, attempt.ID, false)
 	})
 	if err != nil {
-		var active models.ProviderWriteAttempt
-		loadErr := s.db.NewSelect().Model(&active).
-			Where("operation_id = ?", input.OperationID).
-			Order("attempt_number DESC").Limit(1).Scan(ctx)
-		if loadErr == nil {
-			return &active, nil
+		// A concurrent caller may have inserted this attempt number first.
+		// Only a unique violation with a row at or beyond the requested
+		// number proves that conflict; anything else is a failed insert.
+		if database.IsUniqueViolation(err) {
+			var active models.ProviderWriteAttempt
+			loadErr := s.db.NewSelect().Model(&active).
+				Where("operation_id = ?", input.OperationID).
+				Order("attempt_number DESC").Limit(1).Scan(ctx)
+			if loadErr == nil && active.AttemptNumber >= number {
+				return &active, nil
+			}
 		}
 		return nil, fmt.Errorf("create provider write attempt: %w", err)
 	}
@@ -629,11 +735,6 @@ func (s *Service) syncDeliveryTx(
 		query = query.Set("last_reconciled_at = EXCLUDED.last_reconciled_at")
 	}
 	_, err := query.Exec(ctx)
-	if err != nil && missingProviderDeliveryTable(err) {
-		// Narrow unit fixtures created before migration 089 may intentionally omit
-		// the projection. Production databases fail startup if the migration fails.
-		return nil
-	}
 	return err
 }
 
@@ -651,7 +752,7 @@ func deliveryState(attempt models.ProviderWriteAttempt) string {
 	case StatusDefiniteFailure:
 		return DeliveryRejected
 	case StatusAmbiguous:
-		if attempt.ProviderReference == "" && attempt.RetrySafety == string(platform.PublishRetryNever) {
+		if attempt.RetrySafety == string(platform.PublishRetryNever) && (attempt.ProviderReference == "" || attempt.SafeErrorCode == reconciliationExpiredCode) {
 			return DeliveryManualResolution
 		}
 		return DeliveryAmbiguous
@@ -659,6 +760,9 @@ func deliveryState(attempt models.ProviderWriteAttempt) string {
 		if attempt.SubmissionState == string(platform.PublishSubmissionPending) {
 			if providerScheduled {
 				return DeliveryProviderScheduled
+			}
+			if providerState == "inbox_delivered" {
+				return DeliveryAwaitingUser
 			}
 			return DeliveryProcessing
 		}
@@ -679,15 +783,6 @@ func deliveryTerminalReason(attempt models.ProviderWriteAttempt) string {
 		return attempt.SafeErrorClass
 	}
 	return attempt.SafeErrorClass + ":" + attempt.SafeErrorCode
-}
-
-func missingProviderDeliveryTable(err error) bool {
-	if err == nil {
-		return false
-	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "no such table: provider_deliveries") ||
-		(strings.Contains(message, "provider_deliveries") && strings.Contains(message, "does not exist"))
 }
 
 // MarkStaleJobAttempts converts every sending attempt owned by a stale worker
@@ -823,17 +918,88 @@ func resultFromAttempt(attempt *models.ProviderWriteAttempt) platform.PublishRes
 	return result
 }
 
+const (
+	reconcileRateLimitMinDelay    = 15 * time.Minute
+	reconcileRateLimitRepeatDelay = 30 * time.Minute
+	reconcileRateLimitMaxDelay    = 60 * time.Minute
+	reconcileSlowThreshold        = 5 * time.Minute
+	reconcileSlowInterval         = 5 * time.Minute
+	reconcileLongThreshold        = 30 * time.Minute
+	reconcileLongInterval         = 15 * time.Minute
+)
+
+// applyPendingReconcileBackoff prevents tight reconciliation loops from
+// exhausting provider rate limits: 429/Retry-After responses wait out the
+// cooldown (escalating on repeated rate limits), and long-running pending
+// writes taper their polling interval after the first five minutes.
+func applyPendingReconcileBackoff(
+	attempt *models.ProviderWriteAttempt,
+	previousHTTPStatus int,
+	result platform.PublishResult,
+	err error,
+	now time.Time,
+) platform.PublishResult {
+	delay := max(result.ReconcileAfter, reconcileAgeFloor(attempt, result.ProviderState, now))
+	delay = max(delay, reconcileErrorCooldown(previousHTTPStatus, err))
+	result.ReconcileAfter = delay
+	return result
+}
+
+func reconcileAgeFloor(attempt *models.ProviderWriteAttempt, providerState string, now time.Time) time.Duration {
+	if attempt == nil || providerState == "scheduled" || providerState == DeliveryProviderScheduled {
+		return 0
+	}
+	started := attempt.SendingStartedAt
+	if started.IsZero() {
+		started = attempt.CreatedAt
+	}
+	if started.IsZero() {
+		return 0
+	}
+	elapsed := now.Sub(started)
+	switch {
+	case elapsed >= reconcileLongThreshold:
+		return reconcileLongInterval
+	case elapsed >= reconcileSlowThreshold:
+		return reconcileSlowInterval
+	default:
+		return 0
+	}
+}
+
+func reconcileErrorCooldown(previousHTTPStatus int, err error) time.Duration {
+	var providerErr *platform.HTTPError
+	if !errors.As(err, &providerErr) {
+		return 0
+	}
+	var delay time.Duration
+	if providerErr.RetryAfter > 0 {
+		delay = min(providerErr.RetryAfter, reconcileRateLimitMaxDelay)
+	}
+	if providerErr.StatusCode == http.StatusTooManyRequests {
+		minDelay := reconcileRateLimitMinDelay
+		if previousHTTPStatus == http.StatusTooManyRequests {
+			minDelay = reconcileRateLimitRepeatDelay
+		}
+		delay = max(delay, minDelay)
+	}
+	return delay
+}
+
 func pendingError(result platform.PublishResult) error {
 	delay := result.ReconcileAfter
 	if delay <= 0 {
 		delay = time.Minute
 	}
-	return &OutcomeError{Kind: string(platform.PublishSubmissionPending), RetryAfter: delay, Err: ErrOutcomePending}
+	return &OutcomeError{Kind: string(platform.PublishSubmissionPending), ProviderState: result.ProviderState, RetryAfter: delay, Err: ErrOutcomePending}
 }
 
 func definitelyRejected(err error) bool {
 	var providerErr *platform.HTTPError
 	if !errors.As(err, &providerErr) {
+		return false
+	}
+	if providerErr.Code == "pinterest:create_timeout:21" {
 		return false
 	}
 	return providerErr.StatusCode >= 400 && providerErr.StatusCode < 500 && providerErr.StatusCode != http.StatusRequestTimeout
@@ -843,10 +1009,13 @@ func safeError(err error) (string, string, int) {
 	if err == nil {
 		return "", "", 0
 	}
+	if errors.Is(err, ErrReconciliationExpired) {
+		return "reconciliation_expired", reconciliationExpiredCode, 0
+	}
 	var providerErr *platform.HTTPError
 	if errors.As(err, &providerErr) {
 		class := "provider_rejected"
-		if providerErr.StatusCode >= 500 || providerErr.StatusCode == http.StatusRequestTimeout {
+		if providerErr.StatusCode >= 500 || providerErr.StatusCode == http.StatusRequestTimeout || providerErr.Code == "pinterest:create_timeout:21" {
 			class = "provider_unknown"
 		}
 		code := providerErr.Code
@@ -868,9 +1037,27 @@ func safeError(err error) (string, string, int) {
 func storedAttemptError(attempt *models.ProviderWriteAttempt) error {
 	err := errors.New("provider write definitely failed")
 	if attempt.ErrorHTTPStatus > 0 {
-		err = &platform.HTTPError{StatusCode: attempt.ErrorHTTPStatus, Code: attempt.SafeErrorCode}
+		code, subcode := splitStoredProviderErrorCode(attempt.SafeErrorCode)
+		err = &platform.HTTPError{StatusCode: attempt.ErrorHTTPStatus, Code: code, Subcode: subcode}
 	}
 	return &OutcomeError{Kind: attempt.Status, Err: err}
+}
+
+// safeError stores a provider subcode in the existing code column using this
+// delimiter. Restore it for replayed errors so downstream classifiers see the
+// same bounded HTTPError fields they saw before persistence. Ambiguous or
+// malformed legacy values remain an opaque Code.
+func splitStoredProviderErrorCode(value string) (string, string) {
+	const delimiter = ":subcode:"
+	if len(value) > 96 || strings.Count(value, delimiter) != 1 {
+		return value, ""
+	}
+	index := strings.LastIndex(value, delimiter)
+	code, subcode := value[:index], value[index+len(delimiter):]
+	if !safeStateValue.MatchString(code) || code == "" || !safeStateValue.MatchString(subcode) || subcode == "" {
+		return value, ""
+	}
+	return code, subcode
 }
 
 func idempotentRetryAvailable(attempt *models.ProviderWriteAttempt, now time.Time) bool {

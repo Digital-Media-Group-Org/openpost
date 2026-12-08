@@ -1,26 +1,28 @@
 <script lang="ts">
-	import { readQueryErrorMessage } from '$lib/query/error-message';
-	import { Button } from '$lib/components/ui/button';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import InstanceAdminOverview from '$lib/components/instance-admin-overview.svelte';
-	import PageLoading from '$lib/components/page-loading.svelte';
-	import SectionHeader from '$lib/components/section-header.svelte';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { readQueryErrorMessage } from '#lib/query/error-message.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import InstanceAdminOverview from '#lib/components/instance-admin-overview.svelte';
+	import PageLoading from '#lib/components/page-loading.svelte';
+	import SectionHeader from '#lib/components/section-header.svelte';
 	import ExternalApplicationAdminSettings from './ExternalApplicationAdminSettings.svelte';
-	import { getLocaleTag } from '$lib/i18n';
-	import { m } from '$lib/paraglide/messages';
-	import { ThemeIcon } from '$lib/themes/icons';
+	import InstanceBackupSettings from './InstanceBackupSettings.svelte';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
 	import { createQuery } from '@tanstack/svelte-query';
 	import {
 		adminQueryKeys,
 		OpenPostQueryError,
 		updateStatusQueryOptions
 	} from '@openpost/query-catalog';
-	import { adminQueryAPI } from '$lib/query/admin';
-	import { queryClient } from '$lib/query/client';
+	import { adminQueryAPI } from '#lib/query/admin.ts';
+	import { queryClient } from '#lib/query/client.ts';
 	import {
 		registerSettingsInitialLoad,
 		SETTINGS_INITIAL_LOAD_PARTICIPANT
-	} from '$lib/settings-initial-load.svelte';
+	} from '#lib/settings-initial-load.svelte.ts';
 
 	let { userID, active }: { userID: string; active: boolean } = $props();
 	let authorizationError = $state('');
@@ -79,12 +81,7 @@
 <div class="space-y-6">
 	<InstanceAdminOverview />
 	<div>
-		<SectionHeader
-			title={m.settings_instance_status()}
-			description={m.settings_instance_status_body()}
-			themeIconRole="settings"
-			class="mb-4"
-		/>
+		<SectionHeader title={m.settings_instance_status()} class="mb-4" />
 
 		{#if error}
 			<InlineNotice tone={status ? 'warning' : 'error'} message={error}>
@@ -120,7 +117,7 @@
 									size="sm"
 								>
 									{m.settings_instance_view_release()}
-									<ThemeIcon role="external-link" class="ml-1 h-3.5 w-3.5" />
+									<ThemeIcon role="external-link" class="ms-1 h-3.5 w-3.5" />
 								</Button>
 							{/if}
 						</div>
@@ -177,9 +174,13 @@
 						<dt class="text-sm text-muted-foreground">
 							{m.settings_instance_running_build()}
 						</dt>
-						<dd class="mt-1 truncate font-mono text-sm" title={status.running_build}>
-							{shortBuild(status.running_build)}
-						</dd>
+						<Tip label={status.running_build}>
+							{#snippet trigger(tipProps)}
+								<dd {...tipProps} tabindex="-1" class="mt-1 truncate font-mono text-sm">
+									{shortBuild(status.running_build)}
+								</dd>
+							{/snippet}
+						</Tip>
 					</div>
 					{#if status.latest_version}
 						<div class="min-w-0">
@@ -198,11 +199,9 @@
 						</div>
 					{/if}
 				</dl>
-				<p class="max-w-2xl text-sm text-muted-foreground">
-					{m.settings_instance_no_auto_update()}
-				</p>
 			</div>
 		{/if}
 	</div>
+	<InstanceBackupSettings {active} {userID} />
 	<ExternalApplicationAdminSettings />
 </div>

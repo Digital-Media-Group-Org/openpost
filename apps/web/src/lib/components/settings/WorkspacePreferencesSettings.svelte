@@ -1,23 +1,29 @@
 <script lang="ts">
-	import * as Select from '$lib/components/ui/select';
-	import { Button } from '$lib/components/ui/button';
-	import { Label } from '$lib/components/ui/label';
-	import { Input } from '$lib/components/ui/input';
-	import ColorPicker from '$lib/components/color-picker.svelte';
-	import MediaPicker from '$lib/components/media-picker.svelte';
-	import SectionHeader from '$lib/components/section-header.svelte';
-	import { getAuthenticatedMediaURL } from '$lib/media-url';
-	import { queryImageEditorBrandKit } from '$lib/query/image-editor';
-	import type { ImageEditorBrandKit } from '$lib/image-editor/types';
-	import { WorkspaceContextError, workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { getOptionalUnsavedChanges } from '$lib/unsaved-changes.svelte';
-	import { showToast } from '$lib/toast';
-	import SettingsFormFooter from '$lib/components/settings-form-footer.svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { goto } from '$app/navigation';
-	import { resolve } from '$app/paths';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import { getTimezoneLabel, timezones } from '../../../routes/settings/settings-data';
+	import * as Avatar from '#lib/components/ui/avatar/index.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import FormField from '#lib/components/form-field.svelte';
+	import ColorPicker from '#lib/components/color-picker.svelte';
+	import MediaPicker from '#lib/components/media-picker.svelte';
+	import SectionHeader from '#lib/components/section-header.svelte';
+	import SettingsSaveBar from '#lib/components/settings-save-bar.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import { createQuery } from '@tanstack/svelte-query';
+	import { workspaceDeletionPreviewQueryOptions } from '@openpost/query-catalog';
+	import { toUserMessage } from '#lib/errors.ts';
+	import { getAuthenticatedMediaURL } from '#lib/media-url.ts';
+	import { queryImageEditorBrandKit } from '#lib/query/image-editor.ts';
+	import { workspaceSettingsQueryAPI } from '#lib/query/workspace-settings.ts';
+	import type { ImageEditorBrandKit } from '#lib/image-editor/types.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { getOptionalUnsavedChanges } from '#lib/unsaved-changes.svelte.ts';
+	import { showToast } from '#lib/toast.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import TimezoneSelect from '#lib/components/timezone-select.svelte';
 
 	let {
 		onDelete
@@ -29,51 +35,71 @@
 	let loadedWorkspaceID = '';
 	let requestSequence = 0;
 	let saving = $state(false);
+	let nameTouched = $state(false);
 	const unsavedChanges = getOptionalUnsavedChanges();
-
-	const groupedTimezones = $derived.by(() => {
-		const groups: Record<string, typeof timezones> = {};
-		for (const timezone of timezones) {
-			if (!groups[timezone.group]) groups[timezone.group] = [];
-			groups[timezone.group].push(timezone);
-		}
-		return groups;
+	const isAdmin = $derived(workspaceCtx.currentWorkspace?.role === 'admin');
+	const deletionPreviewQuery = createQuery(() => {
+		const workspaceID = workspaceCtx.currentWorkspace?.id ?? '';
+		return {
+			...workspaceDeletionPreviewQueryOptions(workspaceSettingsQueryAPI, workspaceID),
+			enabled: isAdmin && Boolean(workspaceID)
+		};
 	});
+	const deletionBlockers = $derived(
+		(isAdmin ? (deletionPreviewQuery.data?.blockers ?? []) : []).map((blocker) =>
+			blocker.code === 'final_workspace'
+				? m.workspace_delete_blocker_final_workspace()
+				: blocker.code === 'active_billing'
+					? m.workspace_delete_blocker_active_billing()
+					: blocker.code === 'pending_external_writes'
+						? m.workspace_delete_blocker_pending_external_writes()
+						: m.workspace_delete_blocker_pending_cleanup()
+		)
+	);
+
+	const nameError = $derived(
+		workspaceCtx.settings.name.trim() ? '' : m.settings_workspace_name_required()
+	);
 
 	async function loadBrandColors(workspaceID: string) {
 		const sequence = ++requestSequence;
 		loadedWorkspaceID = workspaceID;
-		try {
-			const kit = await queryImageEditorBrandKit(workspaceID);
-			if (sequence === requestSequence) brandColors = kit.colors;
-		} catch {
-			if (sequence === requestSequence) brandColors = [];
-		}
+		const kit = await queryImageEditorBrandKit(workspaceID).catch(() => null);
+		if (sequence !== requestSequence) return;
+		brandColors = kit?.colors ?? [];
 	}
 
 	async function saveSettings() {
+		nameTouched = true;
+		if (nameError || saving) return;
 		saving = true;
 		try {
-			await workspaceCtx.saveSettings({
+			const settings: Partial<typeof workspaceCtx.settings> = {
 				name: workspaceCtx.settings.name.trim(),
 				avatar_url: workspaceCtx.settings.avatar_url,
 				color: workspaceCtx.settings.color,
 				timezone: workspaceCtx.settings.timezone,
 				week_start: workspaceCtx.settings.week_start
-			});
+			};
+			if (
+				workspaceCtx.settings.require_client_review !==
+				workspaceCtx.savedSettings.require_client_review
+			) {
+				settings.require_client_review = workspaceCtx.settings.require_client_review;
+			}
+			await workspaceCtx.saveSettings(settings);
+			nameTouched = false;
 			showToast(m.settings_saved());
 		} catch (cause) {
-			showToast(
-				cause instanceof WorkspaceContextError
-					? m.settings_action_failed()
-					: cause instanceof Error
-						? cause.message
-						: m.settings_action_failed(),
-				'error'
-			);
+			showToast(toUserMessage(cause, m.workspace_settings_save_failed()), 'error');
 		} finally {
 			saving = false;
 		}
+	}
+
+	function discardSettings() {
+		workspaceCtx.discardSettings();
+		nameTouched = false;
 	}
 
 	function selectWorkspaceImage(mediaIDs: string[]): boolean {
@@ -92,53 +118,59 @@
 		unsavedChanges?.set(
 			'workspace-settings',
 			workspaceCtx.settingsDirty,
-			m.settings_unsaved_changes()
+			m.settings_unsaved_changes(),
+			{ onDiscard: discardSettings }
 		);
 		return () => unsavedChanges?.clear('workspace-settings');
 	});
 </script>
 
-<section id="workspace" class="scroll-mt-24 space-y-4">
-	<div class="rounded-lg border bg-muted/20 p-4">
-		{#if imagePickerOpen}
-			<MediaPicker
-				bind:open={imagePickerOpen}
-				workspaceId={workspaceCtx.currentWorkspace?.id ?? ''}
-				accept={['image/*']}
-				maxSelection={1}
-				multiple={false}
-				purpose="media_library"
-				showCreate={false}
-				initialMode="upload"
-				autoConfirmUploads={true}
-				title={m.settings_workspace_image_url()}
-				onConfirm={selectWorkspaceImage}
-			/>
-		{/if}
-		<div class="flex flex-col gap-4 sm:flex-row sm:items-center">
-			<div
-				class="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted text-lg font-semibold text-muted-foreground"
-			>
-				{#if workspaceCtx.settings.avatar_url}
-					<img
-						src={getAuthenticatedMediaURL(workspaceCtx.settings.avatar_url)}
-						alt={workspaceCtx.currentWorkspace?.name || m.settings_workspace()}
-						class="h-full w-full object-cover"
-					/>
-				{:else}
-					{(workspaceCtx.currentWorkspace?.name?.[0] ?? 'W').toUpperCase()}
-				{/if}
-			</div>
-			<div class="min-w-0 flex-1 space-y-3">
-				<div class="flex flex-col gap-1">
-					<span class="text-sm font-medium">{workspaceCtx.currentWorkspace?.name}</span>
-					<span class="text-sm text-muted-foreground">
-						{workspaceCtx.currentWorkspace?.organization_name || m.settings_personal_workspace()}
-					</span>
-				</div>
+{#if imagePickerOpen}
+	<MediaPicker
+		bind:open={imagePickerOpen}
+		workspaceId={workspaceCtx.currentWorkspace?.id ?? ''}
+		accept={['image/*']}
+		maxSelection={1}
+		multiple={false}
+		purpose="media_library"
+		showCreate={false}
+		initialMode="upload"
+		autoConfirmUploads={true}
+		title={m.settings_workspace_image_url()}
+		onConfirm={selectWorkspaceImage}
+	/>
+{/if}
+
+<form
+	class="space-y-10"
+	novalidate
+	onsubmit={(event) => {
+		event.preventDefault();
+		void saveSettings();
+	}}
+>
+	{#if !isAdmin}
+		<InlineNotice tone="info" message={m.settings_workspace_admin_only()} />
+	{/if}
+	<!-- A disabled fieldset makes every control read-only for non-admins. -->
+	<fieldset disabled={!isAdmin} class="m-0 min-w-0 space-y-10 border-0 p-0">
+		<section id="workspace" class="scroll-mt-24 space-y-6">
+			<div class="flex flex-wrap items-center gap-4">
+				<Avatar.Root class="size-16 rounded-lg">
+					{#if workspaceCtx.settings.avatar_url}
+						<Avatar.Image
+							src={getAuthenticatedMediaURL(workspaceCtx.settings.avatar_url)}
+							alt={workspaceCtx.currentWorkspace?.name || m.settings_workspace()}
+							class="object-cover"
+						/>
+					{/if}
+					<Avatar.Fallback class="rounded-lg bg-muted text-lg font-semibold text-muted-foreground">
+						{(workspaceCtx.settings.name.trim()[0] ?? 'W').toUpperCase()}
+					</Avatar.Fallback>
+				</Avatar.Root>
 				<div class="flex flex-wrap gap-2">
 					<Button type="button" variant="outline" onclick={() => (imagePickerOpen = true)}>
-						<ThemeIcon role="image" class="mr-2 size-4" />
+						<ThemeIcon role="image" class="size-4" />
 						{m.settings_change_workspace_image()}
 					</Button>
 					{#if workspaceCtx.settings.avatar_url}
@@ -148,126 +180,139 @@
 							class="text-destructive hover:text-destructive"
 							onclick={() => (workspaceCtx.settings.avatar_url = '')}
 						>
-							<ThemeIcon role="delete" class="mr-2 size-4" />{m.settings_remove()}
+							<ThemeIcon role="delete" class="size-4" />{m.settings_remove()}
 						</Button>
 					{/if}
 				</div>
 			</div>
-		</div>
-	</div>
-	<div id="workspace-name" class="max-w-sm space-y-2">
-		<Label for="workspace-name-input">{m.onboarding_workspace_name()}</Label>
-		<Input
-			id="workspace-name-input"
-			bind:value={workspaceCtx.settings.name}
-			maxlength={100}
-			required
-		/>
-	</div>
-	<div class="mt-4 max-w-sm space-y-2">
-		<Label for="workspace-color">{m.settings_workspace_color()}</Label>
-		<div class="[&>button]:min-h-11">
-			<ColorPicker
-				id="workspace-color"
-				label={m.settings_workspace_color()}
-				value={workspaceCtx.settings.color}
-				{brandColors}
-				onChange={(color) => (workspaceCtx.settings.color = color)}
-			/>
-		</div>
-		<p class="text-sm text-muted-foreground">{m.settings_workspace_color_description()}</p>
-	</div>
-	<div class="flex flex-col gap-3 border-t pt-5 sm:flex-row sm:items-center sm:justify-between">
-		<div>
-			<p class="text-sm font-medium">{m.settings_connected_channels()}</p>
-			<p class="text-sm text-muted-foreground">{m.settings_connected_channels_body()}</p>
-		</div>
-		<Button variant="outline" onclick={() => goto(resolve('/settings?tab=accounts' as '/'))}>
-			{m.settings_manage_accounts()}
-		</Button>
-	</div>
-</section>
-
-<section id="date-time" class="scroll-mt-24 space-y-4">
-	<SectionHeader title={m.settings_date_time()} themeIconRole="time" class="mb-4">
-		{#snippet actions()}
-			<span class="rounded-full border px-2 py-1 text-xs text-muted-foreground">
-				{m.settings_workspace_scope()}
-			</span>
-		{/snippet}
-	</SectionHeader>
-	<div class="grid gap-4 sm:grid-cols-2">
-		<div class="space-y-2">
-			<label class="text-sm font-medium" for="timezone-select">{m.settings_timezone()}</label>
-			<Select.Root
-				type="single"
-				value={workspaceCtx.settings.timezone}
-				onValueChange={(value) => (workspaceCtx.settings.timezone = value)}
-			>
-				<Select.Trigger id="timezone-select" class="w-full">
-					{getTimezoneLabel(workspaceCtx.settings.timezone)}
-				</Select.Trigger>
-				<Select.Content class="max-h-80 overflow-y-auto">
-					{#each Object.entries(groupedTimezones) as [group, values] (group)}
-						<Select.Group>
-							<Select.GroupHeading class="text-xs">{group}</Select.GroupHeading>
-							{#each values as timezone (timezone.value)}
-								<Select.Item value={timezone.value}>{timezone.label}</Select.Item>
-							{/each}
-						</Select.Group>
-					{/each}
-				</Select.Content>
-			</Select.Root>
-			<p class="text-sm text-muted-foreground">{m.settings_timezone_body()}</p>
-		</div>
-		<div class="space-y-2">
-			<label class="text-sm font-medium" for="week-start-select">{m.settings_week_starts()}</label>
-			<Select.Root
-				type="single"
-				value={String(workspaceCtx.settings.week_start)}
-				onValueChange={(value) => (workspaceCtx.settings.week_start = Number(value))}
-			>
-				<Select.Trigger id="week-start-select" class="w-full">
-					{workspaceCtx.settings.week_start === 0 ? m.settings_sunday() : m.settings_monday()}
-				</Select.Trigger>
-				<Select.Content>
-					<Select.Item value="0">{m.settings_sunday()}</Select.Item>
-					<Select.Item value="1">{m.settings_monday()}</Select.Item>
-				</Select.Content>
-			</Select.Root>
-			<p class="text-sm text-muted-foreground">{m.settings_week_start_body()}</p>
-		</div>
-	</div>
-</section>
-
-{#if workspaceCtx.currentWorkspace?.role === 'admin'}
-	<section id="workspace-danger" class="scroll-mt-24">
-		<details class="group rounded-lg border border-destructive/30">
-			<summary
-				class="flex cursor-pointer list-none items-center justify-between p-4 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-			>
-				<span class="text-sm font-medium text-destructive">{m.settings_danger_zone()}</span>
-				<span class="text-xs text-muted-foreground group-open:hidden">{m.common_edit()}</span>
-			</summary>
-			<div class="border-t p-4">
-				<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-					<div>
-						<p class="text-sm font-medium text-destructive">{m.workspace_delete_title()}</p>
-						<p class="text-sm text-muted-foreground">{m.workspace_delete_description()}</p>
+			<div class="grid gap-x-4 gap-y-5 sm:grid-cols-2">
+				<FormField
+					id="workspace-name-input"
+					label={m.onboarding_workspace_name()}
+					required
+					error={nameError}
+					touched={nameTouched}
+				>
+					{#snippet children({ id, describedBy, invalid })}
+						<Input
+							{id}
+							aria-describedby={describedBy}
+							aria-invalid={invalid}
+							bind:value={workspaceCtx.settings.name}
+							onblur={() => (nameTouched = true)}
+							maxlength={100}
+						/>
+					{/snippet}
+				</FormField>
+				<div class="space-y-2">
+					<Label for="workspace-color">{m.settings_workspace_color()}</Label>
+					<div class="[&>button]:min-h-11 [&>button]:w-full">
+						<ColorPicker
+							id="workspace-color"
+							label={m.settings_workspace_color()}
+							value={workspaceCtx.settings.color}
+							{brandColors}
+							onChange={(color) => (workspaceCtx.settings.color = color)}
+						/>
 					</div>
-					<Button variant="destructive" class="shrink-0" onclick={onDelete}>
-						{m.workspace_delete_confirm()}
-					</Button>
 				</div>
 			</div>
-		</details>
+		</section>
+
+		<section id="date-time" class="scroll-mt-24 space-y-4">
+			<SectionHeader title={m.settings_date_time()} />
+			<div class="grid gap-x-4 gap-y-5 sm:grid-cols-2">
+				<div class="space-y-2">
+					<Label for="timezone-select">{m.settings_timezone()}</Label>
+					<TimezoneSelect
+						id="timezone-select"
+						bind:value={workspaceCtx.settings.timezone}
+						disabled={!isAdmin}
+					/>
+				</div>
+				<div class="space-y-2">
+					<Label for="week-start-select">{m.settings_week_starts()}</Label>
+					<Select.Root
+						type="single"
+						value={String(workspaceCtx.settings.week_start)}
+						onValueChange={(value) => (workspaceCtx.settings.week_start = Number(value))}
+					>
+						<Select.Trigger id="week-start-select" class="w-full">
+							{workspaceCtx.settings.week_start === 0 ? m.settings_sunday() : m.settings_monday()}
+						</Select.Trigger>
+						<Select.Content>
+							<Select.Item value="0">{m.settings_sunday()}</Select.Item>
+							<Select.Item value="1">{m.settings_monday()}</Select.Item>
+						</Select.Content>
+					</Select.Root>
+				</div>
+			</div>
+		</section>
+
+		{#if isAdmin && (workspaceCtx.currentWorkspace?.client_reviews_enabled || workspaceCtx.savedSettings.require_client_review)}
+			<section id="client-review" class="scroll-mt-24 space-y-4">
+				<SectionHeader title={m.settings_client_review()} />
+				<div class="flex items-start gap-3">
+					<Checkbox
+						id="require-client-review"
+						bind:checked={workspaceCtx.settings.require_client_review}
+						aria-describedby="require-client-review-description"
+					/>
+					<div class="min-w-0 flex-1">
+						<Label for="require-client-review" class="font-medium"
+							>{m.settings_require_client_review()}</Label
+						>
+						<p id="require-client-review-description" class="mt-1 text-sm text-muted-foreground">
+							{m.settings_require_client_review_description()}
+						</p>
+					</div>
+				</div>
+			</section>
+		{/if}
+	</fieldset>
+
+	{#if isAdmin}
+		<SettingsSaveBar
+			type="submit"
+			dirty={workspaceCtx.settingsDirty}
+			{saving}
+			invalidReason={nameError}
+			onDiscard={discardSettings}
+		/>
+	{/if}
+</form>
+
+{#if isAdmin}
+	<section
+		id="workspace-danger"
+		class="mt-12 scroll-mt-24 space-y-3 border-t pt-8"
+		aria-labelledby="workspace-danger-heading"
+	>
+		<div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+			<div class="min-w-0">
+				<h2 id="workspace-danger-heading" class="text-base font-semibold">
+					{m.workspace_delete_confirm()}
+				</h2>
+				<p class="mt-1 max-w-2xl text-sm text-muted-foreground">
+					{m.workspace_delete_description()}
+				</p>
+			</div>
+			<Button
+				variant="destructive"
+				class="shrink-0"
+				disabled={deletionBlockers.length > 0}
+				aria-describedby={deletionBlockers.length > 0 ? 'workspace-delete-blockers' : undefined}
+				onclick={onDelete}
+			>
+				{m.workspace_delete_confirm()}
+			</Button>
+		</div>
+		{#if deletionBlockers.length > 0}
+			<ul id="workspace-delete-blockers" class="space-y-1 text-sm text-muted-foreground">
+				{#each deletionBlockers as blocker (blocker)}
+					<li>{blocker}</li>
+				{/each}
+			</ul>
+		{/if}
 	</section>
 {/if}
-
-<SettingsFormFooter
-	label={m.settings_save_changes()}
-	savingLabel={m.settings_save_changes()}
-	{saving}
-	disabled={!workspaceCtx.settingsDirty}
-	onSave={saveSettings}
-/>

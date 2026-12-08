@@ -1,25 +1,25 @@
 <script lang="ts">
-	import { readQueryErrorMessage } from '$lib/query/error-message';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import InstanceAdminTrend from '$lib/components/instance-admin-trend.svelte';
-	import PageLoading from '$lib/components/page-loading.svelte';
-	import SectionHeader from '$lib/components/section-header.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { getLocaleTag } from '$lib/i18n';
-	import { m } from '$lib/paraglide/messages';
+	import { readQueryErrorMessage } from '#lib/query/error-message.ts';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import InstanceAdminTrend from '#lib/components/instance-admin-trend.svelte';
+	import PageLoading from '#lib/components/page-loading.svelte';
+	import SectionHeader from '#lib/components/section-header.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	import { createQuery } from '@tanstack/svelte-query';
 	import {
 		adminQueryKeys,
 		instanceOverviewQueryOptions,
 		OpenPostQueryError
 	} from '@openpost/query-catalog';
-	import { adminQueryAPI } from '$lib/query/admin';
-	import { queryClient } from '$lib/query/client';
+	import { adminQueryAPI } from '#lib/query/admin.ts';
+	import { queryClient } from '#lib/query/client.ts';
 	import {
 		registerSettingsInitialLoad,
 		SETTINGS_INITIAL_LOAD_PARTICIPANT
-	} from '$lib/settings-initial-load.svelte';
+	} from '#lib/settings-initial-load.svelte.ts';
 
 	let authorizationError = $state('');
 	const overviewQuery = createQuery(() => ({
@@ -59,12 +59,7 @@
 
 <div class="space-y-10" data-testid="instance-admin-overview">
 	<section class="space-y-4">
-		<SectionHeader
-			title={m.settings_instance_overview()}
-			description={m.settings_instance_overview_body()}
-			themeIconRole="analytics"
-			class="mb-4"
-		/>
+		<SectionHeader title={m.settings_instance_overview()} class="mb-4" />
 
 		{#if overviewError}
 			<InlineNotice tone={overview ? 'warning' : 'error'} message={overviewError}>
@@ -82,7 +77,7 @@
 				class="grid overflow-hidden rounded-lg border bg-muted/15 sm:grid-cols-2 xl:grid-cols-4"
 				aria-label={m.settings_instance_overview()}
 			>
-				<div class="border-b p-4 sm:border-r xl:border-b-0">
+				<div class="border-b p-4 sm:border-e xl:border-b-0">
 					<dt class="text-sm text-muted-foreground">
 						{m.settings_instance_total_users()}
 					</dt>
@@ -90,7 +85,7 @@
 						{formatNumber(overview.total_users)}
 					</dd>
 				</div>
-				<div class="border-b p-4 xl:border-r xl:border-b-0">
+				<div class="border-b p-4 xl:border-e xl:border-b-0">
 					<dt class="text-sm text-muted-foreground">
 						{m.settings_instance_new_users()}
 					</dt>
@@ -101,7 +96,7 @@
 						{m.settings_instance_last_30_days()}
 					</p>
 				</div>
-				<div class="border-b p-4 sm:border-r sm:border-b-0">
+				<div class="border-b p-4 sm:border-e sm:border-b-0">
 					<dt class="text-sm text-muted-foreground">
 						{m.settings_instance_workspaces()}
 					</dt>
@@ -123,13 +118,10 @@
 			</dl>
 
 			<div class="grid overflow-hidden rounded-lg border lg:grid-cols-2">
-				<div class="min-w-0 border-b p-4 lg:border-r lg:border-b-0">
+				<div class="min-w-0 border-b p-4 lg:border-e lg:border-b-0">
 					<h3 class="text-sm font-semibold">
 						{m.settings_instance_registration_trend()}
 					</h3>
-					<p class="mt-1 text-xs text-muted-foreground">
-						{m.settings_instance_registration_trend_body()}
-					</p>
 					<div class="mt-4">
 						<InstanceAdminTrend
 							points={overview.user_registration_trend ?? []}
@@ -143,9 +135,6 @@
 					<h3 class="text-sm font-semibold">
 						{m.settings_instance_publication_trend()}
 					</h3>
-					<p class="mt-1 text-xs text-muted-foreground">
-						{m.settings_instance_publication_trend_body()}
-					</p>
 					<div class="mt-4">
 						<InstanceAdminTrend
 							points={overview.publication_trend ?? []}

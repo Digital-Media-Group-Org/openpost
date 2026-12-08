@@ -1,11 +1,11 @@
 <script lang="ts">
 	import LayerEffectPresets from './layer-effect-presets.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { Slider } from '$lib/components/ui/slider';
-	import * as Collapsible from '$lib/components/ui/collapsible';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import { HintButton, Knob } from '$lib/components/editor-density';
-	import { m } from '$lib/paraglide/messages';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Slider } from '#lib/components/ui/slider/index.ts';
+	import * as Collapsible from '#lib/components/ui/collapsible/index.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import { HintButton, Knob } from '#lib/components/editor-density/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	import {
 		defaultLayerEffects,
 		defaultLayerMask,
@@ -22,8 +22,9 @@
 		ImageEditorLayerStrokeEffect,
 		ImageEditorShadowEffect
 	} from '../types';
-	import ColorPicker from '$lib/components/color-picker.svelte';
-	import { ThemeIcon } from '$lib/themes/icons';
+	import ColorPicker from '#lib/components/color-picker.svelte';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import IconTooltip from './icon-tooltip.svelte';
 
 	let { layer }: { layer: ImageEditorLayer } = $props();
 	const editor = useImageEditor();
@@ -165,6 +166,16 @@
 		return m.image_editor_blend_normal();
 	}
 
+	function blendHint(mode: ImageEditorBlendMode): string {
+		if (mode === 'multiply') return m.image_editor_blend_multiply_hint();
+		if (mode === 'screen') return m.image_editor_blend_screen_hint();
+		if (mode === 'overlay') return m.image_editor_blend_overlay_hint();
+		if (mode === 'darken') return m.image_editor_blend_darken_hint();
+		if (mode === 'lighten') return m.image_editor_blend_lighten_hint();
+		if (mode === 'soft_light') return m.image_editor_blend_soft_light_hint();
+		return '';
+	}
+
 	const blendModes: ImageEditorBlendMode[] = [
 		'normal',
 		'multiply',
@@ -178,31 +189,30 @@
 
 {#snippet shadowEditor(kind: ShadowKind, label: string)}
 	{@const shadow = shadowFor(kind)}
+	{@const actionLabel = shadow
+		? kind === 'drop_shadow'
+			? m.image_editor_remove_drop_shadow()
+			: m.image_editor_remove_inner_shadow()
+		: kind === 'drop_shadow'
+			? m.image_editor_add_drop_shadow()
+			: m.image_editor_add_inner_shadow()}
 	<div class="rounded-md border">
 		<div class="flex min-h-8 items-center gap-2 px-2">
 			<span class="min-w-0 flex-1 text-xs font-medium">{label}</span>
-			<Button
-				variant={shadow ? 'secondary' : 'ghost'}
-				size="icon-xs"
-				disabled={!editor.canEdit || layerLocked}
-				onclick={() => toggleShadow(kind)}
-				aria-label={shadow
-					? kind === 'drop_shadow'
-						? m.image_editor_remove_drop_shadow()
-						: m.image_editor_remove_inner_shadow()
-					: kind === 'drop_shadow'
-						? m.image_editor_add_drop_shadow()
-						: m.image_editor_add_inner_shadow()}
-				title={shadow
-					? kind === 'drop_shadow'
-						? m.image_editor_remove_drop_shadow()
-						: m.image_editor_remove_inner_shadow()
-					: kind === 'drop_shadow'
-						? m.image_editor_add_drop_shadow()
-						: m.image_editor_add_inner_shadow()}
-			>
-				<ThemeIcon role={shadow ? 'remove' : 'add'} />
-			</Button>
+			<IconTooltip label={actionLabel}>
+				{#snippet trigger(props)}
+					<Button
+						{...props}
+						variant={shadow ? 'secondary' : 'ghost'}
+						size="icon-xs"
+						disabled={!editor.canEdit || layerLocked}
+						onclick={() => toggleShadow(kind)}
+						aria-label={actionLabel}
+					>
+						<ThemeIcon role={shadow ? 'remove' : 'add'} />
+					</Button>
+				{/snippet}
+			</IconTooltip>
 		</div>
 		{#if shadow}
 			<div class="space-y-3 border-t p-2">
@@ -297,7 +307,7 @@
 			<button
 				{...props}
 				type="button"
-				class="flex min-h-7 w-full items-center gap-2 rounded-md px-2 text-left text-xs font-semibold hover:bg-muted"
+				class="flex min-h-7 w-full items-center gap-2 rounded-md px-2 text-start text-xs font-semibold hover:bg-muted"
 			>
 				<span class="min-w-0 flex-1">{m.image_editor_effects()}</span>
 				{#if activeEffectCount > 0}
@@ -321,7 +331,11 @@
 				ariaLabel={m.image_editor_blend_mode()}
 				disabled={!editor.canEdit || layerLocked}
 				onValueChange={(value) => setBlendMode(value as ImageEditorBlendMode)}
-				options={blendModes.map((mode) => ({ value: mode, label: blendLabel(mode) }))}
+				options={blendModes.map((mode) => ({
+					value: mode,
+					label: blendLabel(mode),
+					hint: blendHint(mode)
+				}))}
 				class="h-7 w-full"
 			/>
 		</label>
@@ -331,16 +345,22 @@
 			<div class="rounded-md border" data-testid="image-editor-layer-border">
 				<div class="flex min-h-8 items-center gap-2 px-2">
 					<span class="min-w-0 flex-1 text-xs font-medium">{m.image_editor_border()}</span>
-					<Button
-						variant={stroke ? 'secondary' : 'ghost'}
-						size="icon-xs"
-						disabled={!editor.canEdit || layerLocked}
-						onclick={toggleStroke}
-						aria-label={stroke ? m.image_editor_remove_border() : m.image_editor_add_border()}
-						title={stroke ? m.image_editor_remove_border() : m.image_editor_add_border()}
+					<IconTooltip
+						label={stroke ? m.image_editor_remove_border() : m.image_editor_add_border()}
 					>
-						<ThemeIcon role={stroke ? 'remove' : 'add'} />
-					</Button>
+						{#snippet trigger(props)}
+							<Button
+								{...props}
+								variant={stroke ? 'secondary' : 'ghost'}
+								size="icon-xs"
+								disabled={!editor.canEdit || layerLocked}
+								onclick={toggleStroke}
+								aria-label={stroke ? m.image_editor_remove_border() : m.image_editor_add_border()}
+							>
+								<ThemeIcon role={stroke ? 'remove' : 'add'} />
+							</Button>
+						{/snippet}
+					</IconTooltip>
 				</div>
 				{#if stroke}
 					<div class="space-y-3 border-t p-2">

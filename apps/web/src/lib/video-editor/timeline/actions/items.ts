@@ -1,4 +1,3 @@
-import { calculateTrimSourceUpdate } from '../utils/trim-utils';
 import { sliceClipFades } from '../../media/clip-fades';
 /**
  * Timeline item edit actions. Every public action runs inside `execute`
@@ -14,7 +13,7 @@ import type {
 	SpeedRampPoint,
 	TextStylePresetId,
 	TimelineItem
-} from '$lib/video-editor/project/types';
+} from '#lib/video-editor/project/types.ts';
 import { timelineStore } from '../stores/timeline-store.svelte';
 import { detachTransformChildrenForRemoval } from './transform-parenting';
 import { editorSession } from '../../editor.svelte';
@@ -27,12 +26,16 @@ import {
 	getSynchronizedLinkedCounterpartPair
 } from '../utils/linked-items';
 import { pruneInvalidTransitions, pruneOrphanedTransitions } from './transitions.svelte';
-import { propagateRemovedIntervalsToSyncLockedTracks } from './sync-lock-ripple';
+import {
+	propagateRemovedIntervalsToSyncLockedTracks,
+	syncLockCutsForRemovedIntervals,
+	type SyncLockCut
+} from './sync-lock-ripple';
 import { isTrackSyncLockEnabled } from '../utils/track-sync-lock';
 import { transitionsStore } from './transitions-store.svelte';
 import { snapshotTimelineState } from '../utils/state-snapshot.svelte';
 import { canJoinMultipleItems, joinedTimelineItem } from '../join-items';
-import { clonePropertyRuntime } from './property-runtime';
+import { cloneTransformParent } from '../clone-transform-parent';
 import { hasPathVertexKeyframes } from '../path-vertex-keyframes';
 import { effectiveMediaTracks, isTrackEffectivelyLocked } from '../utils/track-groups';
 import { sequenceStore } from '../../sequences/sequence-store.svelte';
@@ -54,11 +57,7 @@ import {
 	buildTextStylePresetTemplate,
 	type TextStylePresetCopy
 } from '../../typography/text-style-presets';
-import {
-	shiftSpeedRampSourceFrames,
-	timelineOffsetToSourceFrame,
-	variableSpeedDurationInFrames
-} from '../source-time-map';
+import { timelineOffsetToSourceFrame, variableSpeedDurationInFrames } from '../source-time-map';
 
 export function addItems(newItems: TimelineItem[]): void {
 	execute('ADD_ITEMS', () => {
@@ -82,8 +81,7 @@ export function addTextItem(label: string): string {
 			itemType: 'text',
 			stacking: 'top',
 			from,
-			durationInFrames,
-			label
+			durationInFrames
 		});
 		const id = crypto.randomUUID();
 		timelineStore._addItem({
@@ -119,7 +117,6 @@ export function addTextItemAtFrame(
 			stacking: 'top',
 			from: frame,
 			durationInFrames,
-			label,
 			preferredTrackId
 		});
 		const id = crypto.randomUUID();
@@ -157,7 +154,6 @@ export function addTextTemplateItem(
 			stacking: 'top',
 			from,
 			durationInFrames,
-			label: copy.label,
 			preferredTrackId: placement.preferredTrackId
 		});
 		const projectWidth = sequenceStore.activeWidth;
@@ -184,13 +180,27 @@ export function addTextTemplateItem(
 }
 
 /** Add a non-rendering transform controller that can parent visual layers. */
+/**
+ * Adds an invisible controller spanning the sequence on the top visual track.
+ * Clips parented to it follow its position, scale and rotation.
+ */
 export function addTransformController(label: string): string {
 	return execute('ADD_TRANSFORM_CONTROLLER', () => {
-		const topVisualTrack = effectiveMediaTracks(timelineStore.tracks)
-			.filter((track) => track.kind !== 'audio' && !track.locked)
-			.toSorted((left, right) => left.order - right.order)[0];
-		if (!topVisualTrack) throw new Error('An unlocked visual track is required.');
-
+		if (
+			!effectiveMediaTracks(timelineStore.tracks).some(
+				(track) => track.kind !== 'audio' && !track.locked
+			)
+		) {
+			throw new Error('An unlocked visual track is required.');
+		}
+		const durationInFrames = Math.max(timelineStore.fps, timelineStore.maxItemEndFrame);
+		const track = ensureOpenTrackForRange({
+			kind: 'video',
+			itemType: 'controller',
+			stacking: 'top',
+			from: 0,
+			durationInFrames
+		});
 		const id = crypto.randomUUID();
 		const size = Math.max(
 			80,
@@ -198,9 +208,9 @@ export function addTransformController(label: string): string {
 		);
 		timelineStore._addItem({
 			id,
-			trackId: topVisualTrack.id,
+			trackId: track.id,
 			from: 0,
-			durationInFrames: Math.max(timelineStore.fps, timelineStore.maxItemEndFrame),
+			durationInFrames,
 			label,
 			type: 'controller',
 			transform: {
@@ -259,9 +269,9 @@ export function addShapeItem(
 		const targetTrack = ensureOpenTrackForRange({
 			kind: 'video',
 			itemType: 'shape',
+			stacking: 'top',
 			from,
 			durationInFrames,
-			label,
 			preferredTrackId: placement.preferredTrackId
 		});
 		const id = crypto.randomUUID();
@@ -314,10 +324,12 @@ export function addAdjustmentLayer(label: string, options: AddAdjustmentLayerOpt
 			.filter((track) => track.kind !== 'audio')
 			.toSorted((left, right) => left.order - right.order);
 		const editableVisualTracks = visualTracks.filter((track) => !track.locked);
+		const preferredVisualTrack = options.preferredTrackId
+			? editableVisualTracks.find((track) => track.id === options.preferredTrackId)
+			: undefined;
 		let topVisualTrack = options.sequenceColorGrade
 			? (visualTracks.find((track) => track.id === options.preferredTrackId) ?? visualTracks[0])
-			: (editableVisualTracks.find((track) => track.id === options.preferredTrackId) ??
-				editableVisualTracks[0]);
+			: (preferredVisualTrack ?? editableVisualTracks.find((track) => track.visible !== false));
 
 		const from = Math.max(0, Math.round(options.frame ?? timelineStore.currentFrame));
 		const durationInFrames = Math.max(
@@ -576,7 +588,7 @@ export function duplicateItems(
 			}
 			duplicates.push({
 				...snapshotTimelineState(item),
-				...clonePropertyRuntime(item, duplicateIdBySourceId),
+				...cloneTransformParent(item, duplicateIdBySourceId),
 				id: duplicateId,
 				originId: item.originId ?? item.id,
 				linkedGroupId: item.linkedGroupId ? linkedGroups.get(item.linkedGroupId) : undefined,
@@ -728,31 +740,6 @@ export function splitAtScenes(id: string, frames: number[]): number {
 	});
 }
 
-export function trimItemStart(id: string, newFrom: number, newSourceStart?: number): boolean {
-	return execute('TRIM_ITEM_START', () => {
-		const item = timelineStore.itemById.get(id);
-		if (!item) return false;
-		const delta = newFrom - item.from;
-		const nextDuration = item.durationInFrames - delta;
-		if (nextDuration <= 0 || delta < 0) return false;
-		const patch: Partial<TimelineItem> = {
-			...sliceClipFades(item, delta, item.durationInFrames, timelineStore.fps),
-			from: newFrom,
-			durationInFrames: nextDuration
-		};
-		if (item.type === 'image' || item.type === 'lottie')
-			Object.assign(
-				patch,
-				calculateTrimSourceUpdate(item, 'start', delta, nextDuration, timelineStore.fps)
-			);
-		if ((item.type === 'video' || item.type === 'audio') && newSourceStart !== undefined) {
-			patch.sourceStart = newSourceStart;
-		}
-		timelineStore._updateItems([{ id, patch }]);
-		return true;
-	});
-}
-
 export function trimItemEnd(id: string, newEnd: number, newSourceEnd?: number): boolean {
 	const item = timelineStore.itemById.get(id);
 	if (!item) return false;
@@ -773,14 +760,20 @@ export function trimItemEnd(id: string, newEnd: number, newSourceEnd?: number): 
 	});
 }
 
+/** Removed ids and what the ripple cut from clips on other, sync-locked tracks. */
+export interface RippleDeleteResult {
+	removed: string[];
+	syncLockCuts: SyncLockCut[];
+}
+
 /** Ripple delete selected ranges and close them across edited and sync-locked tracks. */
 export function rippleDeleteItems(
 	ids: string[],
 	expandLinked = timelineStore.linkedSelectionEnabled
-): string[] {
+): RippleDeleteResult {
 	const items = timelineStore.items;
 	const deletableIds = deletableItemIds(ids, expandLinked);
-	if (deletableIds.length === 0) return [];
+	if (deletableIds.length === 0) return { removed: [], syncLockCuts: [] };
 	const idsToDelete = new Set(deletableIds);
 	const removedItems = items.filter((item) => idsToDelete.has(item.id));
 	const remainingItems = items.filter((item) => !idsToDelete.has(item.id));
@@ -843,8 +836,14 @@ export function rippleDeleteItems(
 	const coveredSet = new Set(coveredExpanded);
 	const directRemoveIds = [...new Set([...deletableIds, ...coveredExpanded])];
 	const safeUpdates = updates.filter((update) => !coveredSet.has(update.id));
+	const syncLockCuts = syncLockCutsForRemovedIntervals({
+		items,
+		tracks: timelineStore.tracks,
+		editedTrackIds,
+		intervals: removedIntervals
+	});
 
-	return execute('RIPPLE_DELETE', () => {
+	const removed = execute('RIPPLE_DELETE', () => {
 		timelineStore._removeItems(directRemoveIds);
 		if (safeUpdates.length > 0) timelineStore._moveItems(safeUpdates);
 		const syncLockResult = propagateRemovedIntervalsToSyncLockedTracks({
@@ -854,6 +853,7 @@ export function rippleDeleteItems(
 		pruneInvalidTransitions();
 		return [...new Set([...directRemoveIds, ...syncLockResult.removedIds])];
 	});
+	return { removed, syncLockCuts: removed.length > 0 ? syncLockCuts : [] };
 }
 
 interface ResolvedTrackGapClosePlan extends TrackGapClosePlan {
@@ -1007,35 +1007,6 @@ export function toggleMarkerAtPlayhead(): void {
 	else addMarker(frame);
 }
 
-/**
- * Slip: shift an item's source window without moving it on the timeline.
- * Delta is clamped so the window stays inside the source material.
- */
-export function slipItem(id: string, deltaSourceFrames: number): void {
-	execute('SLIP_ITEM', () => {
-		const item = timelineStore.itemById.get(id);
-		if (!item || (item.type !== 'video' && item.type !== 'audio')) return;
-		const start = item.sourceStart ?? 0;
-		const end = item.sourceEnd ?? start + item.durationInFrames;
-		const limit = (item.sourceDuration ?? end) - (end - start);
-		const next = Math.min(Math.max(start + deltaSourceFrames, 0), Math.max(limit, 0));
-		const sourceDelta = next - start;
-		const patch: Partial<TimelineItem> = {
-			sourceStart: next,
-			sourceEnd: next + (end - start)
-		};
-		if (item.speedRamp?.length) {
-			patch.speedRamp = shiftSpeedRampSourceFrames(item.speedRamp, sourceDelta);
-		}
-		timelineStore._updateItems([
-			{
-				id,
-				patch
-			}
-		]);
-	});
-}
-
 function buildRateStretchUpdates(targets: readonly TimelineItem[], speed: number) {
 	return targets.map((candidate) => {
 		const sourceFps = candidate.sourceFps ?? timelineStore.fps;
@@ -1118,10 +1089,6 @@ export interface SetItemsSpeedResult {
 	changed: number;
 	locked: number;
 	noop: number;
-}
-
-export function setItemsSpeed(itemIds: string[], speed: number): SetItemsSpeedResult {
-	return execute('SET_ITEMS_SPEED', () => setItemsSpeedLive(itemIds, speed));
 }
 
 /** Apply a rate stretch during an inspector gesture without growing undo history. */
@@ -1354,11 +1321,14 @@ export function updateItemsSpeedPoint(
 			nextEasing === currentPoint.easing
 		)
 			continue;
-		const speedRamp = current.map((point) =>
-			point.id === pointId
-				? { ...point, sourceFrame: nextSourceFrame, speed: nextSpeed, easing: nextEasing }
-				: point
-		);
+		const speedRamp = current.map((point): SpeedRampPoint => {
+			if (point.id !== pointId) return point;
+			const moved = { ...point, sourceFrame: nextSourceFrame, speed: nextSpeed };
+			if (nextEasing === point.easing) return moved;
+			// A named curve replaces any custom curve parameters.
+			const { easingConfig: _custom, ...rest } = moved;
+			return { ...rest, easing: nextEasing };
+		});
 		updates.push({
 			id: candidate.id,
 			patch: speedRampUpdate(candidate, speedRamp)

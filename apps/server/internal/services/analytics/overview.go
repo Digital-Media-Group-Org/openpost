@@ -12,8 +12,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openpost/backend/internal/textutil"
+
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/platform"
+	"github.com/openpost/backend/internal/services/dataretention"
+	"github.com/uptrace/bun"
 )
 
 type MetricSummary struct {
@@ -23,13 +27,19 @@ type MetricSummary struct {
 }
 
 type Summary struct {
+	Visibility    MetricSummary `json:"visibility"`
 	Followers     MetricSummary `json:"followers"`
 	FollowerScope string        `json:"follower_scope" enum:"account_wide"`
 	Engagement    MetricSummary `json:"engagement"`
 	Views         MetricSummary `json:"views"`
 	Impressions   MetricSummary `json:"impressions"`
 	Reach         MetricSummary `json:"reach"`
-	Published     int           `json:"published"`
+	// Published counts published destination outputs (renditions where both
+	// the publication and the rendition are published), not publications.
+	// One publication delivered to three destinations contributes 3. Use
+	// Overview.PublicationTotal for the distinct-post count when reconciling
+	// with the Posts "Published" tab, which filters by publication status.
+	Published int `json:"published"`
 }
 
 type SeriesPoint struct {
@@ -38,6 +48,7 @@ type SeriesPoint struct {
 }
 
 type DailyBreakdownItem struct {
+	AccountID     string `json:"account_id,omitempty"`
 	Key           string `json:"key"`
 	Label         string `json:"label"`
 	Platform      string `json:"platform"`
@@ -52,6 +63,7 @@ type DailyBreakdownPoint struct {
 }
 
 type TrendSeries struct {
+	Visibility []DailyBreakdownPoint `json:"visibility"`
 	Followers  []DailyBreakdownPoint `json:"followers"`
 	Engagement []DailyBreakdownPoint `json:"engagement"`
 	Views      []DailyBreakdownPoint `json:"views"`
@@ -92,6 +104,7 @@ type ContentMeasurement struct {
 }
 
 type ContentOverview struct {
+	Visibility         *ContentVisibility                          `json:"visibility,omitempty"`
 	Reference          ContentReference                            `json:"reference"`
 	PublicationID      string                                      `json:"publication_id,omitempty"`
 	RenditionID        string                                      `json:"rendition_id,omitempty"`
@@ -118,6 +131,7 @@ type ContentOverview struct {
 }
 
 type PublicationOverview struct {
+	Visibility         MetricSummary            `json:"visibility"`
 	PublicationID      string                   `json:"publication_id"`
 	Title              string                   `json:"title"`
 	Excerpt            string                   `json:"excerpt"`
@@ -131,21 +145,35 @@ type PublicationOverview struct {
 }
 
 type Overview struct {
-	GeneratedAt           time.Time             `json:"generated_at"`
-	LastSyncedAt          time.Time             `json:"last_synced_at,omitempty"`
-	RangeDays             int                   `json:"range_days"`
-	Summary               Summary               `json:"summary"`
-	Accounts              []AccountOverview     `json:"accounts"`
-	FollowerSeries        []SeriesPoint         `json:"follower_series"`
-	Trends                TrendSeries           `json:"trends"`
-	Publications          []PublicationOverview `json:"publications"`
-	Content               []ContentOverview     `json:"content"`
-	Insights              []Insight             `json:"insights"`
-	AccountGrowthScope    string                `json:"account_growth_scope" enum:"account_wide"`
-	PublicationTotal      int                   `json:"publication_total"`
-	PublicationNextCursor string                `json:"publication_next_cursor,omitempty"`
-	ContentNextCursor     string                `json:"content_next_cursor,omitempty"`
-	ContentTotal          int                   `json:"content_total"`
+	VisibilityBreakdown []VisibilityBreakdown `json:"visibility_breakdown"`
+	Performance         []AccountPerformance  `json:"performance"`
+	Highlights          []ContentOverview     `json:"highlights"`
+	Takeaways           []Takeaway            `json:"takeaways"`
+	GeneratedAt         time.Time             `json:"generated_at"`
+	LastSyncedAt        time.Time             `json:"last_synced_at,omitempty"`
+	RangeDays           int                   `json:"range_days"`
+	RangeStart          time.Time             `json:"range_start,omitempty"`
+	RangeEnd            time.Time             `json:"range_end,omitempty"`
+	Summary             Summary               `json:"summary"`
+	Accounts            []AccountOverview     `json:"accounts"`
+	FollowerSeries      []SeriesPoint         `json:"follower_series"`
+	Trends              TrendSeries           `json:"trends"`
+	Publications        []PublicationOverview `json:"publications"`
+	Content             []ContentOverview     `json:"content"`
+	// ContentMetricKeys covers the complete filtered population, independent of pagination.
+	ContentMetricKeys  []string  `json:"content_metric_keys,omitempty"`
+	Insights           []Insight `json:"insights"`
+	AccountGrowthScope string    `json:"account_growth_scope" enum:"account_wide"`
+	// PublicationTotal is the distinct-post count behind Content: the number
+	// of publications with at least one published rendition in range. It is
+	// the field to compare against the Posts "Published" tab (after aligning
+	// date range and account scope); Summary.Published counts destinations.
+	PublicationTotal      int    `json:"publication_total"`
+	PublicationNextCursor string `json:"publication_next_cursor,omitempty"`
+	ContentNextCursor     string `json:"content_next_cursor,omitempty"`
+	// ContentTotal is the number of published destination outputs in range.
+	// It always equals Summary.Published for the same request.
+	ContentTotal int `json:"content_total"`
 }
 
 func (s *Service) Overview(ctx context.Context, workspaceID string, days int) (Overview, error) {
@@ -153,17 +181,25 @@ func (s *Service) Overview(ctx context.Context, workspaceID string, days int) (O
 }
 
 type OverviewOptions struct {
-	AccountID string
-	Sort      string
-	Cursor    string
-	Limit     int
+	From       string
+	To         string
+	AccountID  string
+	AccountIDs []string
+	Sort       string
+	Cursor     string
+	Limit      int
+	// Unpaged returns every matching content row in one pass, with no cursor.
+	// Exports use it so a large workspace is not recomputed once per page.
+	Unpaged bool
 }
 
 var ErrInvalidOverviewCursor = errors.New("invalid analytics overview cursor")
 
 func (s *Service) OverviewWithOptions(ctx context.Context, workspaceID string, days int, options OverviewOptions) (Overview, error) {
-	days = normalizeOverviewDays(days)
 	options = normalizeOverviewOptions(options)
+	if err := s.admitOverviewRead(ctx, workspaceID, days, options); err != nil {
+		return Overview{}, err
+	}
 	now := s.now()
 	if options.Cursor != "" {
 		cursor, err := s.decodeSignedOverviewCursor(workspaceID, options, days)
@@ -172,10 +208,18 @@ func (s *Service) OverviewWithOptions(ctx context.Context, workspaceID string, d
 		}
 		now = cursor.RangeEnd.UTC()
 	}
-	start := now.AddDate(0, 0, -days)
+	location, err := s.workspaceLocation(ctx, workspaceID)
+	if err != nil {
+		return Overview{}, err
+	}
+	start, end, err := s.overviewRange(ctx, workspaceID, days, options.From, options.To, now, location)
+	if err != nil {
+		return Overview{}, err
+	}
 	result := Overview{
-		GeneratedAt:        now,
-		RangeDays:          days,
+		GeneratedAt: now,
+		RangeDays:   days,
+		RangeStart:  start, RangeEnd: end,
 		AccountGrowthScope: "account_wide",
 		Summary:            Summary{FollowerScope: "account_wide"},
 		Accounts:           []AccountOverview{},
@@ -199,19 +243,21 @@ func (s *Service) OverviewWithOptions(ctx context.Context, workspaceID string, d
 		return Overview{}, err
 	}
 	result.LastSyncedAt = lastSyncedAt
-	history, err := s.loadAccountHistory(ctx, workspaceID, start)
+	history, err := s.loadFollowerHistory(ctx, workspaceID, start, end, location)
 	if err != nil {
 		return Overview{}, err
 	}
 
 	result.Accounts = s.buildAccountOverviews(activeAccounts, stateByID, history, &result.Summary)
-	result.FollowerSeries = combinedFollowerSeries(result.Accounts)
-	result.Trends.Followers = dailyFollowerTrend(result.Accounts, options.AccountID)
-	result.Trends.Engagement, result.Trends.Views, err = s.loadDailyContentTrends(ctx, workspaceID, start, options.AccountID)
+	selectedAccounts := filterOverviewAccounts(result.Accounts, options.AccountIDs)
+	result.Summary.Followers = selectedFollowerSummary(selectedAccounts)
+	result.FollowerSeries = combinedFollowerSeries(selectedAccounts)
+	result.Trends.Followers = dailyFollowerTrend(selectedAccounts)
+	result.Trends.Engagement, result.Trends.Views, result.Trends.Visibility, err = s.loadDailyContentTrends(ctx, workspaceID, start, end, options.AccountIDs, location)
 	if err != nil {
 		return Overview{}, err
 	}
-	allContent, err := s.loadManagedContent(ctx, workspaceID, start, options.AccountID, accountByID, now)
+	allContent, err := s.loadManagedContent(ctx, workspaceID, start, end, options.AccountIDs, accountByID, now)
 	if err != nil {
 		return Overview{}, err
 	}
@@ -219,21 +265,35 @@ func (s *Service) OverviewWithOptions(ctx context.Context, workspaceID string, d
 	if err != nil {
 		return Overview{}, err
 	}
-	result.Insights = buildOverviewInsights(insightContent, result.Accounts, options.AccountID, start, now)
+	result.Insights = buildOverviewInsights(insightContent, selectedAccounts, start, end)
+	projectContentVisibility(allContent)
+	result.VisibilityBreakdown = buildVisibilityBreakdown(allContent)
+	result.Performance = buildAccountPerformance(allContent, selectedAccounts)
+	result.Takeaways = buildTakeaways(insightContent, selectedAccounts)
 	orderContentOverviews(allContent, options.Sort)
+	result.Highlights = buildHighlights(allContent, options.Sort)
+	result.ContentMetricKeys = measuredContentMetrics(allContent)
 	result.ContentTotal = len(allContent)
 	result.PublicationTotal = uniquePublicationCount(allContent)
 	contentSummary := summarizeWholeAccountContent(allContent)
-	result.Summary = mergeOverviewContentSummary(result.Summary, contentSummary, result.Accounts, options.AccountID)
+	contentSummary.Followers = result.Summary.Followers
+	contentSummary.FollowerScope = "account_wide"
+	result.Summary = contentSummary
 
+	if options.Unpaged {
+		result.Content = allContent
+		result.Publications = buildPublicationOverviews(allContent)
+		return result, nil
+	}
 	populationRevision := overviewPopulationRevision(allContent)
 	offset, err := s.decodeOverviewOffset(workspaceID, options, days, len(allContent), populationRevision)
 	if err != nil {
 		return Overview{}, err
 	}
-	end := min(offset+options.Limit, len(allContent))
-	result.Content = allContent[offset:end]
+	endIndex := min(offset+options.Limit, len(allContent))
+	result.Content = allContent[offset:endIndex]
 	result.Publications = buildPublicationOverviews(result.Content)
+	applyPublicationVisibility(result.Publications, allContent)
 	nextCursor := s.encodeOverviewNextCursor(workspaceID, offset, len(result.Content), len(allContent), options, days, populationRevision, now)
 	result.ContentNextCursor = nextCursor
 	result.PublicationNextCursor = nextCursor
@@ -241,10 +301,14 @@ func (s *Service) OverviewWithOptions(ctx context.Context, workspaceID string, d
 }
 
 func normalizeOverviewOptions(options OverviewOptions) OverviewOptions {
-	options.AccountID = strings.TrimSpace(options.AccountID)
+	options.AccountIDs = normalizedOverviewAccountIDs(options.AccountID, options.AccountIDs)
+	options.AccountID = ""
+	if len(options.AccountIDs) == 1 {
+		options.AccountID = options.AccountIDs[0]
+	}
 	options.Sort = strings.ToLower(strings.TrimSpace(options.Sort))
 	switch options.Sort {
-	case "views", "newest":
+	case "views", "visibility", "newest":
 	default:
 		options.Sort = "engagement"
 	}
@@ -255,15 +319,6 @@ func normalizeOverviewOptions(options OverviewOptions) OverviewOptions {
 	}
 	options.Cursor = strings.TrimSpace(options.Cursor)
 	return options
-}
-
-func normalizeOverviewDays(days int) int {
-	switch days {
-	case 7, 30, 90:
-		return days
-	default:
-		return 30
-	}
 }
 
 func (s *Service) loadOverviewAccounts(
@@ -325,22 +380,43 @@ func (s *Service) loadOverviewStates(
 	return stateByID, lastSyncedAt, nil
 }
 
-func (s *Service) loadAccountHistory(
+// followerHistoryQuery keeps the last compatible follower count per account
+// and Workspace-local day. A follower count is compatible when the stored
+// value is an integer and its metadata says count/current_snapshot; rows
+// without metadata ({}) use the legacy meaning of "followers", which is the
+// same (see platform.LegacyAnalyticsMetricMetadata).
+const followerHistoryQuery = `
+SELECT DISTINCT ON (s.social_account_id, d.local_day)
+	s.social_account_id, to_char(d.local_day, 'YYYY-MM-DD') AS day, (s.metrics_json->>'followers')::bigint AS followers
+FROM analytics_account_snapshots AS s
+CROSS JOIN LATERAL (SELECT (s.captured_at AT TIME ZONE ?tz)::date AS local_day) AS d
+WHERE s.workspace_id = ?workspace AND s.captured_at >= ?start AND s.captured_at < ?end
+	AND jsonb_typeof(s.metrics_json->'followers') = 'number'
+	AND s.metrics_json->>'followers' ~ '^-{0,1}[0-9]{1,18}$'
+	AND (s.metric_metadata_json = '{}'::jsonb OR (
+		s.metric_metadata_json->'followers'->>'unit' = 'count'
+		AND s.metric_metadata_json->'followers'->>'aggregation' = 'current_snapshot'))
+ORDER BY s.social_account_id, d.local_day, s.captured_at DESC, s.id DESC`
+
+// loadFollowerHistory returns each account's daily follower series in
+// ascending local-day order.
+func (s *Service) loadFollowerHistory(
 	ctx context.Context,
 	workspaceID string,
-	start time.Time,
-) (map[string][]models.AnalyticsAccountSnapshot, error) {
-	var snapshots []models.AnalyticsAccountSnapshot
-	if err := s.db.NewSelect().
-		Model(&snapshots).
-		Where("workspace_id = ? AND captured_at >= ?", workspaceID, start).
-		Order("social_account_id ASC", "captured_at ASC").
-		Scan(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	start, end time.Time,
+	location *time.Location,
+) (map[string][]SeriesPoint, error) {
+	var rows []struct {
+		SocialAccountID string `bun:"social_account_id"`
+		Day             string `bun:"day"`
+		Followers       int64  `bun:"followers"`
+	}
+	if err := s.db.NewRaw(followerHistoryQuery, newTrendQueryArgs(workspaceID, start, end, nil, location)).Scan(ctx, &rows); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("list account analytics history: %w", err)
 	}
-	history := make(map[string][]models.AnalyticsAccountSnapshot)
-	for _, snapshot := range snapshots {
-		history[snapshot.SocialAccountID] = append(history[snapshot.SocialAccountID], snapshot)
+	history := make(map[string][]SeriesPoint)
+	for _, row := range rows {
+		history[row.SocialAccountID] = append(history[row.SocialAccountID], SeriesPoint{Date: row.Day, Value: row.Followers})
 	}
 	return history, nil
 }
@@ -348,13 +424,13 @@ func (s *Service) loadAccountHistory(
 func (s *Service) buildAccountOverviews(
 	accounts []models.SocialAccount,
 	stateByID map[string]models.AnalyticsSyncState,
-	history map[string][]models.AnalyticsAccountSnapshot,
+	history map[string][]SeriesPoint,
 	summary *Summary,
 ) []AccountOverview {
 	overviews := make([]AccountOverview, 0, len(accounts))
 	for _, account := range accounts {
 		overview := s.buildAccountOverview(account, stateByID[stateID(subjectAccount, account.ID)])
-		overview.FollowerSeries, overview.FollowerDelta = accountFollowerHistory(history[account.ID])
+		overview.FollowerSeries, overview.FollowerDelta = followerSeriesDelta(history[account.ID])
 		addFollowerSummary(&summary.Followers, overview)
 		overviews = append(overviews, overview)
 	}
@@ -503,7 +579,7 @@ func buildContentOverview(
 		PublicationID:      publication.ID,
 		RenditionID:        rendition.ID,
 		Title:              publication.Title,
-		Excerpt:            firstNonEmptyAnalyticsText(publication.SourceText, publication.SourceContent),
+		Excerpt:            textutil.FirstNonEmpty(publication.SourceText, publication.SourceContent),
 		ContentProfile:     rendition.Profile,
 		Platform:           rendition.Platform,
 		AccountID:          account.ID,
@@ -559,6 +635,7 @@ func buildPublicationOverviews(content []ContentOverview) []PublicationOverview 
 			order = append(order, item.PublicationID)
 		}
 		publication.Renditions = append(publication.Renditions, item)
+		addVisibility(&publication.Visibility, projectedVisibility(item))
 		compatible := compatibleContentValues(item.Metrics, item.MetricMetadata)
 		publication.Engagement += platform.EngagementTotal(compatible)
 		if platform.HasEngagementMetric(compatible) {
@@ -602,10 +679,13 @@ type overviewCursor struct {
 	WorkspaceID string    `json:"workspace_id"`
 	Offset      int       `json:"offset"`
 	AccountID   string    `json:"account_id"`
+	AccountIDs  []string  `json:"account_ids,omitempty"`
 	Sort        string    `json:"sort"`
 	Days        int       `json:"days"`
+	From        string    `json:"from,omitempty"`
+	To          string    `json:"to,omitempty"`
 	Revision    string    `json:"revision"`
-	RangeEnd    time.Time `json:"range_end"`
+	RangeEnd    time.Time `json:"range_end,omitempty"`
 }
 
 func overviewPopulationRevision(content []ContentOverview) string {
@@ -653,43 +733,9 @@ func combinedFollowerSeries(accounts []AccountOverview) []SeriesPoint {
 	return series
 }
 
-func firstNonEmptyAnalyticsText(values ...string) string {
-	for _, value := range values {
-		if value = strings.TrimSpace(value); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func accountFollowerHistory(snapshots []models.AnalyticsAccountSnapshot) ([]SeriesPoint, *int64) {
-	daily := make(map[string]int64)
-	order := make([]string, 0)
-	for _, snapshot := range snapshots {
-		values, metadata := decodeAnalyticsMetrics(
-			snapshot.MetricsJSON,
-			snapshot.MetricMetadataJSON,
-			platform.AnalyticsMetricSubjectAccount,
-			snapshot.Platform,
-		)
-		followers, ok := compatibleCountMetricValue(
-			values,
-			metadata,
-			platform.MetricFollowers,
-			platform.AnalyticsMetricAggregationCurrentSnapshot,
-		)
-		if !ok {
-			continue
-		}
-		date := snapshot.CapturedAt.UTC().Format("2006-01-02")
-		if _, exists := daily[date]; !exists {
-			order = append(order, date)
-		}
-		daily[date] = followers
-	}
-	points := make([]SeriesPoint, 0, len(order))
-	for _, date := range order {
-		points = append(points, SeriesPoint{Date: date, Value: daily[date]})
+func followerSeriesDelta(points []SeriesPoint) ([]SeriesPoint, *int64) {
+	if points == nil {
+		points = []SeriesPoint{}
 	}
 	if len(points) < 2 {
 		return points, nil
@@ -715,11 +761,17 @@ func addMeasuredSummary(summary *MetricSummary, values platform.AnalyticsValues,
 	summary.Measured++
 }
 
+// loadManagedContent returns one entry per published destination output in
+// range: it joins renditions to publications and requires both the
+// publication and the rendition to be published. A publication with three
+// successfully published destinations yields three entries; a failed
+// rendition yields none. Callers needing the post-level count use
+// uniquePublicationCount over the result (exposed as PublicationTotal).
 func (s *Service) loadManagedContent(
 	ctx context.Context,
 	workspaceID string,
-	start time.Time,
-	accountID string,
+	start, end time.Time,
+	accountIDs []string,
 	accountByID map[string]models.SocialAccount,
 	now time.Time,
 ) ([]ContentOverview, error) {
@@ -729,9 +781,10 @@ func (s *Service) loadManagedContent(
 		Where("publication.workspace_id = ?", workspaceID).
 		Where("publication.status = ?", models.PublicationStatusPublished).
 		Where("rendition.status = ?", models.RenditionStatusPublished).
-		Where("COALESCE(publication.actual_run_at, publication.updated_at) >= ?", start)
-	if accountID != "" {
-		query = query.Where("rendition.social_account_id = ?", accountID)
+		Where("COALESCE(publication.actual_run_at, publication.updated_at) >= ?", start).
+		Where("COALESCE(publication.actual_run_at, publication.updated_at) < ?", end)
+	if len(accountIDs) > 0 {
+		query = query.Where("rendition.social_account_id IN (?)", bun.List(accountIDs))
 	}
 	if err := query.Scan(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("load managed whole-account content: %w", err)
@@ -752,9 +805,13 @@ func (s *Service) loadManagedContent(
 	return buildContentOverviews(renditions, publicationByID, accountByID, states, now, &unused), nil
 }
 
+// summarizeWholeAccountContent sets Summary.Published to the number of
+// published destination outputs (len(content)), not the number of
+// publications. See loadManagedContent and Summary.Published.
 func summarizeWholeAccountContent(content []ContentOverview) Summary {
 	summary := Summary{Published: len(content)}
 	for _, item := range content {
+		addVisibility(&summary.Visibility, projectedVisibility(item))
 		compatible := compatibleContentValues(item.Metrics, item.MetricMetadata)
 		summary.Engagement.Value += platform.EngagementTotal(compatible)
 		if platform.HasEngagementMetric(compatible) {
@@ -780,7 +837,15 @@ func uniquePublicationCount(content []ContentOverview) int {
 func orderContentOverviews(content []ContentOverview, order string) {
 	sort.SliceStable(content, func(i, j int) bool {
 		left, right := content[i], content[j]
+		leftKnown, rightKnown := contentMetricKnown(left, order), contentMetricKnown(right, order)
+		if leftKnown != rightKnown {
+			return leftKnown
+		}
 		switch order {
+		case "visibility":
+			if left.Visibility != nil && right.Visibility != nil && left.Visibility.Value != right.Visibility.Value {
+				return left.Visibility.Value > right.Visibility.Value
+			}
 		case "newest":
 			if !left.PublishedAt.Equal(right.PublishedAt) {
 				return left.PublishedAt.After(right.PublishedAt)
@@ -833,4 +898,54 @@ func metricAvailability(status string, measured int) string {
 		return "pending"
 	}
 	return "unavailable"
+}
+
+func normalizedOverviewAccountIDs(accountID string, accountIDs []string) []string {
+	seen := map[string]bool{}
+	ids := make([]string, 0, len(accountIDs)+1)
+	for _, id := range append([]string{accountID}, accountIDs...) {
+		if id = strings.TrimSpace(id); id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func filterOverviewAccounts(accounts []AccountOverview, ids []string) []AccountOverview {
+	if len(ids) == 0 {
+		return accounts
+	}
+	selected := map[string]bool{}
+	for _, id := range ids {
+		selected[id] = true
+	}
+	result := make([]AccountOverview, 0, len(ids))
+	for _, account := range accounts {
+		if selected[account.ID] {
+			result = append(result, account)
+		}
+	}
+	return result
+}
+
+func selectedFollowerSummary(accounts []AccountOverview) MetricSummary {
+	result := MetricSummary{}
+	for _, account := range accounts {
+		addFollowerSummary(&result, account)
+	}
+	return result
+}
+
+// admitOverviewRead validates the requested read and removes expired provider
+// copies before they can enter a report or export projection.
+func (s *Service) admitOverviewRead(ctx context.Context, workspaceID string, days int, options OverviewOptions) error {
+	if err := ValidateRange(days, options.From, options.To); err != nil {
+		return err
+	}
+	if options.Unpaged && options.Cursor != "" {
+		return ErrInvalidOverviewCursor
+	}
+	return dataretention.PurgeYouTube(ctx, s.db, s.now(), workspaceID, "")
 }

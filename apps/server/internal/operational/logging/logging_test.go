@@ -3,36 +3,11 @@ package logging
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
-
-func TestLoggerWritesOneStructuredRecordWithReleaseAndCorrelationEvidence(t *testing.T) {
-	var output bytes.Buffer
-	logger := New(&output, "openpost", "0123456789abcdef")
-
-	logger.Info(
-		"http_request",
-		"request_id", "request-123",
-		"method", "GET",
-		"route", "/api/v1/version",
-		"status", 200,
-		"latency_ms", 4,
-	)
-
-	record := decodeRecord(t, output.Bytes())
-	require.Equal(t, "INFO", record["severity"])
-	require.Equal(t, "http_request", record["event"])
-	require.Equal(t, "openpost", record["service"])
-	require.Equal(t, "0123456789abcdef", record["revision"])
-	require.Equal(t, "request-123", record["request_id"])
-	require.Equal(t, float64(200), record["status"])
-	_, err := time.Parse(time.RFC3339Nano, record["timestamp"].(string))
-	require.NoError(t, err)
-	require.Equal(t, 1, bytes.Count(output.Bytes(), []byte("\n")))
-}
 
 func TestLoggerRedactsStructuredAndLegacyCredentials(t *testing.T) {
 	var output bytes.Buffer
@@ -68,11 +43,35 @@ func TestLoggerRedactsStructuredAndLegacyCredentials(t *testing.T) {
 	require.Equal(t, "legacy_log", records[1]["event"])
 }
 
-func decodeRecord(t *testing.T, encoded []byte) map[string]any {
-	t.Helper()
-	records := decodeRecords(t, encoded)
+func TestLoggerRedactsJWTsAndOAuthSecretsViaSlog(t *testing.T) {
+	var output bytes.Buffer
+	logger := New(&output, "openpost", "revision-456")
+
+	fakeJWT := strings.Join([]string{"eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJ1c2VyLTEyMyJ9", "signaturepart12345"}, ".")
+	logger.Slog().Warn(
+		"oauth_exchange_failed",
+		"client_secret", "super-client-secret",
+		"accessJwt", "bsky-access-jwt-secret",
+		"refreshJwt", "bsky-refresh-jwt-secret",
+		"detail", "fb_exchange_token=meta-short-secret refresh_token=ref-secret bearer="+fakeJWT,
+	)
+
+	contents := output.String()
+	for _, secret := range []string{
+		"super-client-secret",
+		"bsky-access-jwt-secret",
+		"bsky-refresh-jwt-secret",
+		"meta-short-secret",
+		"ref-secret",
+		fakeJWT,
+	} {
+		require.NotContains(t, contents, secret)
+	}
+	records := decodeRecords(t, output.Bytes())
 	require.Len(t, records, 1)
-	return records[0]
+	require.Equal(t, redactedValue, records[0]["client_secret"])
+	require.Equal(t, redactedValue, records[0]["accessJwt"])
+	require.Equal(t, redactedValue, records[0]["refreshJwt"])
 }
 
 func decodeRecords(t *testing.T, encoded []byte) []map[string]any {

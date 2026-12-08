@@ -1,7 +1,8 @@
 /** Embedded subtitle scanning, caching, source-time mapping, and insertion. */
 
+import { UserFacingError } from '#lib/errors.ts';
 import type { TimelineItem, TimelineTrack } from '../project/types';
-import { m } from '$lib/paraglide/messages';
+import { m } from '#lib/paraglide/messages.js';
 import { execute } from '../timeline/commands/command-store.svelte';
 import { timelineStore } from '../timeline/stores/timeline-store.svelte';
 import { effectiveMediaTracks, isTrackEffectivelyLocked } from '../timeline/utils/track-groups';
@@ -14,7 +15,7 @@ import {
 	type EmbeddedSubtitleScanOptions,
 	type EmbeddedSubtitleTrack
 } from './embedded-subtitles';
-import type { MediaMetadata } from './types';
+import type { MediaMetadata } from '@openpost/editor-shared/media';
 import {
 	getEmbeddedSubtitleCache,
 	saveEmbeddedSubtitleCache
@@ -29,6 +30,11 @@ export interface EmbeddedSubtitleScanResult {
 export interface EmbeddedSubtitleInsertOptions {
 	canvasWidth: number;
 	canvasHeight: number;
+	/**
+	 * Where the file's first frame lands when none of its clips are on the timeline. The cues
+	 * then become one caption layer from this frame, usually the playhead.
+	 */
+	standaloneFrame?: number;
 }
 
 export interface EmbeddedSubtitleInsertResult {
@@ -177,6 +183,13 @@ function buildSubtitleForClip(
 			importedAt: Date.now()
 		},
 		cues,
+		...embeddedSubtitleStyle(options)
+	};
+}
+
+/** Readable defaults for subtitles that come from the media file rather than a style preset. */
+function embeddedSubtitleStyle(options: EmbeddedSubtitleInsertOptions) {
+	return {
 		fontSize: Math.max(36, Math.round(options.canvasHeight * 0.045)),
 		fontFamily: 'Inter',
 		fontWeight: 600,
@@ -206,6 +219,45 @@ function buildSubtitleForClip(
 			rotation: 0,
 			opacity: 1
 		}
+	} satisfies Partial<TimelineItem>;
+}
+
+function buildStandaloneSubtitle(
+	media: MediaMetadata,
+	track: EmbeddedSubtitleTrack,
+	atFrame: number,
+	options: EmbeddedSubtitleInsertOptions
+): TimelineItem | null {
+	const fps = timelineStore.fps;
+	const cues = track.cues.flatMap((cue) => {
+		const startFrame = Math.max(0, atFrame + Math.round(cue.startSeconds * fps));
+		const endFrame = Math.max(startFrame + 1, atFrame + Math.round(cue.endSeconds * fps));
+		return endFrame > 0 ? [{ id: cue.id, startFrame, endFrame, text: cue.text }] : [];
+	});
+	if (cues.length === 0) return null;
+	const from = cues[0]!.startFrame;
+	const end = cues.reduce((maximum, cue) => Math.max(maximum, cue.endFrame), from + 1);
+	const id = crypto.randomUUID();
+	return {
+		id,
+		trackId: '',
+		from,
+		durationInFrames: end - from,
+		label: `${media.fileName} - ${track.name?.trim() || track.language || 'Subtitles'}`,
+		type: 'subtitle',
+		mediaId: media.id,
+		captionSource: {
+			type: 'embedded-subtitles',
+			mediaId: media.id,
+			clipId: id,
+			trackNumber: track.trackNumber,
+			language: track.language,
+			trackName: track.name,
+			codecId: track.codecId,
+			importedAt: Date.now()
+		},
+		cues,
+		...embeddedSubtitleStyle(options)
 	};
 }
 
@@ -274,11 +326,22 @@ export function insertEmbeddedSubtitleTrack(
 	);
 	const obsoleteItems = timelineStore.items.filter((item) => obsoleteIds.has(item.id));
 	if (obsoleteItems.some((item) => isTrackEffectivelyLocked(item.trackId, timelineStore.tracks))) {
-		throw new Error(m.video_editor_transcribe_unlock_existing());
+		throw new UserFacingError(m.video_editor_transcribe_unlock_existing());
 	}
-	const segments = clips
-		.map((clip) => buildSubtitleForClip(media, track, clip, options))
-		.filter((item): item is TimelineItem => item !== null);
+	const standalone =
+		clips.length === 0
+			? buildStandaloneSubtitle(
+					media,
+					track,
+					options.standaloneFrame ?? timelineStore.currentFrame,
+					options
+				)
+			: null;
+	const segments = standalone
+		? [standalone]
+		: clips
+				.map((clip) => buildSubtitleForClip(media, track, clip, options))
+				.filter((item): item is TimelineItem => item !== null);
 	if (segments.length === 0 && obsoleteIds.size === 0) {
 		return {
 			itemIds: [],

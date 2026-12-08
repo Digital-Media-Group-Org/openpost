@@ -10,9 +10,8 @@ import { gpuMediaJobScheduler } from '../../media/processing/gpu-media-job-sched
 import { sanitizeAiOutputFileNameSegment } from '../output-file-name';
 import type { GeneratedAudio, LocalGenerationProgress } from '../types';
 import { localAiRuntimeRegistry } from '../runtime-registry';
+import { ACE_STEP_HIGH_DOWNLOAD_BYTES, ACE_STEP_STANDARD_DOWNLOAD_BYTES } from '../model-manifest';
 
-export const ACE_STEP_STANDARD_DOWNLOAD_BYTES = 5_415_546_914;
-export const ACE_STEP_HIGH_DOWNLOAD_BYTES = 7_793_145_257;
 export const ACE_STEP_MIN_DURATION_SECONDS = 2;
 export const ACE_STEP_MAX_DURATION_SECONDS = 120;
 const ACE_STEP_MODEL_MIN_DURATION_SECONDS = 10;
@@ -50,7 +49,7 @@ export interface GeneratedMusic extends GeneratedAudio {
 	prompt: string;
 }
 
-export type AceStepRuntime = Pick<
+type AceStepRuntime = Pick<
 	AceStepWebGpu,
 	'generate' | 'subscribe' | 'cancel' | 'dispose' | 'listCachedModels' | 'clearCache'
 >;
@@ -102,7 +101,7 @@ function chunkId(bytes: Uint8Array, offset: number): string {
 }
 
 /** Trim a PCM or float WAV at a whole sample frame without decoding or changing its samples. */
-export async function trimGeneratedWav(blob: Blob, durationSeconds: number): Promise<Blob> {
+async function trimGeneratedWav(blob: Blob, durationSeconds: number): Promise<Blob> {
 	const bytes = new Uint8Array(await blob.arrayBuffer());
 	if (bytes.length < 44 || chunkId(bytes, 0) !== 'RIFF' || chunkId(bytes, 8) !== 'WAVE') {
 		throw new Error('ACE-Step returned an invalid WAV file.');
@@ -143,7 +142,7 @@ export async function trimGeneratedWav(blob: Blob, durationSeconds: number): Pro
 	return new Blob([output], { type: 'audio/wav' });
 }
 
-export class AceStepMusicService {
+class AceStepMusicService {
 	private runtime: AceStepRuntime | null = null;
 	private runtimePromise: Promise<AceStepRuntime> | null = null;
 	private generationTail: Promise<void> = Promise.resolve();

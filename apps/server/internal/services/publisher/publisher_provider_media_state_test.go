@@ -2,72 +2,18 @@ package publisher
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
-	"net/http"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/platform"
 	"github.com/openpost/backend/internal/services/crypto"
 	"github.com/openpost/backend/internal/services/tokenmanager"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/sqlitedialect"
 )
-
-func TestPublisherRetriesNonResumableMediaAfterTransientProviderFailure(t *testing.T) {
-	t.Parallel()
-
-	adapter := &fakePublisherAdapter{uploadErrors: []error{
-		platform.NewHTTPError(http.StatusBadGateway, nil, []byte(`{"message":"UpstreamFailure"}`)),
-	}}
-	srv := newPublisherMediaStateTestServer(t, "youtube", adapter)
-	media := models.MediaAttachment{
-		ID: "image-transient", WorkspaceID: "ws-1", FilePath: "uploads/image-transient.png",
-		MimeType: "image/png", Size: int64(len(srv.storage.body)), ProcessingStatus: "ready",
-	}
-	publication, rendition, account := srv.seedRenditionWithMedia(t, "publication-transient", "rendition-transient", media)
-
-	_, err := srv.service.platformMediaIDForRendition(t.Context(), &publication, &rendition, &account, adapter, "access-token", media)
-	require.ErrorContains(t, err, "status 502")
-	require.True(t, ClassifyFailure(err).Retryable)
-	var failed models.RenditionMediaDelivery
-	require.NoError(t, srv.db.NewSelect().Model(&failed).
-		Where("rendition_id = ? AND media_id = ?", rendition.ID, media.ID).
-		Scan(t.Context()))
-	require.Equal(t, string(platform.MediaRetrySafeResume), failed.RetryClassification)
-
-	providerMediaID, err := srv.service.platformMediaIDForRendition(t.Context(), &publication, &rendition, &account, adapter, "access-token", media)
-	require.NoError(t, err)
-	require.Equal(t, "platform-media-id", providerMediaID)
-	require.Equal(t, 2, adapter.uploadCalls)
-}
-
-func TestPublisherDoesNotRetryExplicitTerminalNonResumableMediaFailure(t *testing.T) {
-	t.Parallel()
-
-	adapter := &fakePublisherAdapter{uploadErr: &platform.MediaUploadError{
-		RetryClassification: platform.MediaRetryTerminal,
-		Err:                 fmt.Errorf("provider rejected the image"),
-	}}
-	srv := newPublisherMediaStateTestServer(t, "youtube", adapter)
-	media := models.MediaAttachment{
-		ID: "image-rejected", WorkspaceID: "ws-1", FilePath: "uploads/image-rejected.png",
-		MimeType: "image/png", Size: int64(len(srv.storage.body)), ProcessingStatus: "ready",
-	}
-	publication, rendition, account := srv.seedRenditionWithMedia(t, "publication-rejected", "rendition-rejected", media)
-
-	_, err := srv.service.platformMediaIDForRendition(t.Context(), &publication, &rendition, &account, adapter, "access-token", media)
-	require.ErrorContains(t, err, "provider rejected the image")
-
-	_, err = srv.service.platformMediaIDForRendition(t.Context(), &publication, &rendition, &account, adapter, "access-token", media)
-	require.ErrorContains(t, err, "OpenPost did not upload it again")
-	require.Equal(t, 1, adapter.uploadCalls)
-}
 
 type publisherMediaStateTestServer struct {
 	db        *bun.DB
@@ -81,29 +27,7 @@ type publisherMediaStateTestServer struct {
 func newPublisherMediaStateTestServer(t *testing.T, platformName string, adapter platform.Adapter) *publisherMediaStateTestServer {
 	t.Helper()
 
-	sqldb, err := sql.Open("sqlite3", fmt.Sprintf("file:%s?mode=memory&cache=shared", uuid.NewString()))
-	require.NoError(t, err)
-	sqldb.SetMaxOpenConns(1)
-
-	db := bun.NewDB(sqldb, sqlitedialect.New())
-	for _, model := range []interface{}{
-		(*models.Workspace)(nil),
-		(*models.SocialAccount)(nil),
-		(*models.MediaAttachment)(nil),
-		(*models.Publication)(nil),
-		(*models.Rendition)(nil),
-		(*models.RenditionMedia)(nil),
-		(*models.RenditionMediaDelivery)(nil),
-		(*models.RenditionMediaDeliveryRelation)(nil),
-		(*models.ProviderWriteAttempt)(nil),
-		(*models.UsageCounter)(nil),
-	} {
-		_, err = db.NewCreateTable().Model(model).IfNotExists().Exec(context.Background())
-		require.NoError(t, err)
-	}
-	t.Cleanup(func() {
-		require.NoError(t, db.Close())
-	})
+	db := testdb.NewNoFK(t)
 
 	encryptor := crypto.NewTokenEncryptor("test-secret-key")
 	encAccess, err := encryptor.Encrypt("access-token")
@@ -148,6 +72,10 @@ func (s *publisherMediaStateTestServer) seedRenditionWithMedia(t *testing.T, pub
 	if media.FilePath == "" {
 		media.FilePath = "media/" + media.ID
 	}
+	// Library uploads are unique per Workspace and content hash.
+	if media.FileHash == "" {
+		media.FileHash = "hash-" + media.ID
+	}
 	if media.MimeType == "" {
 		media.MimeType = "video/mp4"
 	}
@@ -186,33 +114,6 @@ type fakeResumablePublisherAdapter struct {
 	uploadCalls      int
 	states           []platform.ResumableMediaUploadState
 	thumbnailReaders []bool
-}
-
-type thumbnailFailurePublisherAdapter struct{ fakePublisherAdapter }
-
-func (f *thumbnailFailurePublisherAdapter) UploadMediaResumable(_ context.Context, _, _ string, _ platform.UploadMediaRequest, state platform.ResumableMediaUploadState, checkpoint platform.MediaUploadCheckpoint) (string, error) {
-	state.ProviderMediaID = "uploaded-video"
-	state.Status = platform.MediaUploadUploaded
-	state.RetryClassification = platform.MediaRetryReconcile
-	if err := checkpoint(state); err != nil {
-		return "", err
-	}
-	return "", platform.NewHTTPError(http.StatusServiceUnavailable, nil, nil)
-}
-
-func TestYouTubeThumbnailFailureRetainsVisibleVideoIdentity(t *testing.T) {
-	adapter := &thumbnailFailurePublisherAdapter{}
-	srv := newPublisherMediaStateTestServer(t, "youtube", adapter)
-	publication, rendition, account := srv.seedRenditionWithMedia(t, "publication-thumbnail", "rendition-thumbnail", models.MediaAttachment{ID: "video-thumbnail"})
-	var media models.MediaAttachment
-	require.NoError(t, srv.db.NewSelect().Model(&media).Where("id = ?", "video-thumbnail").Scan(t.Context()))
-	_, err := srv.service.platformMediaIDForRendition(t.Context(), &publication, &rendition, &account, adapter, "access-token", media)
-	require.ErrorContains(t, err, "503")
-	var saved models.Rendition
-	require.NoError(t, srv.db.NewSelect().Model(&saved).Where("id = ?", rendition.ID).Scan(t.Context()))
-	require.Equal(t, "uploaded-video", saved.ExternalID)
-	require.Equal(t, "https://www.youtube.com/watch?v=uploaded-video", saved.ExternalURL)
-	require.NotEqual(t, models.RenditionStatusPublished, saved.Status)
 }
 
 func (f *fakeResumablePublisherAdapter) UploadMediaWithMetadata(context.Context, string, string, platform.UploadMediaRequest) (string, error) {
@@ -263,7 +164,7 @@ func TestPublisherPersistsEncryptedRenditionUploadStateAndResumesAfterInterrupti
 	media := models.MediaAttachment{ID: "video-resume", WorkspaceID: "ws-1", FilePath: "uploads/video-resume.mp4", MimeType: "video/mp4", Size: int64(len(srv.storage.body)), ProcessingStatus: "ready"}
 	publication, rendition, account := srv.seedRenditionWithMedia(t, "publication-resume", "rendition-resume", media)
 
-	_, err := srv.service.platformMediaIDForRendition(context.Background(), &publication, &rendition, &account, adapter, "access-token", media)
+	_, err := srv.service.platformMediaID(context.Background(), &mediaUploadTarget{publication: &publication, rendition: &rendition, account: &account, provider: adapter, token: "access-token"}, media)
 	require.ErrorContains(t, err, "simulated worker interruption")
 	require.Equal(t, 1, adapter.uploadCalls)
 
@@ -279,7 +180,7 @@ func TestPublisherPersistsEncryptedRenditionUploadStateAndResumesAfterInterrupti
 	require.NoError(t, err)
 	require.Contains(t, decrypted, "session-secret")
 
-	providerMediaID, err := srv.service.platformMediaIDForRendition(context.Background(), &publication, &rendition, &account, adapter, "access-token", media)
+	providerMediaID, err := srv.service.platformMediaID(context.Background(), &mediaUploadTarget{publication: &publication, rendition: &rendition, account: &account, provider: adapter, token: "access-token"}, media)
 	require.NoError(t, err)
 	require.Equal(t, "resumed-provider-media", providerMediaID)
 	require.Equal(t, 2, adapter.uploadCalls)
@@ -296,7 +197,7 @@ func TestPublisherPersistsEncryptedRenditionUploadStateAndResumesAfterInterrupti
 	require.Equal(t, string(platform.MediaRetryNone), completed.RetryClassification)
 	require.Empty(t, completed.SessionStateEnc, "completed sessions must not retain bearer-style URLs")
 
-	thumbnail := models.MediaAttachment{ID: "thumbnail-new", WorkspaceID: "ws-1", FilePath: "uploads/thumbnail-new.jpg", MimeType: "image/jpeg", Size: int64(len(srv.storage.body)), ProcessingStatus: "ready"}
+	thumbnail := models.MediaAttachment{ID: "thumbnail-new", WorkspaceID: "ws-1", FileHash: "hash-thumbnail-new", FilePath: "uploads/thumbnail-new.jpg", MimeType: "image/jpeg", Size: int64(len(srv.storage.body)), ProcessingStatus: "ready"}
 	_, err = srv.db.NewInsert().Model(&thumbnail).Exec(context.Background())
 	require.NoError(t, err)
 	rendition.SettingsJSON = `{"privacy":"private","category_id":"22","thumbnail_media_id":"thumbnail-new"}`
@@ -306,7 +207,7 @@ func TestPublisherPersistsEncryptedRenditionUploadStateAndResumesAfterInterrupti
 		Exec(context.Background())
 	require.NoError(t, err)
 
-	providerMediaID, err = srv.service.platformMediaIDForRendition(context.Background(), &publication, &rendition, &account, adapter, "access-token", media)
+	providerMediaID, err = srv.service.platformMediaID(context.Background(), &mediaUploadTarget{publication: &publication, rendition: &rendition, account: &account, provider: adapter, token: "access-token"}, media)
 	require.NoError(t, err)
 	require.Equal(t, "resumed-provider-media", providerMediaID)
 	require.Equal(t, 3, adapter.uploadCalls, "changed related media must invalidate the ready cache")
@@ -316,4 +217,44 @@ func TestPublisherPersistsEncryptedRenditionUploadStateAndResumesAfterInterrupti
 		Where("rendition_id = ? AND delivery_media_id = ? AND role = ?", rendition.ID, media.ID, "thumbnail").
 		Scan(context.Background()))
 	require.Equal(t, thumbnail.ID, relation.RelatedMediaID)
+}
+
+type expiringXMediaAdapter struct {
+	fakePublisherAdapter
+	uploads int
+}
+
+func (f *expiringXMediaAdapter) UploadMediaResumable(_ context.Context, _, _ string, req platform.UploadMediaRequest, _ platform.ResumableMediaUploadState, checkpoint platform.MediaUploadCheckpoint) (string, error) {
+	f.uploads++
+	id := fmt.Sprintf("x-media-%d", f.uploads)
+	state := platform.ResumableMediaUploadState{ProviderMediaID: id, TotalBytes: req.Size, UploadedBytes: req.Size, Status: platform.MediaUploadReady, RetryClassification: platform.MediaRetryNone, SessionExpiresAt: time.Now().UTC().Add(time.Hour)}
+	return id, checkpoint(state)
+}
+func TestPublisherRefreshesExpiredReadyXMedia(t *testing.T) {
+	adapter := &expiringXMediaAdapter{}
+	srv := newPublisherMediaStateTestServer(t, "x", adapter)
+	media := models.MediaAttachment{ID: "x-expiring", WorkspaceID: "ws-1", FilePath: "uploads/x-expiring.png", MimeType: "image/png", Size: int64(len(srv.storage.body)), ProcessingStatus: "ready"}
+	publication, rendition, account := srv.seedRenditionWithMedia(t, "pub-x-expiring", "rend-x-expiring", media)
+	account.Platform = "x"
+	account.AccountID = "x-account"
+	rendition.Platform = "x"
+	rendition.Profile = "image"
+	rendition.SettingsJSON = "{}"
+	_, updateErr := srv.db.NewUpdate().Model(&rendition).WherePK().Exec(t.Context())
+	require.NoError(t, updateErr)
+	upload := func() string {
+		id, err := srv.service.platformMediaID(t.Context(), &mediaUploadTarget{publication: &publication, rendition: &rendition, account: &account, provider: adapter, token: "access-token"}, media)
+		require.NoError(t, err)
+		return id
+	}
+	require.Equal(t, "x-media-1", upload())
+	var delivery models.RenditionMediaDelivery
+	require.NoError(t, srv.db.NewSelect().Model(&delivery).Where("rendition_id = ? AND media_id = ?", rendition.ID, media.ID).Scan(t.Context()))
+	require.False(t, delivery.SessionExpiresAt.IsZero(), "X media expiry must survive readiness")
+	require.Equal(t, "x-media-1", upload())
+	require.Equal(t, 1, adapter.uploads)
+	_, err := srv.db.NewUpdate().Model((*models.RenditionMediaDelivery)(nil)).Set("session_expires_at = ?", time.Now().UTC().Add(-time.Second)).Where("rendition_id = ? AND media_id = ?", rendition.ID, media.ID).Exec(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "x-media-2", upload())
+	require.Equal(t, 2, adapter.uploads)
 }

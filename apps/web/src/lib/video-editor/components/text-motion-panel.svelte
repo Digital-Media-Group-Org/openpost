@@ -1,24 +1,27 @@
 <script lang="ts">
-	import AppSelect from '$lib/components/app-select.svelte';
-	import { Disclosure as EditorDisclosure } from '$lib/components/editor-density';
-	import { Slider } from '$lib/components/ui/slider';
-	import { m } from '$lib/paraglide/messages';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import {
+		Disclosure as EditorDisclosure,
+		SliderRow
+	} from '#lib/components/editor-density/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	import type {
 		TextMotionEffect,
 		TextMotionOrder,
 		TextMotionPresetId,
 		TextMotionSlot,
 		TextMotionUnit
-	} from '$lib/video-editor/project/types';
-	import type { TimelineSnapshot } from '$lib/video-editor/timeline/commands/types';
+	} from '#lib/video-editor/project/types.ts';
+	import type { TimelineSnapshot } from '#lib/video-editor/timeline/commands/types.ts';
 	import {
 		createTextMotionEffect,
 		getTextMotionPreset,
 		TEXT_MOTION_IN_PRESETS,
 		TEXT_MOTION_LOOP_PRESETS,
 		TEXT_MOTION_OUT_PRESETS
-	} from '$lib/video-editor/timeline/text-motion-presets';
-	import type { TextMotionPreset } from '$lib/video-editor/timeline/text-motion-types';
+	} from '#lib/video-editor/timeline/text-motion-presets.ts';
+	import type { TextMotionPreset } from '#lib/video-editor/timeline/text-motion-types.ts';
 	import {
 		applyTextMotionToItems,
 		beginTextMotionEdit,
@@ -26,13 +29,13 @@
 		removeTextMotionFromItems,
 		updateTextMotionLive,
 		type TextMotionEffectUpdate
-	} from '$lib/video-editor/timeline/actions/text-motion';
-	import { setCurrentFrame } from '$lib/video-editor/timeline/actions/items';
+	} from '#lib/video-editor/timeline/actions/text-motion.ts';
+	import { setCurrentFrame } from '#lib/video-editor/timeline/actions/items.ts';
 	import {
 		getMaxOffsetFrames,
 		getTextMotionTimelineBands
-	} from '$lib/video-editor/timeline/text-motion-timeline';
-	import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
+	} from '#lib/video-editor/timeline/text-motion-timeline.ts';
+	import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
 
 	let {
 		itemId,
@@ -149,9 +152,13 @@
 
 {#if selectedTextItems.length > 0}
 	<section class="text-motion-panel" aria-labelledby="text-motion-title">
-		<header title={m.video_editor_text_motion_description()}>
+		<header>
 			<div>
-				<h2 id="text-motion-title">{m.video_editor_text_motion_title()}</h2>
+				<Tip label={m.video_editor_text_motion_description()}>
+					{#snippet trigger(props)}
+						<h2 {...props} id="text-motion-title">{m.video_editor_text_motion_title()}</h2>
+					{/snippet}
+				</Tip>
 			</div>
 			<span>{m.video_editor_motion_selected({ count: String(selectedTextItems.length) })}</span>
 		</header>
@@ -161,83 +168,98 @@
 				<ul>
 					{#each appliedBands as band (band.slot)}
 						<li>
-							<button
-								type="button"
-								aria-label={m.video_editor_text_motion_seek_band({ name: slotLabels[band.slot] })}
-								title={m.video_editor_text_motion_seek_band({ name: slotLabels[band.slot] })}
-								onclick={() => seekToBand(band.slot)}
-								>{slotLabels[band.slot]} · {presetLabels[band.presetId]} · {band.durationFrames}f{#if band.offsetFrames}
-									· +{band.offsetFrames}f{/if}</button
-							>
+							<Tip label={m.video_editor_text_motion_seek_band({ name: slotLabels[band.slot] })}>
+								{#snippet trigger(props)}
+									<button
+										{...props}
+										type="button"
+										aria-label={m.video_editor_text_motion_seek_band({
+											name: slotLabels[band.slot]
+										})}
+										onclick={() => seekToBand(band.slot)}
+										>{slotLabels[band.slot]} · {presetLabels[band.presetId]} · {band.durationFrames}f{#if band.offsetFrames}
+											· +{band.offsetFrames}f{/if}</button
+									>
+								{/snippet}
+							</Tip>
 						</li>
 					{/each}
 				</ul>
 			</div>
 		{/if}
-		{#each slots as slot}
+		{#each slots as slot (slot)}
 			{@const effect = activeEffect(slot)}
 			<div class="slot-row" data-slot={slot}>
-				<h3>{slotLabels[slot]}</h3>
-				{#if effect}
-					<div class="controls">
-						<label
-							><span
-								>{m.video_editor_text_motion_duration()}
-								<output>{effect.durationFrames}f</output></span
-							><Slider
-								min={1}
-								max={90}
-								step={1}
-								value={effect.durationFrames}
-								ariaLabel={m.video_editor_text_motion_duration()}
-								onValueChange={(value) => liveEdit(slot, { durationFrames: value })}
-								onValueCommit={(value) => commitEdit(slot, { durationFrames: value })}
-							/></label
-						>
-						{#if slot !== 'loop'}
-							<label
-								><span
-									>{m.video_editor_text_motion_offset()}
-									<output>{effect.offsetFrames ?? 0}f</output></span
-								><Slider
-									min={0}
-									max={Math.max(0, maxOffsetFor(slot))}
-									step={1}
-									value={effect.offsetFrames ?? 0}
-									ariaLabel={m.video_editor_text_motion_offset()}
-									onValueChange={(value) => liveEdit(slot, { offsetFrames: value })}
-									onValueCommit={(value) => commitEdit(slot, { offsetFrames: value })}
-								/></label
+				<EditorDisclosure
+					label={slotLabels[slot]}
+					summary={effect ? presetLabels[effect.presetId] : undefined}
+					class="rounded-md border border-[var(--video-editor-border)]"
+				>
+					<div class="preset-grid border-t border-[var(--video-editor-border)] p-1.5">
+						{#each catalog[slot] as preset (preset.id)}
+							{@const active = effect?.presetId === preset.id}
+							<button
+								type="button"
+								class:active
+								aria-pressed={active}
+								aria-label={active
+									? m.video_editor_text_motion_remove({ name: presetLabels[preset.id] })
+									: presetLabels[preset.id]}
+								onclick={() => togglePreset(slot, preset)}
+								>{presetLabels[preset.id]}{active ? ' ×' : ''}</button
 							>
-						{/if}
-						<label
-							><span
-								>{m.video_editor_text_motion_stagger()}
-								<output>{effect.staggerFrames}f</output></span
-							><Slider
+						{/each}
+					</div>
+				</EditorDisclosure>
+				{#if effect}
+					<div class="controls mt-1.5">
+						<SliderRow
+							label={m.video_editor_text_motion_duration()}
+							value={effect.durationFrames}
+							min={1}
+							max={90}
+							step={1}
+							precision={0}
+							suffix="f"
+							onValueChange={(value) => liveEdit(slot, { durationFrames: value })}
+							onValueCommit={(value) => commitEdit(slot, { durationFrames: value })}
+						/>
+						{#if slot !== 'loop'}
+							<SliderRow
+								label={m.video_editor_text_motion_offset()}
+								value={effect.offsetFrames ?? 0}
 								min={0}
-								max={30}
+								max={Math.max(0, maxOffsetFor(slot))}
 								step={1}
-								value={effect.staggerFrames}
-								ariaLabel={m.video_editor_text_motion_stagger()}
-								onValueChange={(value) => liveEdit(slot, { staggerFrames: value })}
-								onValueCommit={(value) => commitEdit(slot, { staggerFrames: value })}
-							/></label
-						>
-						<label
-							><span
-								>{m.video_editor_text_motion_intensity()}
-								<output>{Math.round(effect.intensity * 100)}%</output></span
-							><Slider
-								min={0}
-								max={2}
-								step={0.05}
-								value={effect.intensity}
-								ariaLabel={m.video_editor_text_motion_intensity()}
-								onValueChange={(value) => liveEdit(slot, { intensity: value })}
-								onValueCommit={(value) => commitEdit(slot, { intensity: value })}
-							/></label
-						>
+								precision={0}
+								suffix="f"
+								onValueChange={(value) => liveEdit(slot, { offsetFrames: value })}
+								onValueCommit={(value) => commitEdit(slot, { offsetFrames: value })}
+							/>
+						{/if}
+						<SliderRow
+							label={m.video_editor_text_motion_stagger()}
+							value={effect.staggerFrames}
+							min={0}
+							max={30}
+							step={1}
+							precision={0}
+							suffix="f"
+							onValueChange={(value) => liveEdit(slot, { staggerFrames: value })}
+							onValueCommit={(value) => commitEdit(slot, { staggerFrames: value })}
+						/>
+						<SliderRow
+							label={m.video_editor_text_motion_intensity()}
+							value={effect.intensity}
+							min={0}
+							max={2}
+							step={0.05}
+							precision={0}
+							displayScale={100}
+							suffix="%"
+							onValueChange={(value) => liveEdit(slot, { intensity: value })}
+							onValueCommit={(value) => commitEdit(slot, { intensity: value })}
+						/>
 						<div class="select-row">
 							<label
 								>{m.video_editor_text_motion_unit()}<AppSelect
@@ -260,27 +282,6 @@
 						</div>
 					</div>
 				{/if}
-				<EditorDisclosure
-					label={m.video_editor_motion_title()}
-					summary={effect ? presetLabels[effect.presetId] : undefined}
-					class="mt-1.5 rounded-md border border-[var(--video-editor-border)]"
-				>
-					<div class="preset-grid border-t border-[var(--video-editor-border)] p-1.5">
-						{#each catalog[slot] as preset}
-							{@const active = effect?.presetId === preset.id}
-							<button
-								type="button"
-								class:active
-								aria-pressed={active}
-								aria-label={active
-									? m.video_editor_text_motion_remove({ name: presetLabels[preset.id] })
-									: presetLabels[preset.id]}
-								onclick={() => togglePreset(slot, preset)}
-								>{presetLabels[preset.id]}{active ? ' ×' : ''}</button
-							>
-						{/each}
-					</div>
-				</EditorDisclosure>
 			</div>
 		{/each}
 	</section>
@@ -313,7 +314,7 @@
 		border-radius: 999px;
 		padding: 0.15rem 0.4rem;
 		color: var(--video-editor-muted);
-		font-size: 0.5625rem;
+		font-size: 0.75rem;
 	}
 	.slot-row {
 		margin-top: 0.75rem;
@@ -335,7 +336,7 @@
 		padding: 0.3rem 0.45rem;
 		background: var(--video-editor-control);
 		color: var(--video-editor-text);
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		text-align: left;
 		font-variant-numeric: tabular-nums;
 		cursor: pointer;
@@ -346,10 +347,8 @@
 	h3 {
 		margin-bottom: 0.35rem;
 		color: var(--video-editor-muted);
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		font-weight: 650;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
 	}
 	.preset-grid {
 		display: grid;
@@ -364,7 +363,7 @@
 		padding: 0.25rem;
 		background: var(--video-editor-control);
 		color: var(--video-editor-muted);
-		font-size: 0.5625rem;
+		font-size: 0.75rem;
 		line-height: 1.15;
 		text-overflow: ellipsis;
 		cursor: pointer;
@@ -391,16 +390,7 @@
 		display: grid;
 		gap: 0.2rem;
 		color: var(--video-editor-muted);
-		font-size: 0.5625rem;
-	}
-	.controls label > span {
-		display: flex;
-		justify-content: space-between;
-		gap: 0.5rem;
-	}
-	output {
-		color: var(--video-editor-text);
-		font-variant-numeric: tabular-nums;
+		font-size: 0.75rem;
 	}
 	.select-row {
 		display: grid;

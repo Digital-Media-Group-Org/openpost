@@ -120,6 +120,7 @@ func (f policyTestFixture) insertToken(
 }
 
 func TestEvaluateWorkspaceAccessAuthorizationMatrix(t *testing.T) {
+	t.Parallel()
 	f := newPolicyTestFixture(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -157,6 +158,8 @@ func TestEvaluateWorkspaceAccessAuthorizationMatrix(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, decision.Allowed)
 
+	_, err = f.db.NewInsert().Model(&models.Workspace{ID: "another-workspace", OrganizationID: f.workspace.OrganizationID, Name: "Another"}).Exec(ctx)
+	require.NoError(t, err)
 	f.insertToken(t, "wrong-workspace-token", f.provider.ID, f.workspace.OrganizationID, "another-workspace", now)
 	decision, err = EvaluateWorkspaceAccess(ctx, f.db, f.workspace.ID, f.user.ID, "", "wrong-workspace-token")
 	require.NoError(t, err)
@@ -174,6 +177,7 @@ func TestEvaluateWorkspaceAccessAuthorizationMatrix(t *testing.T) {
 }
 
 func TestAuthorizeTokenCreationRequiresAndInheritsSSOAssurance(t *testing.T) {
+	t.Parallel()
 	f := newPolicyTestFixture(t)
 	f.setPolicy(t, models.OrganizationSSOTokensScoped)
 	ctx := context.Background()
@@ -199,6 +203,7 @@ func TestAuthorizeTokenCreationRequiresAndInheritsSSOAssurance(t *testing.T) {
 }
 
 func TestEvaluateWorkspaceAccessUsesPerWorkspaceExternalApplicationAssurance(t *testing.T) {
+	t.Parallel()
 	f := newPolicyTestFixture(t)
 	f.setPolicy(t, models.OrganizationSSOTokensScoped)
 	ctx := context.Background()
@@ -242,6 +247,7 @@ func TestEvaluateWorkspaceAccessUsesPerWorkspaceExternalApplicationAssurance(t *
 }
 
 func TestEvaluateOrganizationAccessRejectsWorkspaceBoundTokens(t *testing.T) {
+	t.Parallel()
 	f := newPolicyTestFixture(t)
 	ctx := context.Background()
 
@@ -260,6 +266,8 @@ func TestEvaluateOrganizationAccessRejectsWorkspaceBoundTokens(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, decision.Allowed)
 
+	_, err = f.db.NewInsert().Model(&models.Organization{ID: "other-org", Name: "Other", CreatedByID: f.user.ID}).Exec(ctx)
+	require.NoError(t, err)
 	f.insertToken(t, "other-organization-token", "", "other-org", "", time.Time{})
 	decision, err = EvaluateOrganizationAccess(
 		ctx, f.db, f.workspace.OrganizationID, f.user.ID, "", "other-organization-token",
@@ -269,6 +277,7 @@ func TestEvaluateOrganizationAccessRejectsWorkspaceBoundTokens(t *testing.T) {
 }
 
 func TestUpsertProviderCannotMutateAnotherOrganizationProvider(t *testing.T) {
+	t.Parallel()
 	f := newPolicyTestFixture(t)
 	ctx := context.Background()
 	now := time.Now().UTC()

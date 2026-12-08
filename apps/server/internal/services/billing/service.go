@@ -13,14 +13,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openpost/backend/internal/textutil"
+
 	"github.com/PaddleHQ/paddle-go-sdk/v5"
 	"github.com/google/uuid"
 	"github.com/openpost/backend/internal/jobregistry"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/entitlements"
+	"github.com/openpost/backend/internal/services/organizationguard"
 	"github.com/openpost/backend/internal/services/workspaceprovisioning"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect"
 )
 
 const (
@@ -224,15 +226,13 @@ func (s *Service) ConfirmFirstWorkspace(ctx context.Context, input ConfirmFirstW
 }
 
 func (s *Service) confirmFirstWorkspaceTx(ctx context.Context, tx bun.Tx, input ConfirmFirstWorkspaceInput) (FirstWorkspaceConfirmation, error) {
-	if tx.Dialect().Name() == dialect.PG {
-		// Different confirmation keys still compete for one user's first Workspace.
-		if _, err := tx.ExecContext(
-			ctx,
-			"SELECT pg_advisory_xact_lock(hashtextextended('openpost:first-workspace:' || ?, 0))",
-			input.UserID,
-		); err != nil {
-			return FirstWorkspaceConfirmation{}, fmt.Errorf("locking first Workspace confirmation: %w", err)
-		}
+	// Different confirmation keys still compete for one user's first Workspace.
+	if _, err := tx.ExecContext(
+		ctx,
+		"SELECT pg_advisory_xact_lock(hashtextextended('openpost:first-workspace:' || ?, 0))",
+		input.UserID,
+	); err != nil {
+		return FirstWorkspaceConfirmation{}, fmt.Errorf("locking first Workspace confirmation: %w", err)
 	}
 	var existing models.BillingCheckoutAttempt
 	err := tx.NewSelect().Model(&existing).Where("user_id = ?", input.UserID).Where("confirmation_key = ?", input.ConfirmationKey).Scan(ctx)
@@ -745,11 +745,7 @@ func (s *Service) AcceptPaddleWebhook(ctx context.Context, body []byte, signatur
 }
 
 func enqueueWebhookJob(ctx context.Context, db bun.IDB, body []byte, runAt time.Time) error {
-	job, err := jobregistry.NewJob(JobTypeWebhook, string(body), runAt)
-	if err != nil {
-		return err
-	}
-	if _, err := db.NewInsert().Model(job).Exec(ctx); err != nil {
+	if _, _, err := jobregistry.Enqueue(ctx, db, jobregistry.Spec{Type: JobTypeWebhook, Payload: string(body), RunAt: runAt}); err != nil {
 		return fmt.Errorf("queueing Paddle webhook: %w", err)
 	}
 	return nil
@@ -876,7 +872,7 @@ func (s *Service) processTransactionEvent(ctx context.Context, eventType, entity
 			}
 		}
 	}
-	customerID := firstNonEmpty(pointerString(transaction.CustomerID), transaction.Customer.ID)
+	customerID := textutil.FirstNonEmpty(pointerString(transaction.CustomerID), transaction.Customer.ID)
 	if customerID == "" && subscription != nil {
 		customerID = subscription.CustomerID
 	}
@@ -982,6 +978,16 @@ func (s *Service) resolvePaddleSubscription(ctx context.Context, subscription *p
 	plan, ok := s.paddle.Plans[planID]
 	if !ok {
 		return resolvedPaddleSubscription{}, fmt.Errorf("paddle subscription references unknown OpenPost plan %q", planID)
+	}
+	expectedPrice, err := s.planFor(planID, attempt.BillingPeriod)
+	if err != nil {
+		return resolvedPaddleSubscription{}, err
+	}
+	if priceID == "" || priceID != attempt.ProviderPriceID || priceID != expectedPrice {
+		return resolvedPaddleSubscription{}, fmt.Errorf("paddle subscription price does not match the checkout plan and billing period")
+	}
+	if attempt.ProviderSubscriptionID != "" && attempt.ProviderSubscriptionID != subscription.ID {
+		return resolvedPaddleSubscription{}, fmt.Errorf("paddle subscription does not match the checkout subscription")
 	}
 	return resolvedPaddleSubscription{
 		Attempt:   attempt,
@@ -1108,12 +1114,11 @@ func (s *Service) terminateCanceledCheckoutSubscription(ctx context.Context, sub
 }
 
 func applySubscriptionReconciliation(ctx context.Context, tx bun.Tx, model *models.BillingSubscription, attempt models.BillingCheckoutAttempt, status, providerSubscriptionID string, now time.Time) error {
-	result, err := tx.NewUpdate().Model((*models.Organization)(nil)).Set("name = name").Where("id = ?", attempt.OrganizationID).Exec(ctx)
-	if err != nil {
+	if err := organizationguard.LockOrganization(ctx, tx, attempt.OrganizationID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("subscription references a deleted Organization")
+		}
 		return fmt.Errorf("locking Organization for Paddle reconciliation: %w", err)
-	}
-	if count, _ := result.RowsAffected(); count != 1 {
-		return fmt.Errorf("subscription references a deleted Organization")
 	}
 	canceled, err := tx.NewSelect().Model((*models.BillingCheckoutCancellation)(nil)).
 		Where("checkout_attempt_id = ?", attempt.CheckoutAttemptID).Exists(ctx)
@@ -1129,6 +1134,10 @@ func applySubscriptionReconciliation(ctx context.Context, tx bun.Tx, model *mode
 	}
 	if canceled {
 		return errCanceledCheckoutReconciliation
+	}
+	allowed, err := subscriptionReconciliationOwnsCheckout(ctx, tx, attempt, status, providerSubscriptionID)
+	if err != nil || !allowed {
+		return err
 	}
 	applied, err := upsertSubscription(ctx, tx, model)
 	if err != nil {
@@ -1211,25 +1220,18 @@ func (s *Service) planIDForProviderPrice(providerPriceID string) string {
 }
 
 func upsertSubscription(ctx context.Context, tx bun.Tx, subscription *models.BillingSubscription) (bool, error) {
-	targetPrefix := ""
-	switch tx.Dialect().Name() {
-	case dialect.SQLite:
-	case dialect.PG:
-		targetPrefix = "billing_subscription."
-		// PostgreSQL can choose either unique index when concurrent first
-		// snapshots conflict on both organization_id and subscription ID. The
-		// organization conflict is the one this upsert reconciles, so serialize
-		// that organization's snapshots before PostgreSQL enters speculative
-		// insertion.
-		if _, err := tx.ExecContext(
-			ctx,
-			"SELECT pg_advisory_xact_lock(hashtextextended('openpost:billing-subscription:' || ?, 0))",
-			subscription.OrganizationID,
-		); err != nil {
-			return false, fmt.Errorf("locking billing subscription reconciliation: %w", err)
-		}
-	default:
-		return false, fmt.Errorf("unsupported billing database dialect %s", tx.Dialect().Name())
+	const targetPrefix = "billing_subscription."
+	// PostgreSQL can choose either unique index when concurrent first
+	// snapshots conflict on both organization_id and subscription ID. The
+	// organization conflict is the one this upsert reconciles, so serialize
+	// that organization's snapshots before PostgreSQL enters speculative
+	// insertion.
+	if _, err := tx.ExecContext(
+		ctx,
+		"SELECT pg_advisory_xact_lock(hashtextextended('openpost:billing-subscription:' || ?, 0))",
+		subscription.OrganizationID,
+	); err != nil {
+		return false, fmt.Errorf("locking billing subscription reconciliation: %w", err)
 	}
 	pastDueExpression := fmt.Sprintf(`past_due_since = CASE
 		WHEN EXCLUDED.status = 'past_due' THEN
@@ -1321,4 +1323,30 @@ func parseRequiredPaddleTime(field, value string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("%s must be a valid RFC3339 timestamp", field)
 	}
 	return parsed.UTC(), nil
+}
+
+func subscriptionReconciliationOwnsCheckout(ctx context.Context, tx bun.Tx, attempt models.BillingCheckoutAttempt, status, providerSubscriptionID string) (bool, error) {
+	// Provider timestamps order events within a subscription, not across checkouts.
+	// A superseded checkout cannot regain ownership through a later cancellation
+	// or activation event. The organization lock fences this comparison and write.
+	var current models.BillingSubscription
+	currentErr := tx.NewSelect().Model(&current).Where("organization_id = ?", attempt.OrganizationID).Scan(ctx)
+	if currentErr != nil && !errors.Is(currentErr, sql.ErrNoRows) {
+		return false, currentErr
+	}
+	if currentErr == nil && current.ProviderSubscriptionID != providerSubscriptionID {
+		if status != "active" && status != "trialing" {
+			return false, nil
+		}
+		var previous models.BillingCheckoutAttempt
+		previousErr := tx.NewSelect().Model(&previous).Where("provider_subscription_id = ? AND organization_id = ?", current.ProviderSubscriptionID, attempt.OrganizationID).OrderExpr("created_at DESC").Limit(1).Scan(ctx)
+		if previousErr != nil && !errors.Is(previousErr, sql.ErrNoRows) {
+			return false, previousErr
+		}
+		if previousErr == nil && !attempt.CreatedAt.After(previous.CreatedAt) {
+			return false, nil
+		}
+	}
+
+	return true, nil
 }

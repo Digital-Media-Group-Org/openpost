@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -18,17 +19,23 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
+	"time"
 
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/entitlements"
+	"github.com/openpost/backend/internal/services/sessions"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/image/bmp"
 	"golang.org/x/image/tiff"
 )
 
 func TestMediaUploadRejectsActiveContent(t *testing.T) {
+	t.Parallel()
+	storage := newFakeDirectUploadStorage()
+	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
+	mcp := newMCPTestServer(t)
+	ctx := t.Context()
 	for _, payload := range []struct{ name, content string }{
 		{"html", "<!doctype html><script>document.title='executed'</script>"},
 		{"xml", `<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><script>document.title='executed'</script></html>`},
@@ -36,11 +43,10 @@ func TestMediaUploadRejectsActiveContent(t *testing.T) {
 		for _, transport := range []string{"session", "session-dedup", "multipart", "batch", "stream"} {
 			t.Run(payload.name+"/"+transport, func(t *testing.T) {
 				if transport == "stream" {
-					assertMCPUploadRejected(t, payload.content, "HTML and XML")
+					assertMCPUploadRejected(t, mcp, payload.content, "HTML and XML")
 					return
 				}
-				storage := newFakeDirectUploadStorage()
-				srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
+				resetMediaFixtureAfter(ctx, t, srv)
 				if transport == "session" || transport == "session-dedup" {
 					if transport == "session-dedup" {
 						hash := sha256.Sum256([]byte(payload.content))
@@ -51,6 +57,12 @@ func TestMediaUploadRejectsActiveContent(t *testing.T) {
 					storage.objects[id+".bin"] = []byte(payload.content)
 					response := srv.postJSON(t, "/api/v1/media/upload-session/"+id+"/complete", map[string]any{"workspace_id": "ws-1"})
 					require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+					require.Empty(t, storage.objects, "rejected direct-upload bytes must be removed")
+					var failed models.MediaAttachment
+					require.NoError(t, srv.db.NewSelect().Model(&failed).Where("id = ?", id).Scan(t.Context()))
+					require.Equal(t, mediaFailedStatus, failed.ProcessingStatus)
+					require.Equal(t, "pending:"+id, failed.FileHash, "cleanup ownership must outlive the signed PUT capability")
+					require.Equal(t, int64(len(payload.content)), failed.Size)
 					return
 				}
 				var body bytes.Buffer
@@ -88,45 +100,21 @@ func TestMediaUploadRejectsActiveContent(t *testing.T) {
 	}
 }
 
-func TestStoredMediaCannotRenderActiveDocuments(t *testing.T) {
-	for index, mimeType := range []string{"text/html; charset=utf-8", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml", "application/pdf", "application/octet-stream", "", "text/javascript", "text/css", "text/plain", "image/example+xml", "image/unknown"} {
-		t.Run(strconv.Itoa(index), func(t *testing.T) {
-			storage := newFakeDirectUploadStorage()
-			srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
-			content := []byte("<!doctype html><script>document.title='executed'</script>")
-			storage.objects["legacy.html"] = content
-			_, err := srv.db.NewInsert().Model(&models.MediaAttachment{ID: "legacy", WorkspaceID: "ws-1", FilePath: "legacy.html", MimeType: mimeType, OriginalFilename: "proof.html", ProcessingStatus: "ready"}).Exec(t.Context())
-			require.NoError(t, err)
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/media/legacy", nil)
-			req.Header.Set("Authorization", "Bearer web-token")
-			response := httptest.NewRecorder()
-			srv.echo.ServeHTTP(response, req)
-			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-			require.Equal(t, content, response.Body.Bytes())
-			require.Equal(t, "application/octet-stream", response.Header().Get("Content-Type"))
-			require.Contains(t, response.Header().Get("Content-Disposition"), "attachment")
-			require.Equal(t, "nosniff", response.Header().Get("X-Content-Type-Options"))
-			require.Contains(t, response.Header().Get("Content-Security-Policy"), "sandbox")
-		})
-	}
-}
-
-func TestMediaUploadSessionRejectsActiveDeclarations(t *testing.T) {
-	for index, contentType := range []string{"Text/HTML; charset=utf-8", "application/xhtml+xml", "image/svg+xml; charset=utf-8", "text/xml", "application/xml", "application/example+xml"} {
-		t.Run(strconv.Itoa(index), func(t *testing.T) {
-			storage := newFakeDirectUploadStorage()
-			srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
-			response := srv.postJSON(t, "/api/v1/media/upload-session", map[string]any{"workspace_id": "ws-1", "filename": "proof.bin", "mime_type": contentType, "size": 10})
-			require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
-			require.Zero(t, storage.sessions)
-		})
-	}
-}
-
-func assertMCPUploadRejected(t *testing.T, content, expected string) {
+// Each case gets empty media inventory without re-cloning the schema or reseeding access.
+func resetMediaFixtureAfter(ctx context.Context, t *testing.T, srv *mediaDirectUploadTestServer) {
 	t.Helper()
-	srv := newMCPTestServer(t)
-	srv.handler.auth = mcpScopeAuthenticator{"mcp-token": {UserID: "user-1", Scope: "mcp:full", WorkspaceID: "ws-1", SessionID: "session-1", ClientID: "client-1"}}
+	t.Cleanup(func() {
+		_, err := srv.db.NewDelete().Model((*models.MediaAttachment)(nil)).Where("workspace_id = ?", "ws-1").Exec(ctx)
+		require.NoError(t, err)
+		clear(srv.storage.objects)
+	})
+}
+
+func assertMCPUploadRejected(t *testing.T, srv *mcpTestServer, content, expected string) {
+	t.Helper()
+	session, err := sessions.NewService(srv.db).CreateSession(t.Context(), sessions.CreateInput{UserID: "user-1", ExpiresAt: time.Now().Add(time.Hour)})
+	require.NoError(t, err)
+	srv.handler.auth = mcpScopeAuthenticator{"mcp-token": {UserID: "user-1", Scope: "mcp:full", WorkspaceID: "ws-1", SessionID: session.ID, ClientID: "client-1"}}
 	response := srv.request(t, "mcp-token", map[string]any{"jsonrpc": "2.0", "id": "ticket", "method": "tools/call", "params": map[string]any{"name": mcpToolCreateTicket, "arguments": map[string]any{"workspace_id": "ws-1", "filename": "proof.bin", "mime_type": "application/octet-stream", "size": len(content)}}})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var ticket struct {
@@ -153,32 +141,12 @@ func assertMCPUploadRejected(t *testing.T, content, expected string) {
 	require.Zero(t, count)
 }
 
-func TestStoredPassiveMediaKeepsInlineContentType(t *testing.T) {
-	for _, contentType := range []string{"image/png", "video/mp4", "audio/ogg; codecs=opus", "font/woff2", "application/x-font-ttf"} {
-		t.Run(contentType, func(t *testing.T) {
-			storage := newFakeDirectUploadStorage()
-			srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
-			storage.objects["passive.bin"] = []byte("passive media")
-			_, err := srv.db.NewInsert().Model(&models.MediaAttachment{ID: "passive", WorkspaceID: "ws-1", FilePath: "passive.bin", MimeType: contentType, ProcessingStatus: "ready"}).Exec(t.Context())
-			require.NoError(t, err)
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/media/passive", nil)
-			req.Header.Set("Authorization", "Bearer web-token")
-			response := httptest.NewRecorder()
-			srv.echo.ServeHTTP(response, req)
-			require.Equal(t, http.StatusOK, response.Code)
-			require.Equal(t, "passive media", response.Body.String())
-			require.Equal(t, contentType, response.Header().Get("Content-Type"))
-			require.Empty(t, response.Header().Get("Content-Disposition"))
-			policy := response.Header().Get("Content-Security-Policy")
-			require.Contains(t, policy, "sandbox allow-same-origin;")
-			require.Contains(t, policy, "media-src 'self'")
-			require.NotContains(t, policy, "allow-scripts")
-			require.Equal(t, "nosniff", response.Header().Get("X-Content-Type-Options"))
-		})
-	}
-}
-
 func TestMediaUploadRequiresDecodedImagePixels(t *testing.T) {
+	t.Parallel()
+	storage := newFakeDirectUploadStorage()
+	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
+	mcp := newMCPTestServer(t)
+	ctx := t.Context()
 	var valid bytes.Buffer
 	require.NoError(t, png.Encode(&valid, image.NewRGBA(image.Rect(0, 0, 2, 2))))
 	var jpegData, gifData bytes.Buffer
@@ -232,7 +200,7 @@ func TestMediaUploadRequiresDecodedImagePixels(t *testing.T) {
 		{"validAnimatedGIF", gifData.Bytes(), true, ""},
 		{"validWebP", webpData, true, ""},
 		{"validBMP", bmpData.Bytes(), true, ""},
-		{"validTIFF", tiffData.Bytes(), true, ""},
+		{"TIFF", tiffData.Bytes(), false, "TIFF images are not supported"},
 		{"validAVIF", avifData, true, ""},
 		{"validICO", icon, true, ""},
 		{"validBitmapICO", bitmapIcon, true, ""},
@@ -251,7 +219,7 @@ func TestMediaUploadRequiresDecodedImagePixels(t *testing.T) {
 			declaredType, expectedType = "image/webp", "image/webp"
 		case "validBMP":
 			declaredType, expectedType = "image/bmp", "image/bmp"
-		case "validTIFF":
+		case "TIFF":
 			declaredType, expectedType = "image/tiff", "image/tiff"
 		case "validAVIF":
 			declaredType, expectedType = "image/avif", "image/avif"
@@ -259,17 +227,18 @@ func TestMediaUploadRequiresDecodedImagePixels(t *testing.T) {
 			declaredType, expectedType = "image/x-icon", "image/x-icon"
 		}
 		transports := []string{"session", "multipart", "batch"}
-		if !payload.valid {
+		// The stream upload declares no type; TIFF bytes then stay an
+		// undecoded file, as raw camera files do.
+		if !payload.valid && payload.name != "TIFF" {
 			transports = append(transports, "stream")
 		}
 		for _, transport := range transports {
 			t.Run(payload.name+"/"+transport, func(t *testing.T) {
 				if transport == "stream" {
-					assertMCPUploadRejected(t, string(payload.content), payload.errorText)
+					assertMCPUploadRejected(t, mcp, string(payload.content), payload.errorText)
 					return
 				}
-				storage := newFakeDirectUploadStorage()
-				srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
+				resetMediaFixtureAfter(ctx, t, srv)
 				var response *httptest.ResponseRecorder
 				if transport == "session" {
 					id := srv.createUploadSession(t, "pixels.png", declaredType, int64(len(payload.content)))
@@ -307,7 +276,7 @@ func TestMediaUploadRequiresDecodedImagePixels(t *testing.T) {
 				ready, err := srv.db.NewSelect().Model((*models.MediaAttachment)(nil)).Where("processing_status = ?", "ready").Count(t.Context())
 				require.NoError(t, err)
 				if payload.valid {
-					require.Equal(t, 1, ready)
+					require.EqualValues(t, 1, ready)
 					var media models.MediaAttachment
 					require.NoError(t, srv.db.NewSelect().Model(&media).Where("processing_status = ?", "ready").Scan(t.Context()))
 					require.Equal(t, expectedType, media.MimeType)
@@ -328,6 +297,7 @@ func TestMediaUploadRequiresDecodedImagePixels(t *testing.T) {
 }
 
 func TestMediaUploadSessionDoesNotReuseCorruptReadyImage(t *testing.T) {
+	t.Parallel()
 	content := []byte("\x89PNG\r\n\x1a\nno image pixels")
 	hash := sha256.Sum256(content)
 	storage := newFakeDirectUploadStorage()

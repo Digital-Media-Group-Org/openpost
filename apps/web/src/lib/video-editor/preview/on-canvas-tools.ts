@@ -6,18 +6,18 @@ import type {
 	KeyframeProperty,
 	SpatialBezierTangents,
 	TimelineItem
-} from '$lib/video-editor/project/types';
-import { applyEasing, applyEasingConfig } from '$lib/video-editor/timeline/easing';
+} from '#lib/video-editor/project/types.ts';
+import { evaluateEasing } from '#lib/video-editor/timeline/easing.ts';
 import {
 	resolveAnimatedItemAt,
 	type AnimatedItemMotionContext
-} from '$lib/video-editor/timeline/animated-properties';
+} from '#lib/video-editor/timeline/animated-properties.ts';
 import {
 	activePositionKeyframes,
 	interpolatePosition,
 	upsertPositionKeyframe,
 	vectorKeyframesPatch
-} from '$lib/video-editor/timeline/vector-keyframes';
+} from '#lib/video-editor/timeline/vector-keyframes.ts';
 
 export type CropEdge = 'left' | 'right' | 'top' | 'bottom';
 export type TransformHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -493,10 +493,11 @@ function trackValueAt(item: TimelineItem, property: 'x' | 'y', absoluteFrame: nu
 		if (frame > nextFrame) continue;
 		const previousFrame = track.frames[index - 1] ?? 0;
 		const progress = (frame - previousFrame) / Math.max(1, nextFrame - previousFrame);
-		const config = track.easingConfigs?.[index - 1] ?? undefined;
-		const eased = config
-			? applyEasingConfig(progress, config)
-			: applyEasing(progress, track.easings?.[index - 1] ?? 'linear');
+		const eased = evaluateEasing(
+			progress,
+			track.easings?.[index - 1],
+			track.easingConfigs?.[index - 1]
+		);
 		const start = track.values[index - 1] ?? 0;
 		const end = track.values[index] ?? start;
 		return start + eased * (end - start);

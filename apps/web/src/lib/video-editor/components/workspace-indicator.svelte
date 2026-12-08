@@ -1,9 +1,11 @@
 <script lang="ts">
-	import { Button } from '$lib/components/ui/button';
-	import * as Popover from '$lib/components/ui/popover';
-	import { m } from '$lib/paraglide/messages';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import type { WorkspaceGate } from '$lib/video-editor/gate/workspace-gate.svelte';
+	import { mergeProps } from 'bits-ui';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import * as Popover from '#lib/components/ui/popover/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import type { WorkspaceGate } from '#lib/video-editor/gate/workspace-gate.svelte.ts';
 
 	let { gate }: { gate: WorkspaceGate } = $props();
 	let open = $state(false);
@@ -33,24 +35,27 @@
 {#if gate.state === 'ready' && gate.workspaceName}
 	<Popover.Root bind:open>
 		<Popover.Trigger>
-			{#snippet child({ props })}
-				<Button
-					{...props}
-					type="button"
-					variant="outline"
-					size="sm"
-					class="h-8 max-w-48 gap-2 border-border bg-card px-2 text-xs text-foreground hover:bg-card-hover [@media(pointer:coarse)]:h-9"
-					aria-haspopup="dialog"
-					aria-expanded={open}
-					title={m.video_editor_workspace_folder()}
-				>
-					<ThemeIcon role="workspace" class="size-3.5 shrink-0" />
-					<span class="truncate">{gate.workspaceName}</span>
-					<ThemeIcon
-						role="chevron-down"
-						class={`size-3.5 shrink-0 text-[var(--video-editor-muted)] transition-transform ${open ? 'rotate-180' : ''}`}
-					/>
-				</Button>
+			{#snippet child({ props: popoverProps })}
+				<Tip label={gate.workspaceName ?? ''} hint={m.video_editor_workspace_folder()}>
+					{#snippet trigger(tipProps)}
+						<Button
+							{...mergeProps(popoverProps, tipProps)}
+							type="button"
+							variant="outline"
+							size="sm"
+							class="h-8 max-w-48 gap-2 border-border bg-card px-2 text-xs text-foreground hover:bg-card-hover [@media(pointer:coarse)]:h-9"
+							aria-haspopup="dialog"
+							aria-expanded={open}
+						>
+							<ThemeIcon role="workspace" class="size-3.5 shrink-0" />
+							<span class="truncate">{gate.workspaceName}</span>
+							<ThemeIcon
+								role="chevron-down"
+								class={`size-3.5 shrink-0 text-[var(--video-editor-muted)] transition-transform ${open ? 'rotate-180' : ''}`}
+							/>
+						</Button>
+					{/snippet}
+				</Tip>
 			{/snippet}
 		</Popover.Trigger>
 
@@ -76,9 +81,13 @@
 							role="workspace"
 							class="size-3.5 shrink-0 text-[var(--video-editor-muted)]"
 						/>
-						<span class="min-w-0 flex-1 truncate text-xs" title={workspace.name}>
-							{workspace.name}
-						</span>
+						<Tip label={workspace.name}>
+							{#snippet trigger(props)}
+								<span {...props} class="min-w-0 flex-1 truncate text-xs">
+									{workspace.name}
+								</span>
+							{/snippet}
+						</Tip>
 						{#if isActive}
 							<span
 								class="flex shrink-0 items-center gap-1 text-[10px] text-[var(--video-editor-focus)]"
@@ -117,20 +126,25 @@
 								{m.video_editor_workspace_remove()}
 							</Button>
 						{:else}
-							<Button
-								type="button"
-								variant="ghost"
-								size="icon-sm"
-								class="shrink-0 text-[var(--video-editor-muted)] hover:text-destructive"
-								disabled={gate.busy}
-								aria-label={m.video_editor_workspace_remove_named({ name: workspace.name })}
-								onclick={(event) => {
-									event.stopPropagation();
-									confirmRemoveId = workspace.id;
-								}}
-							>
-								<ThemeIcon role="delete" class="size-3.5" />
-							</Button>
+							<Tip label={m.video_editor_workspace_remove_named({ name: workspace.name })}>
+								{#snippet trigger(props)}
+									<Button
+										{...props}
+										type="button"
+										variant="ghost"
+										size="icon-sm"
+										class="shrink-0 text-[var(--video-editor-muted)] hover:text-destructive"
+										disabled={gate.busy}
+										aria-label={m.video_editor_workspace_remove_named({ name: workspace.name })}
+										onclick={(event) => {
+											event.stopPropagation();
+											confirmRemoveId = workspace.id;
+										}}
+									>
+										<ThemeIcon role="delete" class="size-3.5" />
+									</Button>
+								{/snippet}
+							</Tip>
 						{/if}
 					{/snippet}
 					<div
@@ -139,7 +153,7 @@
 						{#if !isActive && !isConfirming}
 							<button
 								type="button"
-								class="flex min-w-0 flex-1 items-center gap-2 self-stretch rounded px-1 py-1 text-left hover:bg-accent"
+								class="flex min-w-0 flex-1 items-center gap-2 self-stretch rounded px-1 py-1 text-start hover:bg-accent"
 								onclick={() => void switchWorkspace(workspace.id)}
 								aria-label={m.video_editor_workspace_switch()}
 							>

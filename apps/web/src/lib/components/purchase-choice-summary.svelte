@@ -1,15 +1,18 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import type { PurchaseChoice } from '$lib/purchase-choice';
-	import { purchaseChoiceChangeHref } from '$lib/purchase-choice';
-	import { getLocaleTag } from '$lib/i18n';
-	import { m } from '$lib/paraglide/messages';
-	import { ThemeIcon } from '$lib/themes/icons';
+	import type { PurchaseChoice } from '#lib/purchase-choice.ts';
+	import { purchaseChoiceChangeHref } from '#lib/purchase-choice.ts';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
 
-	let { choice, changeHref } = $props<{
+	let {
+		choice,
+		changeHref
+	}: {
 		choice: PurchaseChoice;
 		changeHref?: string;
-	}>();
+	} = $props();
 
 	let resolvedChangeHref = $derived(changeHref ?? purchaseChoiceChangeHref(page.url));
 
@@ -41,10 +44,7 @@
 <section class="rounded-lg border bg-muted/20 p-4" aria-labelledby="purchase-choice-title">
 	<div class="flex items-start justify-between gap-4">
 		<div>
-			<p
-				id="purchase-choice-title"
-				class="text-xs font-medium tracking-wide text-muted-foreground uppercase"
-			>
+			<p id="purchase-choice-title" class="text-xs font-medium text-muted-foreground">
 				{m.purchase_choice_heading()}
 			</p>
 			<p class="mt-1 font-semibold">Gestión de RRSS {choice.plan_name}</p>

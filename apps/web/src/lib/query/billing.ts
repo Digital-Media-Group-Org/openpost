@@ -1,17 +1,18 @@
+import { m } from '#lib/paraglide/messages.js';
 import type { QueryClient } from '@tanstack/query-core';
 import { billingMutationCachePlan, type BillingQueryAPI } from '@openpost/query-catalog';
-import { client } from '$lib/api/client';
+import { client } from '#lib/api/client.ts';
 import { executeQueryCachePlan } from './cache-plan';
 import { queryGET } from './transport';
 
 type QueryTransport = Pick<typeof client, 'GET'>;
 
-export function createBillingQueryAPI(transport: QueryTransport): BillingQueryAPI {
+function createBillingQueryAPI(transport: QueryTransport): BillingQueryAPI {
 	return {
 		async getBillingStatus(workspaceId, signal) {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Unable to load billing status',
+				fallback: m.settings_billing_load_failed(),
 				request: (requestSignal) =>
 					transport.GET('/billing/status', {
 						params: { query: { workspace_id: workspaceId } },
@@ -23,7 +24,7 @@ export function createBillingQueryAPI(transport: QueryTransport): BillingQueryAP
 		async getCheckoutConfig(signal) {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Unable to load checkout configuration',
+				fallback: m.load_failed_checkout(),
 				request: (requestSignal) =>
 					transport.GET('/billing/checkout/config', { signal: requestSignal })
 			});

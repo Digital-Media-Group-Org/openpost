@@ -199,10 +199,10 @@ const nativeBoundaries = Object.freeze([
   {
     label: "documentation asset",
     name: "documentation WebP asset",
-    canonicalURL: "https://openpo.st/docs/assets/screenshots/image-export-detail-light.webp",
+    canonicalURL: "https://openpo.st/docs/assets/screenshots/image-layers-detail-light.webp",
     contentType: "image/webp",
     deployment: "documentation",
-    localPath: "assets/screenshots/image-export-detail-light.webp",
+    localPath: "assets/screenshots/image-layers-detail-light.webp",
     binary: true,
   },
 ]);
@@ -714,9 +714,9 @@ export async function buildPublicProofChecks({
     {
       kind: "redirect",
       name: "documentation canonical redirect",
-      url: "https://openpo.st/docs/mcp/coding-assistants/?openpost_proof=redirect",
+      url: "https://openpo.st/docs/mcp/claude-code/?openpost_proof=redirect",
       status: 308,
-      location: "/docs/mcp/coding-assistants?openpost_proof=redirect",
+      location: "/docs/mcp/claude-code?openpost_proof=redirect",
     },
     {
       kind: "redirect",

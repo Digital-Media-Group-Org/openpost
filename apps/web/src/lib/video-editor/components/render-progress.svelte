@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { m } from '$lib/paraglide/messages';
-	import { cn } from '$lib/utils';
+	import { m } from '#lib/paraglide/messages.js';
+	import { cn } from '#lib/utils.ts';
 	import type { RenderExportProgress } from '../media/render-export';
 
 	interface Props {
@@ -30,6 +30,8 @@
 				return m.video_editor_export_phase_encoding();
 			case 'finalizing':
 				return m.video_editor_export_phase_finalizing();
+			case 'uploading':
+				return m.video_editor_export_phase_uploading();
 		}
 	}
 
@@ -80,16 +82,8 @@
 	<div
 		class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[var(--video-editor-muted)] tabular-nums"
 	>
-		{#if progress.phase === 'rendering' && progress.totalFrames > 0}
-			<span>
-				{m.video_editor_export_progress_frames({
-					done: progress.framesDone,
-					total: progress.totalFrames
-				})}
-			</span>
-		{/if}
 		{#if startedAt !== undefined}
-			<span class="ml-auto">
+			<span class="ms-auto">
 				{m.video_editor_export_progress_elapsed({ time: formatElapsed(elapsedSeconds) })}
 			</span>
 		{/if}

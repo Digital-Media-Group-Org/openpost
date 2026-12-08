@@ -1,4 +1,4 @@
-import type { components } from '$lib/api/types';
+import type { components } from '#lib/api/types.js';
 
 type CreatePublication = components['schemas']['CreatePublicationBody'];
 type ValidationIssue = components['schemas']['ValidationIssue'];
@@ -8,10 +8,12 @@ type DeliveryOutcome = components['schemas']['RenditionActionOutcome'];
 export type PublicationDraft = Omit<CreatePublication, 'workspace_id'>;
 
 export interface ComposerPublication {
+	review_state?: string;
 	id: string;
 	workspace_id: string;
 	revision: number;
 	status: string;
+	renditions?: components['schemas']['PublicationResponse']['renditions'];
 	/** The server-normalized draft returned when a new Publication is created. */
 	draft?: PublicationDraft;
 }
@@ -51,7 +53,7 @@ export type ComposerClientErrorCategory =
 	| 'not_ready'
 	| 'unavailable';
 
-export const composerErrorCodes = [
+const composerErrorCodes = [
 	'publication_request_failed',
 	'publication_workspace_mismatch',
 	'session_content_missing',
@@ -83,6 +85,12 @@ export class ComposerSessionError extends Error {
 }
 
 export class ComposerClientError extends Error {
+	/** HTTP status and problem detail of the API response, read by `toUserMessage`. */
+	// fallow-ignore-next-line unused-class-member -- read structurally by `#lib/errors.ts`, which Fallow does not trace.
+	status?: number;
+	// fallow-ignore-next-line unused-class-member -- read structurally by `#lib/errors.ts`, which Fallow does not trace.
+	detail?: string;
+
 	constructor(
 		readonly category: ComposerClientErrorCategory,
 		message: string,
@@ -237,10 +245,6 @@ export class ComposerSession {
 
 	get snapshot(): Readonly<ComposerSessionSnapshot> {
 		return structuredClone(this.#snapshot);
-	}
-
-	get draft(): Readonly<PublicationDraft> | null {
-		return this.#draft ? structuredClone(this.#draft) : null;
 	}
 
 	subscribe(listener: (snapshot: Readonly<ComposerSessionSnapshot>) => void): () => void {

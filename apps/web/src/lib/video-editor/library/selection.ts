@@ -3,6 +3,7 @@ import { trackRangeIsOpen } from '../timeline/track-occupancy';
 import { effectiveMediaTracks } from '../timeline/utils/track-groups';
 import { detachedTransformParentBinding } from '../timeline/actions/transform-parenting';
 import { getCompositionControlCandidates } from '../sequences/composition-controls';
+import { defaultTemplateFieldName } from '../components/inspector/template-field-labels';
 import { COMPOSITION_CONTROLS_VERSION } from '../project/types';
 import { loadProjectFontAssets } from '../typography/project-font-assets';
 import { editorSession } from '../editor.svelte';
@@ -18,7 +19,7 @@ import { importCollectedFont, importCopiedFile, resolveMediaBlob } from '../medi
 import { executeAtomic } from '../timeline/commands/command-store.svelte';
 import { ensureOpenTrackForRange } from '../timeline/actions/track-placement';
 import { nestSequence } from '../sequences/sequence-actions';
-import type { ProjectAssetImporter } from '../media/types';
+import type { ProjectAssetImporter } from '@openpost/editor-shared/media';
 import type { LibraryRecipe } from './types';
 
 export async function captureLibrarySelection(
@@ -48,7 +49,6 @@ export async function captureLibrarySelection(
 	timeline.items = items.map((item) => ({
 		...item,
 		from: item.from - start,
-		propertyLinks: item.propertyLinks?.filter((link) => selected.has(link.sourceItemId)),
 		transformParent:
 			item.transformParent?.parentItemId && !selected.has(item.transformParent.parentItemId)
 				? detachedTransformParentBinding(item)
@@ -230,12 +230,13 @@ export async function insertLibrarySelection(
 			sequenceStore.addComposition(composition);
 		if (timeline.items.length === 1 && project.metadata.fps === timelineStore.fps) {
 			const item = timeline.items[0]!;
+			const overlay = item.type === 'text' || item.type === 'shape';
 			const track = ensureOpenTrackForRange({
 				kind: item.type === 'audio' ? 'audio' : 'video',
 				itemType: item.type,
+				stacking: overlay ? 'top' : undefined,
 				from,
 				durationInFrames: item.durationInFrames,
-				label: name,
 				preferredTrackId: placement?.trackId
 			});
 			timelineStore._addItem({ ...item, from, trackId: track.id });
@@ -245,7 +246,6 @@ export async function insertLibrarySelection(
 		sequenceStore.addComposition({
 			id,
 			name,
-			editorKind: 'composite-2d',
 			width: project.metadata.width,
 			height: project.metadata.height,
 			fps: project.metadata.fps,
@@ -264,10 +264,10 @@ export async function insertLibrarySelection(
 								timeline.items.find((item) => item.id === candidate.targetItemId)?.timer
 							)
 					)
-					.map((candidate) => ({
+					.map(({ spanCount: _spanCount, ...candidate }) => ({
 						...candidate,
 						id: crypto.randomUUID(),
-						name: candidate.targetLabel
+						name: defaultTemplateFieldName({ ...candidate, spanCount: _spanCount })
 					}))
 			}
 		});

@@ -143,11 +143,11 @@ func newInstanceAdminTestServer(
 	require.NoError(t, err)
 	renditions := []models.Rendition{
 		{
-			ID: "rendition-1", PublicationID: "publication-1", SocialAccountID: "account-1",
+			ID: "rendition-1", PublicationID: "publication-1", SocialAccountID: "social-account-1",
 			Platform: "x", Profile: "short_text", Status: models.RenditionStatusPublished,
 		},
 		{
-			ID: "rendition-2", PublicationID: "publication-2", SocialAccountID: "account-1",
+			ID: "rendition-2", PublicationID: "publication-2", SocialAccountID: "social-account-1",
 			Platform: "x", Profile: "short_text", Status: models.RenditionStatusFailed,
 		},
 	}
@@ -155,7 +155,7 @@ func newInstanceAdminTestServer(
 	require.NoError(t, err)
 
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	authService := auth.NewService("instance-admin-test-secret")
 	handler := NewInstanceAdminHandler(
 		db,

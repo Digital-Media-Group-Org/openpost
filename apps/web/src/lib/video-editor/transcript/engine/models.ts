@@ -2,10 +2,12 @@ import type {
 	ResolvedTranscriptionEngine,
 	TranscriptionModel,
 	TranscriptionQuantization
-} from './types';
+} from '@openpost/editor-shared/transcript';
 
-export const DEFAULT_TRANSCRIPTION_MODEL: TranscriptionModel = 'parakeet-tdt-v3';
-export const PARAKEET_FALLBACK_MODEL: TranscriptionModel = 'whisper-base';
+// Whisper Base is the smallest model whose coverage holds up on ordinary speech (Tiny's
+// quantized decoder ended a 30 s window after two seconds of words). It downloads 80 to 210 MB.
+export const DEFAULT_TRANSCRIPTION_MODEL: TranscriptionModel = 'whisper-base';
+const PARAKEET_FALLBACK_MODEL: TranscriptionModel = 'whisper-base';
 
 export const TRANSCRIPTION_MODEL_OPTIONS = [
 	{
@@ -31,12 +33,6 @@ export const TRANSCRIPTION_MODEL_OPTIONS = [
 		label: 'Whisper Large v3 Turbo',
 		description: 'Highest quality and highest memory use.',
 		license: 'MIT'
-	},
-	{
-		value: 'whisper-tiny',
-		label: 'Whisper Tiny',
-		description: 'Smallest download for quick drafts.',
-		license: 'MIT'
 	}
 ] as const satisfies ReadonlyArray<{
 	value: TranscriptionModel;
@@ -53,7 +49,7 @@ export const TRANSCRIPTION_QUANTIZATION_OPTIONS = [
 	{ value: 'fp32', label: 'FP32' }
 ] as const satisfies ReadonlyArray<{ value: TranscriptionQuantization; label: string }>;
 
-export const PARAKEET_SUPPORTED_LANGUAGES: ReadonlySet<string> = new Set([
+const PARAKEET_SUPPORTED_LANGUAGES: ReadonlySet<string> = new Set([
 	'en',
 	'es',
 	'fr',
@@ -116,8 +112,4 @@ export function resolveTranscriptionEngine(
 		return { engine: 'whisper', model: PARAKEET_FALLBACK_MODEL, fallbackReason: 'no-webgpu' };
 	}
 	return { engine: 'parakeet', model };
-}
-
-export function transcriptionModelLabel(model: TranscriptionModel): string {
-	return TRANSCRIPTION_MODEL_OPTIONS.find((option) => option.value === model)?.label ?? model;
 }

@@ -1,10 +1,15 @@
-import { uploadMediaFile } from '$lib/media-upload-client';
+import { CAPTION_FILE_EXTENSIONS, captionFileFormat } from '../transcript/srt';
+import { uploadMediaFile } from '#lib/media-upload-client.ts';
 import type { CloudVideoProjectRepository } from './project-repository';
-import { hashBlob } from '../project-bundle/bundle-utils';
+import { hashBlob } from '@openpost/editor-shared/project-bundle';
 import { fileWithInferredMediaType, prepareMediaImportFile } from '../media/media-file-types';
 import { probeMediaFile } from '../media/probe-client';
 import { mediaPool } from '../media/pool.svelte';
-import type { MediaAttribution, MediaMetadata, RecordingCaptureMetadata } from '../media/types';
+import type {
+	MediaAttribution,
+	MediaMetadata,
+	RecordingCaptureMetadata
+} from '@openpost/editor-shared/media';
 import { isLottieFile, parseLottieFileBytes } from '../lottie/metadata';
 
 export interface CloudProjectAssetImportOptions<TDocument extends object> {
@@ -15,6 +20,8 @@ export interface CloudProjectAssetImportOptions<TDocument extends object> {
 		fileName: string;
 		codec: string;
 	}) => Promise<'import' | 'cancel'>;
+	/** SRT and WebVTT files are captions, not media: the picker hands them here instead. */
+	onCaptionFile?: (file: File) => Promise<void>;
 }
 
 export interface CloudProjectAssetFileOptions<
@@ -218,13 +225,18 @@ export async function importCloudProjectAssetsFromPicker<TDocument extends objec
 				accept: {
 					'video/*': ['.mp4', '.mov', '.m4v', '.webm', '.mkv'],
 					'audio/*': ['.mp3', '.m4a', '.wav', '.ogg', '.flac'],
-					'image/*': ['.jpg', '.jpeg', '.png', '.webp', '.gif']
+					'image/*': ['.jpg', '.jpeg', '.png', '.webp', '.gif'],
+					...(options.onCaptionFile && { 'text/plain': [...CAPTION_FILE_EXTENSIONS] })
 				}
 			}
 		]
 	});
 	const imported: string[] = [];
 	for (const handle of handles) {
+		if (options.onCaptionFile && captionFileFormat(handle.name)) {
+			await options.onCaptionFile(await handle.getFile());
+			continue;
+		}
 		const media = await importCloudProjectAssetFile({
 			...options,
 			file: await handle.getFile()

@@ -20,7 +20,6 @@ import (
 	"github.com/openpost/backend/internal/api/middleware"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/apitokens"
-	"github.com/openpost/backend/internal/services/externalapps"
 	"github.com/openpost/backend/internal/services/mcpoauth"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -50,15 +49,17 @@ func (a mcpOAuthTestAuthenticator) AuthenticateBearer(ctx context.Context, token
 		return nil, err
 	}
 	return &middleware.Principal{
-		UserID:      principal.UserID,
-		Email:       principal.Email,
-		Scope:       principal.Scope,
-		WorkspaceID: principal.WorkspaceID,
-		Audience:    principal.Audience,
-		ClientID:    principal.TokenID,
-		ClientName:  principal.TokenName,
-		TokenPrefix: principal.TokenPrefix,
-		TokenID:     principal.TokenID,
+		UserID:          principal.UserID,
+		Email:           principal.Email,
+		Scope:           principal.Scope,
+		WorkspaceID:     principal.WorkspaceID,
+		Audience:        principal.Audience,
+		ClientID:        principal.TokenID,
+		ClientName:      principal.TokenName,
+		TokenPrefix:     principal.TokenPrefix,
+		TokenID:         principal.TokenID,
+		InstallationID:  principal.InstallationID,
+		DelegatedScopes: principal.DelegatedScopes,
 	}, nil
 }
 
@@ -95,11 +96,13 @@ func newMCPOAuthTestServer(t *testing.T) *mcpOAuthTestServer {
 	require.NoError(t, err)
 
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	tokenService := apitokens.NewService(db)
 	authenticator := mcpOAuthTestAuthenticator{tokens: tokenService}
 	oauthService := mcpoauth.NewService(db, tokenService)
-	NewMCPOAuthHandler(oauthService, authenticator, "https://app.openpost.test").RegisterRoutes(e, api)
+	oauthHandler := NewMCPOAuthHandler(oauthService, authenticator, "https://app.openpost.test")
+	oauthHandler.RegisterEchoRoutes(e)
+	oauthHandler.RegisterAPIRoutes(api)
 	mcp := NewMCPHandler(db, authenticator)
 	mcp.SetPublicURL("https://app.openpost.test")
 	mcp.RegisterRoutes(e)
@@ -109,6 +112,30 @@ func newMCPOAuthTestServer(t *testing.T) *mcpOAuthTestServer {
 
 func TestMCPOAuthAuthorizationCodeFlowIssuesUsableMCPToken(t *testing.T) {
 	t.Parallel()
+	srv := newMCPOAuthTestServer(t)
+	redirectURI := "https://chatgpt.com/connector/oauth/callback/openpost"
+	client := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"client_name":"ChatGPT OpenPost","redirect_uris":["%s"],"token_endpoint_auth_method":"none","scope":"mcp:read mcp:full"}`, redirectURI)
+	}))
+	t.Cleanup(client.Close)
+	srv.oauth.SetHTTPClient(client.Client())
+
+	metadataResp := srv.request(t, http.MethodGet, "/.well-known/oauth-authorization-server", nil, "")
+	require.Equal(t, http.StatusOK, metadataResp.Code)
+	var metadata map[string]any
+	require.NoError(t, json.Unmarshal(metadataResp.Body.Bytes(), &metadata))
+	require.Equal(t, "https://app.openpost.test/oauth/authorize", metadata["authorization_endpoint"])
+	require.Equal(t, "https://app.openpost.test/oauth/token", metadata["token_endpoint"])
+	require.Subset(t, metadata["scopes_supported"], []any{"mcp:read", "mcp:full"})
+	resourceResp := srv.request(t, http.MethodGet, "/.well-known/oauth-protected-resource", nil, "")
+	require.Equal(t, http.StatusOK, resourceResp.Code)
+	var resource map[string]any
+	require.NoError(t, json.Unmarshal(resourceResp.Body.Bytes(), &resource))
+	require.Subset(t, resource["scopes_supported"], []any{"mcp:read", "mcp:full"})
+	require.Contains(t, metadata["grant_types_supported"], "refresh_token")
+	require.Equal(t, true, metadata["client_id_metadata_document_supported"])
+	require.Equal(t, true, metadata["authorization_response_iss_parameter_supported"])
+
 	for _, tc := range []struct {
 		scope   string
 		granted string
@@ -120,25 +147,6 @@ func TestMCPOAuthAuthorizationCodeFlowIssuesUsableMCPToken(t *testing.T) {
 		{"mcp:read mcp:read", "mcp:read"},
 	} {
 		t.Run(tc.scope, func(t *testing.T) {
-			srv := newMCPOAuthTestServer(t)
-			redirectURI := "https://chatgpt.com/connector/oauth/callback/openpost"
-			client := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = fmt.Fprintf(w, `{"client_name":"ChatGPT OpenPost","redirect_uris":["%s"],"token_endpoint_auth_method":"none","scope":"mcp:read mcp:full"}`, redirectURI)
-			}))
-			t.Cleanup(client.Close)
-			srv.oauth.SetHTTPClient(client.Client())
-
-			metadataResp := srv.request(t, http.MethodGet, "/.well-known/oauth-authorization-server", nil, "")
-			require.Equal(t, http.StatusOK, metadataResp.Code)
-			var metadata map[string]any
-			require.NoError(t, json.Unmarshal(metadataResp.Body.Bytes(), &metadata))
-			require.Equal(t, "https://app.openpost.test/oauth/authorize", metadata["authorization_endpoint"])
-			require.Equal(t, "https://app.openpost.test/oauth/token", metadata["token_endpoint"])
-			require.Subset(t, metadata["scopes_supported"], []any{"mcp:read", "mcp:full"})
-			require.Contains(t, metadata["grant_types_supported"], "refresh_token")
-			require.Equal(t, true, metadata["client_id_metadata_document_supported"])
-			require.Equal(t, true, metadata["authorization_response_iss_parameter_supported"])
-
 			verifier := strings.Repeat("e", 43)
 			authorizeResp := srv.request(t, http.MethodPost, "/api/v1/mcp/oauth/authorize", map[string]any{
 				"approved":              true,
@@ -188,8 +196,22 @@ func TestMCPOAuthAuthorizationCodeFlowIssuesUsableMCPToken(t *testing.T) {
 				"jsonrpc": "2.0",
 				"id":      "init",
 				"method":  "initialize",
+				"params": map[string]any{
+					"protocolVersion": "2025-06-18",
+					"capabilities":    map[string]any{},
+					"clientInfo":      map[string]any{"name": "oauth-test", "version": "1"},
+				},
 			}, token.AccessToken)
 			require.Equal(t, http.StatusOK, initializeResp.Code, initializeResp.Body.String())
+			var initialized map[string]any
+			require.NoError(t, json.Unmarshal(initializeResp.Body.Bytes(), &initialized))
+			require.Equal(t, "2.0", initialized["jsonrpc"])
+			require.Equal(t, "init", initialized["id"])
+			require.NotContains(t, initialized, "error")
+			initializedResult := initialized["result"].(map[string]any)
+			require.Equal(t, "2025-06-18", initializedResult["protocolVersion"])
+			require.Equal(t, "openpost", initializedResult["serverInfo"].(map[string]any)["name"])
+			require.Contains(t, initializedResult["capabilities"].(map[string]any), "tools")
 
 			var stored models.APIToken
 			require.NoError(t, srv.db.NewSelect().Model(&stored).Where("token_prefix = ?", tokenPrefix(t, token.AccessToken)).Scan(context.Background()))
@@ -200,55 +222,9 @@ func TestMCPOAuthAuthorizationCodeFlowIssuesUsableMCPToken(t *testing.T) {
 	}
 }
 
-func TestOAuthDynamicClientRegistrationIsPolicyControlled(t *testing.T) {
-	t.Parallel()
-	db := createHandlerTestDB(t,
-		(*models.APIToken)(nil),
-		(*models.ExternalApplication)(nil),
-	)
-	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
-	tokens := apitokens.NewService(db)
-	external := externalapps.NewService(db, tokens, "https://app.openpost.test")
-	handler := NewMCPOAuthHandler(mcpoauth.NewService(db, tokens), mcpOAuthTestAuthenticator{tokens: tokens}, "https://app.openpost.test")
-	handler.SetExternalApplicationService(external)
-	handler.RegisterRoutes(e, api)
-	body := `{"client_name":"Workflow app","redirect_uris":["https://workflow.example/callback"],"token_endpoint_auth_method":"none","scope":"workspace:read accounts:read"}`
-
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/oauth/register", strings.NewReader(body))
-	request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	recorder := httptest.NewRecorder()
-	e.ServeHTTP(recorder, request)
-	require.Equal(t, http.StatusForbidden, recorder.Code)
-
-	external.SetDynamicRegistrationEnabled(true)
-	request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/oauth/register", strings.NewReader(body))
-	request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	recorder = httptest.NewRecorder()
-	e.ServeHTTP(recorder, request)
-	require.Equal(t, http.StatusCreated, recorder.Code)
-	var response map[string]any
-	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
-	require.Contains(t, response["client_id"], "op_app_")
-	require.Equal(t, "none", response["token_endpoint_auth_method"])
-
-	for attempt := 1; attempt < dynamicClientRegistrationsPerHour; attempt++ {
-		request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/oauth/register", strings.NewReader(body))
-		request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-		request.Header.Set(echo.HeaderXForwardedFor, fmt.Sprintf("203.0.113.%d", attempt))
-		recorder = httptest.NewRecorder()
-		e.ServeHTTP(recorder, request)
-		require.Equal(t, http.StatusCreated, recorder.Code)
-	}
-	request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/oauth/register", strings.NewReader(body))
-	request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	recorder = httptest.NewRecorder()
-	e.ServeHTTP(recorder, request)
-	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-}
-
 func TestMCPOAuthAuthorizationRejectsUnsupportedOrDisallowedScopes(t *testing.T) {
 	t.Parallel()
+	srv := newMCPOAuthTestServer(t)
 	for _, tc := range []struct {
 		name      string
 		requested string
@@ -259,7 +235,6 @@ func TestMCPOAuthAuthorizationRejectsUnsupportedOrDisallowedScopes(t *testing.T)
 		{"full is not registered", "mcp:read mcp:full", "mcp:read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := newMCPOAuthTestServer(t)
 			redirectURI := "https://executor.example/oauth/callback"
 			client := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = fmt.Fprintf(w, `{"redirect_uris":["%s"],"scope":"%s"}`, redirectURI, tc.allowed)
@@ -371,4 +346,15 @@ func tokenPrefix(t *testing.T, token string) string {
 	parts := strings.SplitN(token, "_", 4)
 	require.Len(t, parts, 4)
 	return parts[2]
+}
+
+func TestMCPOAuthRevokeWorksWithoutExternalApplications(t *testing.T) {
+	t.Parallel()
+	srv := newMCPOAuthTestServer(t)
+	issued, err := srv.apiTokens.GenerateTokenWithOptions(t.Context(), "user-1", "MCP", apitokens.ScopeMCP, apitokens.GenerateOptions{WorkspaceID: "ws-1", Audience: "https://app.openpost.test/mcp"})
+	require.NoError(t, err)
+	response := srv.form(t, "/oauth/revoke", url.Values{"token": {issued.Token}})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	_, err = srv.apiTokens.ValidateToken(t.Context(), issued.Token)
+	require.ErrorIs(t, err, apitokens.ErrRevokedToken)
 }

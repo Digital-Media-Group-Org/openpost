@@ -1,8 +1,4 @@
 // Ported from FreeCut (MIT).
-export type VerificationModel = 'gemma' | 'lfm';
-
-export type SceneDetectionMethod = 'histogram' | 'adaptive';
-
 export interface AdaptiveSceneCutMetrics {
 	kind: 'adaptive';
 	contentScore: number;
@@ -13,13 +9,6 @@ export interface AdaptiveSceneCutMetrics {
 	returnScore?: number;
 }
 
-export interface HistogramSceneCutMetrics {
-	kind: 'histogram';
-	histogramDistance: number;
-}
-
-export type SceneCutMetrics = AdaptiveSceneCutMetrics | HistogramSceneCutMetrics;
-
 export interface SceneCut {
 	/** Authoritative presentation time in the source media, in seconds. */
 	time: number;
@@ -28,18 +17,7 @@ export interface SceneCut {
 	/** Normalized detector confidence in the range 0..1. */
 	confidence: number;
 	type: 'cut';
-	metrics: SceneCutMetrics;
+	metrics: AdaptiveSceneCutMetrics;
 	/** Whether a verification model confirmed the candidate. */
 	verified?: boolean;
-}
-
-export type SceneDetectionStage = 'analyzing' | 'classifying' | 'loading-model' | 'verifying';
-
-export interface SceneDetectionProgress {
-	percent: number;
-	completed: number;
-	total: number;
-	sceneCuts: number;
-	stage: SceneDetectionStage;
-	verificationModel?: VerificationModel;
 }

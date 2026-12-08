@@ -42,13 +42,17 @@ const (
 	maxSignalAgeDays           = 30
 )
 
-var nativePlatforms = map[string]struct{}{
-	capabilities.ProviderLinkedIn: {},
-	capabilities.ProviderX:        {},
-	capabilities.ProviderMastodon: {},
-	capabilities.ProviderBluesky:  {},
-	capabilities.ProviderThreads:  {},
-}
+// Discovery plans content for the same destinations as publishing. DevNull is
+// an operator test sink, not a content audience.
+var nativePlatforms = func() map[string]struct{} {
+	platforms := make(map[string]struct{})
+	for _, capability := range capabilities.All() {
+		if capability.Provider != capabilities.ProviderDevNull {
+			platforms[capability.Provider] = struct{}{}
+		}
+	}
+	return platforms
+}()
 
 //nolint:gocyclo // Discovery input has independent privacy, freshness, and platform bounds.
 func validateAndNormalizeInput(input Input, now time.Time) (Input, error) {
@@ -80,8 +84,8 @@ func validateAndNormalizeInput(input Input, now time.Time) (Input, error) {
 	if input.Limit < 1 || input.Limit > maxResultLimit {
 		return Input{}, invalidInput("limit must be between 1 and 8")
 	}
-	if len(input.Platforms) == 0 || len(input.Platforms) > len(nativePlatforms) {
-		return Input{}, invalidInput("platforms must contain 1 to 5 native destinations")
+	if len(input.Platforms) == 0 || len(input.Platforms) > MaxPlatforms {
+		return Input{}, invalidInput("platforms must contain 1 to 32 supported destinations")
 	}
 	seenPlatforms := make(map[string]struct{}, len(input.Platforms))
 	for index, platform := range input.Platforms {
@@ -160,7 +164,7 @@ func decodeStrictOutput(text string, target any) error {
 }
 
 //nolint:gocyclo // Every opportunity is untrusted model output with independent structural checks.
-func validateAndNormalizeOutput(output generatedResult, input Input, now time.Time) ([]Opportunity, error) {
+func validateAndNormalizeOutput(output generatedResult, input Input, now time.Time, webSearch bool) ([]Opportunity, error) {
 	if len(output.Opportunities) == 0 || len(output.Opportunities) > input.Limit {
 		return nil, invalidOutput("opportunities must contain 1 to the requested limit")
 	}
@@ -193,15 +197,11 @@ func validateAndNormalizeOutput(output generatedResult, input Input, now time.Ti
 		if err != nil {
 			return nil, invalidOutput("opportunity hook is missing or too long")
 		}
-		signalDate, err := currentDate(generated.SignalDate, now)
-		if err != nil {
-			return nil, invalidOutput("opportunity signal_date is outside the current window")
-		}
 		angles, err := normalizeAngles(generated.Angles)
 		if err != nil {
 			return nil, err
 		}
-		sources, err := normalizeSources(generated.Sources, now)
+		signalDate, sources, err := opportunityEvidence(generated, now, webSearch)
 		if err != nil {
 			return nil, err
 		}
@@ -222,6 +222,21 @@ func validateAndNormalizeOutput(output generatedResult, input Input, now time.Ti
 		})
 	}
 	return opportunities, nil
+}
+
+func opportunityEvidence(generated generatedOpportunity, now time.Time, webSearch bool) (string, []SourceCitation, error) {
+	if !webSearch {
+		if generated.SignalDate != "" || len(generated.Sources) != 0 {
+			return "", nil, invalidOutput("context-only ideas cannot claim research evidence")
+		}
+		return "", nil, nil
+	}
+	date, err := currentDate(generated.SignalDate, now)
+	if err != nil {
+		return "", nil, invalidOutput("opportunity signal_date is outside the current window")
+	}
+	sources, err := normalizeSources(generated.Sources, now)
+	return date, sources, err
 }
 
 func normalizeAngles(generated []generatedAngle) ([]Angle, error) {

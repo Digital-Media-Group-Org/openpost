@@ -1,13 +1,14 @@
 <script lang="ts">
-	import { Button, buttonVariants } from '$lib/components/ui/button';
-	import { Textarea } from '$lib/components/ui/textarea';
-	import { Label } from '$lib/components/ui/label';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import ReorderList from '$lib/components/reorder-list.svelte';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import { m } from '$lib/paraglide/messages';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { Button, buttonVariants } from '#lib/components/ui/button/index.ts';
+	import { Textarea } from '#lib/components/ui/textarea/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import ReorderList from '#lib/components/reorder-list.svelte';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	import TextField from './text-field.svelte';
 	import ImageField from './image-field.svelte';
 	import RowActions from './row-actions.svelte';
@@ -89,15 +90,41 @@
 									)}
 							/>
 						</div>
-						<Button
-							variant="ghost"
-							size="icon"
-							disabled={person.id === value.self_id ||
-								people.length <= 2 ||
-								messages.some((message) => message.sender_id === person.id)}
-							onclick={() => patch({ people: people.filter((p) => p.id !== person.id) })}
-							aria-label={m.common_delete()}><ThemeIcon role="delete" class="size-4" /></Button
+						<Tip
+							label={m.common_delete()}
+							hint={person.id === value.self_id
+								? m.tip_conversation_owner_stays()
+								: people.length <= 2
+									? m.tip_conversation_two_people()
+									: messages.some((message) => message.sender_id === person.id)
+										? m.tip_delete_their_messages_first()
+										: ''}
 						>
+							{#snippet trigger(tipProps)}
+								<!-- A disabled button gets no pointer events, so the wrapper carries its tooltip. -->
+								<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+								<span
+									{...tipProps}
+									tabindex={person.id === value.self_id ||
+									people.length <= 2 ||
+									messages.some((message) => message.sender_id === person.id)
+										? 0
+										: undefined}
+									class="inline-flex"
+								>
+									<Button
+										variant="ghost"
+										size="icon"
+										disabled={person.id === value.self_id ||
+											people.length <= 2 ||
+											messages.some((message) => message.sender_id === person.id)}
+										onclick={() => patch({ people: people.filter((p) => p.id !== person.id) })}
+										aria-label={m.common_delete()}
+										><ThemeIcon role="delete" class="size-4" /></Button
+									>
+								</span>
+							{/snippet}
+						</Tip>
 					</div>
 					<ImageField
 						{workspaceId}

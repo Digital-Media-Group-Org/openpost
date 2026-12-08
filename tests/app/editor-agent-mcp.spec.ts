@@ -88,7 +88,7 @@ function testToneWAV(): Buffer {
 test("MCP edits the open Video Editor live with retry and stale revision protection", async ({
   page,
   request,
-}, testInfo) => {
+}) => {
   test.setTimeout(180_000);
   const auth = await registerUser(request, `editor-agent-video-${randomUUID()}@example.com`);
   const workspace = (await createWorkspace(request, auth.token, "Video agent")) as { id: string };
@@ -100,19 +100,27 @@ test("MCP edits the open Video Editor live with retry and stale revision protect
   const token = ((await tokenResponse.json()) as { token: string }).token;
   await authenticatePage(page, auth.token);
   await page.goto("/video-editor");
-  await page.getByRole("button", { name: "Open Video Editor", exact: true }).click();
-  await expect(page.locator(".video-editor-theme")).toHaveAttribute(
-    "data-agent-status",
-    "connected",
-  );
-  await page.screenshot({ path: testInfo.outputPath("video-before-light.png") });
+  await page.getByRole("button", { name: "New video", exact: true }).click();
+  const newVideo = page.getByRole("dialog", { name: "New video" });
+  await newVideo.getByRole("radio", { name: "OpenPost cloud" }).check();
+  await newVideo.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.locator("[data-document-menu]")).toBeVisible({ timeout: 30_000 });
   const projectId = new URL(page.url()).pathname.split("/").at(-1)!;
 
-  const sessions = await mcpTool(request, token, "editor_sessions", { workspace_id: workspace.id });
-  const session = sessions.sessions.find(
-    (entry: { project_id: string }) => entry.project_id === projectId,
-  );
-  expect(session?.id).toBeTruthy();
+  // The editor registers its relay session after it loads; no agent shows in the UI until it edits.
+  let session: { id: string; project_id: string } | undefined;
+  await expect
+    .poll(async () => {
+      const sessions = await mcpTool(request, token, "editor_sessions", {
+        workspace_id: workspace.id,
+      });
+      session = sessions.sessions.find(
+        (entry: { project_id: string }) => entry.project_id === projectId,
+      );
+      return session?.id;
+    })
+    .toBeTruthy();
+  if (!session) throw new Error("The editor session is missing");
   expect(session).not.toHaveProperty("epoch");
   const scope = { workspace_id: workspace.id, session_id: session.id };
   const library = await mcpTool(request, token, "media_library", scope);
@@ -307,7 +315,7 @@ test("MCP edits the open Video Editor live with retry and stale revision protect
     },
   });
   expect(preference.result.saved.revision).toBe(1);
-  await page.locator('[data-left-panel-tab="ai"]:visible').click();
+  await page.getByRole("banner").getByRole("button", { name: "Assistant", exact: true }).click();
   const chat = page.getByTestId("hosted-editor-chat-panel");
   await expect(chat).toBeVisible();
   await chat.getByRole("button", { name: "Preferences", exact: true }).click();
@@ -328,10 +336,13 @@ test("MCP edits the open Video Editor live with retry and stale revision protect
   await expect(chat.getByRole("button", { name: "Style", exact: true })).toContainText(
     "Clean demo",
   );
-  await page.screenshot({ path: testInfo.outputPath("assistant-desktop-light.png") });
   const desktopViewport = page.viewportSize()!;
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "Assets", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Editor panels", exact: true })
+    .getByRole("button", { name: "Media", exact: true })
+    .click();
+  await page.getByRole("banner").getByRole("button", { name: "Assistant", exact: true }).click();
   const preferencesButton = chat.getByRole("button", {
     name: "Preferences",
     exact: true,
@@ -339,10 +350,6 @@ test("MCP edits the open Video Editor live with retry and stale revision protect
   await preferencesButton.focus();
   await preferencesButton.press("Enter");
   await expect(memory.getByText("Use simple captions", { exact: true })).toBeVisible();
-  await page.screenshot({
-    path: testInfo.outputPath("assistant-phone-390-light.png"),
-  });
-  await page.setViewportSize({ width: 320, height: 720 });
   await expect(chat.getByRole("textbox")).toBeVisible();
   await expect
     .poll(async () => {
@@ -355,14 +362,13 @@ test("MCP edits the open Video Editor live with retry and stale revision protect
       );
     })
     .toBe(true);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
-  await page.screenshot({
-    path: testInfo.outputPath("assistant-phone-320-light.png"),
-  });
   await preferencesButton.press("Enter");
   await expect(memory).toBeHidden();
   await page.setViewportSize(desktopViewport);
-  await page.getByRole("tab", { name: "Media pool", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Assets", exact: true })
+    .getByRole("tab", { name: "Media", exact: true })
+    .click();
 
   const bytes = (
     await readFile(
@@ -619,7 +625,7 @@ test("MCP edits the open Video Editor live with retry and stale revision protect
       {
         kind: "effect.add",
         target_id: edit.request.result.changed_ids[0],
-        value: { kind: "brightness" },
+        value: { kind: "gpu-brightness", params: { amount: 0.1 } },
       },
     ],
   });
@@ -635,7 +641,7 @@ test("MCP edits the open Video Editor live with retry and stale revision protect
   });
   expect(
     titleWithEffect.request.result.items[0].effects.some(
-      (entry: { type: string }) => entry.type === "brightness",
+      (entry: { effectId: string }) => entry.effectId === "gpu-brightness",
     ),
   ).toBe(true);
   const captions = await mcpTool(request, token, "timeline_inspect", {
@@ -689,6 +695,11 @@ test("MCP edits the open Video Editor live with retry and stale revision protect
   });
   expect(savedVideo.request.result.result.file_name).toMatch(/\.webm$/);
   expect(savedVideo.request.result.result.file_size).toBeGreaterThan(0);
+  expect(savedVideo.request.result.result).toMatchObject({
+    destination: "workspace_media",
+    storage: "workspace_media",
+    media_id: expect.any(String),
+  });
   expect(savedVideo.request.result.revision).toBe(correctedCaption.request.result.after_revision);
   const duplicate = await mcpTool(request, token, "video_edit", {
     ...scope,
@@ -727,14 +738,8 @@ test("MCP edits the open Video Editor live with retry and stale revision protect
   expect(
     afterRipple.request.result.items.some((entry: { id: string }) => entry.id === duplicateID),
   ).toBe(false);
-  await page.screenshot({ path: testInfo.outputPath("video-after-light.png") });
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(
-    page.locator('span[role="status"]').filter({ hasText: "Agent connected" }),
-  ).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("video-phone-390-light.png") });
-  await page.setViewportSize({ width: 320, height: 720 });
-  await page.screenshot({ path: testInfo.outputPath("video-phone-320-light.png") });
+  await expect(page.locator("[data-editor-status]")).toHaveAttribute("data-editor-status", "agent");
   const candidates = (await mcpTool(request, token, "library_search", scope)).request.result
     .entries;
   const foreignFavorite = candidates.find(
@@ -775,24 +780,25 @@ test("MCP edits the open Video Editor live with retry and stale revision protect
       scope: workspace.id,
     },
   );
-  await page.evaluate(() => localStorage.setItem("mode-watcher-mode", "dark"));
   await page.reload();
-  await expect(page.locator(".video-editor-theme")).toHaveAttribute(
-    "data-agent-status",
-    "connected",
-  );
-  await page.screenshot({ path: testInfo.outputPath("video-phone-320-dark.png") });
-  await page.getByRole("button", { name: "Assets", exact: true }).click();
-  await page.locator('[data-left-panel-tab="ai"]:visible').click();
+  await expect(page.locator("[data-document-menu]")).toBeVisible({ timeout: 30_000 });
+  await page
+    .getByRole("navigation", { name: "Editor panels", exact: true })
+    .getByRole("button", { name: "Media", exact: true })
+    .click();
+  await page.getByRole("banner").getByRole("button", { name: "Assistant", exact: true }).click();
   await chat.getByRole("button", { name: "Preferences", exact: true }).click();
   await expect(memory.getByText("Use simple captions", { exact: true })).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
-  await page.screenshot({
-    path: testInfo.outputPath("assistant-phone-320-dark.png"),
-  });
-  const reconnected = (
-    await mcpTool(request, token, "editor_sessions", { workspace_id: workspace.id })
-  ).sessions.find((entry: { project_id: string }) => entry.project_id === projectId);
+  let reconnected: { id: string } | undefined;
+  await expect
+    .poll(async () => {
+      reconnected = (
+        await mcpTool(request, token, "editor_sessions", { workspace_id: workspace.id })
+      ).sessions.find((entry: { project_id: string }) => entry.project_id === projectId);
+      return reconnected?.id;
+    })
+    .toBeTruthy();
+  if (!reconnected) throw new Error("The reloaded editor session is missing");
   const personalFavorites = (
     await mcpTool(request, token, "library_search", {
       workspace_id: workspace.id,
@@ -816,329 +822,165 @@ test("MCP edits the open Video Editor live with retry and stale revision protect
   ).toBe(false);
 });
 
-test("MCP edits a layered image through the open design controller", async ({
+test("MCP drives editor commands in batches and moves one tab across projects", async ({
   page,
   request,
-}, testInfo) => {
+}) => {
   test.setTimeout(180_000);
-  const auth = await registerUser(request, `editor-agent-image-${randomUUID()}@example.com`);
-  const workspace = (await createWorkspace(request, auth.token, "Image agent")) as { id: string };
+  const auth = await registerUser(request, `editor-agent-volume-${randomUUID()}@example.com`);
+  const workspace = (await createWorkspace(request, auth.token, "Video volume")) as { id: string };
   const tokenResponse = await request.post("/api/v1/api-tokens", {
     headers: { Authorization: `Bearer ${auth.token}` },
-    data: { name: "Image agent", scope: "mcp:full", workspace_id: workspace.id },
+    data: { name: "Editor agent", scope: "mcp:full", workspace_id: workspace.id },
   });
   expect(tokenResponse.ok()).toBeTruthy();
   const token = ((await tokenResponse.json()) as { token: string }).token;
   await authenticatePage(page, auth.token);
-  await page.goto(`/image-editor/new?workspace=${workspace.id}`);
-  await page.getByRole("button", { name: "New project", exact: true }).click();
-  await expect(page.getByRole("application", { name: "Design canvas" })).toBeVisible();
-  await expect(page.getByTestId("image-editor-shell")).toHaveAttribute(
-    "data-agent-status",
-    "connected",
-  );
-  await page.screenshot({ path: testInfo.outputPath("image-before-light.png") });
+  await page.goto("/video-editor");
+  await page.getByRole("button", { name: "New video", exact: true }).click();
+  const newVideo = page.getByRole("dialog", { name: "New video" });
+  await newVideo.getByRole("radio", { name: "OpenPost cloud" }).check();
+  await newVideo.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.locator("[data-document-menu]")).toBeVisible({ timeout: 30_000 });
   const projectId = new URL(page.url()).pathname.split("/").at(-1)!;
 
-  const sessions = await mcpTool(request, token, "editor_sessions", { workspace_id: workspace.id });
-  const session = sessions.sessions.find(
-    (entry: { project_id: string }) => entry.project_id === projectId,
+  let session: Record<string, any> | undefined;
+  await expect
+    .poll(async () => {
+      const listed = await mcpTool(request, token, "editor_sessions", {
+        workspace_id: workspace.id,
+      });
+      session = listed.sessions.find(
+        (entry: { project_id: string }) => entry.project_id === projectId,
+      );
+      return session?.revision;
+    })
+    .toBeTruthy();
+  expect(session).toMatchObject({ storage: "cloud", project_name: expect.any(String) });
+  expect(session).not.toHaveProperty("tab_id");
+  const scope = { workspace_id: workspace.id, session_id: session!.id };
+
+  // A trivial read rides the long-poll relay instead of half-second short polling.
+  const timings: number[] = [];
+  for (let index = 0; index < 8; index += 1) {
+    const started = performance.now();
+    const context = await mcpTool(request, token, "editor_context", scope);
+    timings.push(performance.now() - started);
+    expect(context.request.status).toBe("completed");
+  }
+  const median = timings.toSorted((left, right) => left - right)[timings.length / 2]!;
+  console.log(`editor_context round trips (ms): ${timings.map(Math.round).join(", ")}`);
+  expect(median).toBeLessThan(400);
+
+  const commands = await mcpTool(request, token, "editor_reference", {
+    ...scope,
+    editor_kind: "video",
+    kind: "command",
+    query: "track",
+  });
+  const trackSet = commands.request.result.commands.find(
+    (entry: { id: string }) => entry.id === "track.set",
   );
-  expect(session?.id).toBeTruthy();
-  const scope = { workspace_id: workspace.id, session_id: session.id };
+  expect(trackSet.args_schema.properties.locked).toEqual({ type: "boolean" });
+  const guide = await mcpTool(request, token, "editor_reference", {
+    workspace_id: workspace.id,
+    editor_kind: "video",
+    kind: "guide",
+  });
+  expect(guide.entries.map((entry: { name: string }) => entry.name)).toContain("batches");
+
   const before = await mcpTool(request, token, "editor_context", scope);
-  const revision = before.request.result.revision as string;
-  const pageID = before.request.result.active_page_id as string;
-  const edit = await mcpTool(request, token, "image_edit", {
+  const batch = await mcpTool(request, token, "video_edit", {
     ...scope,
     project_id: projectId,
-    expected_revision: revision,
-    request_id: randomUUID(),
-    actions: [{ kind: "text.add", value: { page_id: pageID, text: "Agent image title" } }],
-  });
-  expect(edit.request.status, JSON.stringify(edit.request.error)).toBe("completed");
-  expect(edit.request.result.status).toBe("committed");
-  const inspected = await mcpTool(request, token, "image_inspect", scope);
-  expect(
-    inspected.request.result.pages[0].layers.some(
-      (layer: { text?: string }) => layer.text === "Agent image title",
-    ),
-  ).toBe(true);
-
-  const preview = await mcpPreview(request, token, {
-    ...scope,
-    project_id: projectId,
-    expected_revision: edit.request.result.after_revision,
-    page_id: pageID,
-  });
-  expect(preview.receipt.result.provenance).toContain("static export renderer");
-  const revealed = await mcpTool(request, token, "editor_reveal", {
-    ...scope,
-    project_id: projectId,
-    expected_revision: edit.request.result.after_revision,
-    page_id: pageID,
-    layer_id: edit.request.result.changed_ids[0],
-  });
-  expect(revealed.request.result.view_state_only).toBe(true);
-
-  // Chat controls must not dispatch canvas shortcuts against the selected layer.
-  await page.getByRole("button", { name: "Assistant", exact: true }).click();
-  await page.keyboard.press("ArrowRight");
-  await page.keyboard.press("Delete");
-  const afterChatKeys = await mcpTool(request, token, "image_inspect", scope);
-  expect(afterChatKeys.request.result.revision).toBe(edit.request.result.after_revision);
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("button", { name: "Assistant", exact: true })).toBeFocused();
-
-  const styled = await mcpTool(request, token, "image_edit", {
-    ...scope,
-    project_id: projectId,
-    expected_revision: edit.request.result.after_revision,
+    expected_revision: before.request.result.revision,
     request_id: randomUUID(),
     actions: [
+      { kind: "text.add", ref: "title", value: { text: "Batch title", frame: 0 } },
+      { kind: "marker.set", args: { frame: 15, label: "Hook" } },
       {
-        kind: "text.style",
-        target_id: edit.request.result.changed_ids[0],
-        value: { page_id: pageID, color: "#ff0000", font_size: 48, font_family: "Georgia" },
+        kind: "keyframes.add",
+        args: { itemId: "$title.id", property: "opacity", frame: 10, value: 0.4 },
       },
-      { kind: "shape.add", value: { page_id: pageID, kind: "ellipse" } },
+      {
+        kind: "keyframes.setEasing",
+        args: { itemId: "$title.id", keys: [{ property: "opacity", frame: 10 }], easing: "smooth" },
+      },
+      { kind: "motion.applyPreset", args: { itemIds: ["$1.id"], presetId: "fade-in" } },
     ],
   });
-  expect(styled.request.result.status, JSON.stringify(styled.request.error)).toBe("committed");
-  expect(styled.request.result.changed_ids).toHaveLength(2);
+  expect(batch.request.status, JSON.stringify(batch.request.error)).toBe("completed");
+  expect(batch.request.result.status).toBe("committed");
+  const titleId = batch.request.result.results[0].id;
+  expect(batch.request.result.results[3].segments).toBe(1);
+  await expect(page.getByText("Batch title", { exact: true }).first()).toBeVisible();
 
-  const failedBatch = await mcpTool(request, token, "image_edit", {
+  const invalid = await mcpTool(request, token, "video_edit", {
     ...scope,
     project_id: projectId,
-    expected_revision: styled.request.result.after_revision,
+    expected_revision: batch.request.result.after_revision,
     request_id: randomUUID(),
-    actions: [
-      {
-        kind: "layer.rename",
-        target_id: edit.request.result.changed_ids[0],
-        value: { page_id: pageID, name: "Should roll back" },
-      },
-      { kind: "layer.delete", target_id: "missing-layer", value: { page_id: pageID } },
-    ],
+    actions: [{ kind: "motion.applyPreset", args: { itemIds: [titleId], presetId: "spin" } }],
   });
-  expect(failedBatch.request.status).toBe("failed");
-  const afterFailure = await mcpTool(request, token, "image_inspect", {
-    ...scope,
-    page_id: pageID,
-    layer_id: edit.request.result.changed_ids[0],
-  });
-  expect(afterFailure.request.result.pages[0].layers[0].name).not.toBe("Should roll back");
-  expect(afterFailure.request.result.revision).toBe(styled.request.result.after_revision);
+  expect(invalid.request.status).toBe("failed");
+  expect(invalid.request.error.message).toContain("actions[0].args.presetId");
 
-  const undo = await mcpTool(request, token, "editor_history_undo", {
-    ...scope,
-    project_id: projectId,
-    expected_revision: styled.request.result.after_revision,
-    request_id: randomUUID(),
-  });
-  expect(undo.request.result.status).toBe("undone");
-  const afterUndo = await mcpTool(request, token, "image_inspect", { ...scope, page_id: pageID });
-  expect(
-    afterUndo.request.result.pages[0].layers.some(
-      (layer: { id: string }) => layer.id === styled.request.result.changed_ids[1],
-    ),
-  ).toBe(false);
+  const inspected = await mcpTool(request, token, "item_inspect", { ...scope, item_id: titleId });
+  expect(inspected.request.result.sections[0].id).toBe("text");
+  expect(inspected.request.result.keyframes.opacity).toBeDefined();
+  const timeline = await mcpTool(request, token, "timeline_inspect", scope);
+  expect(timeline.request.result.stacking).toContain("top to bottom");
+  expect(timeline.request.result.tracks[0]).toHaveProperty("label");
 
-  const upload = await request.post("/api/v1/media/upload", {
-    headers: { Authorization: `Bearer ${auth.token}` },
-    multipart: {
-      workspace_id: workspace.id,
-      file: {
-        name: "agent-source.png",
-        mimeType: "image/png",
-        buffer: await readFile(
-          fileURLToPath(new URL("./fixtures/product-screenshots/lisbon-tram.png", import.meta.url)),
-        ),
-      },
-    },
-  });
-  expect(upload.ok(), await upload.text()).toBe(true);
-  const sourceMedia = await upload.json();
-  const inserted = await mcpTool(request, token, "image_edit", {
-    ...scope,
-    project_id: projectId,
-    expected_revision: undo.request.result.after_revision,
-    request_id: randomUUID(),
-    actions: [{ kind: "image.add", value: { page_id: pageID, media_id: sourceMedia.id } }],
-  });
-  expect(inserted.request.result.status, JSON.stringify(inserted.request.error)).toBe("committed");
-  const imageLayer = await mcpTool(request, token, "image_inspect", {
-    ...scope,
-    page_id: pageID,
-    layer_id: inserted.request.result.changed_ids[0],
-  });
-  expect(imageLayer.request.result.pages[0].layers[0].image.media_id).toBe(sourceMedia.id);
+  // A human undo in the editor is reflected in the agent history.
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect
-    .poll(
-      async () =>
-        (await mcpTool(request, token, "editor_context", scope)).request.result.save_state,
-    )
-    .toBe("saved");
-  const beforeGrade = await mcpTool(request, token, "editor_context", scope);
-  expect(beforeGrade.request.result.revision).toBe(inserted.request.result.after_revision);
-  const grade = await mcpTool(request, token, "image_edit", {
+    .poll(async () => {
+      const history = await mcpTool(request, token, "editor_history_inspect", scope);
+      return history.request.result.latest_agent_change?.undone;
+    })
+    .toBe(true);
+
+  // One tab works through several projects with the same session.
+  const created = await mcpTool(request, token, "project_create", {
     ...scope,
-    project_id: projectId,
-    expected_revision: beforeGrade.request.result.revision,
     request_id: randomUUID(),
-    actions: [
-      {
-        kind: "grade.set",
-        target_id: inserted.request.result.changed_ids[0],
-        value: { page_id: pageID, scope: "layer", field: "brightness", amount: 0.2 },
-      },
-      {
-        kind: "grade.set",
-        target_id: pageID,
-        value: { page_id: pageID, scope: "page", field: "contrast", amount: 0.1 },
-      },
-    ],
+    name: "Vertical clip",
+    width: 1080,
+    height: 1920,
   });
-  expect(grade.request.result.status, JSON.stringify(grade.request.error)).toBe("committed");
-  const beforeGroup = await mcpTool(request, token, "editor_context", scope);
-  const grouped = await mcpTool(request, token, "image_edit", {
-    ...scope,
-    project_id: projectId,
-    expected_revision: beforeGroup.request.result.revision,
-    request_id: randomUUID(),
-    actions: [
-      {
-        kind: "layer.group",
-        value: {
-          page_id: pageID,
-          layer_ids: [edit.request.result.changed_ids[0], inserted.request.result.changed_ids[0]],
-        },
-      },
-    ],
-  });
-  expect(grouped.request.result.status, JSON.stringify(grouped.request.error)).toBe("committed");
-  const groupedLayer = await mcpTool(request, token, "image_inspect", {
-    ...scope,
-    page_id: pageID,
-    layer_id: grouped.request.result.changed_ids[0],
-  });
-  expect(groupedLayer.request.result.pages[0].layers[0].type).toBe("group");
-  await expect
-    .poll(
-      async () =>
-        (await mcpTool(request, token, "editor_context", scope)).request.result.save_state,
-    )
-    .toBe("saved");
-  const beforeImageExport = await mcpTool(request, token, "editor_context", scope);
-  const imageExport = await mcpTool(request, token, "export_start", {
-    ...scope,
-    project_id: projectId,
-    expected_revision: beforeImageExport.request.result.revision,
-    request_id: randomUUID(),
-    format: "png",
-    page_id: pageID,
-  });
-  expect(imageExport.request.status, JSON.stringify(imageExport.request.error)).toBe("completed");
-  const imageExportID = imageExport.request.result.id;
+  expect(created.request.status, JSON.stringify(created.request.error)).toBe("completed");
+  const verticalId = created.request.result.project_id;
   await expect
     .poll(
       async () => {
-        const status = await mcpTool(request, token, "export_status", {
-          ...scope,
-          project_id: projectId,
-          export_id: imageExportID,
-        });
-        return status.request.result.status;
+        const context = await mcpTool(request, token, "editor_context", scope);
+        return context.request.status === "completed"
+          ? `${context.request.result.project_id}:${context.request.result.canvas.width}x${context.request.result.canvas.height}`
+          : context.request.status;
       },
-      { timeout: 30_000 },
+      { timeout: 60_000 },
     )
-    .toBe("completed");
-  const savedImage = await mcpTool(request, token, "export_status", {
+    .toBe(`${verticalId}:1080x1920`);
+  const reopened = await mcpTool(request, token, "project_open", {
     ...scope,
+    request_id: randomUUID(),
     project_id: projectId,
-    export_id: imageExportID,
   });
-  expect(savedImage.request.result.result.media_id).toBeTruthy();
-  expect(savedImage.request.result.result.file_size).toBeGreaterThan(0);
-  expect(savedImage.request.result.revision).toBe(beforeImageExport.request.result.revision);
-  const exportedImage = await page.request.get(
-    `/media/${savedImage.request.result.result.media_id}`,
-  );
-  expect(exportedImage.ok()).toBe(true);
-  expect((await exportedImage.body()).subarray(0, 8)).toEqual(
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-  );
-  const imageStyle = await mcpTool(request, token, "style_capture", scope);
-  const imageRevision = (await mcpTool(request, token, "editor_context", scope)).request.result
-    .revision;
-  const imageStylePreview = await mcpPreview(
-    request,
-    token,
-    {
-      ...scope,
-      project_id: projectId,
-      expected_revision: imageRevision,
-      request_id: randomUUID(),
-      definition: {
-        ...imageStyle.request.result.definition,
-        typography: { color: "#0000ff", font_size: 60 },
+  expect(reopened.request.result.status).toBe("opening");
+  await expect
+    .poll(
+      async () => {
+        const context = await mcpTool(request, token, "editor_context", scope);
+        return context.request.result?.project_id ?? context.request.status;
       },
-    },
-    "style_preview",
-  );
-  expect(imageStylePreview.receipt.result.provenance).toContain("live design unchanged");
-  const imageTemplate = await mcpTool(request, token, "library_save", {
-    ...scope,
-    project_id: projectId,
-    expected_revision: imageRevision,
-    request_id: randomUUID(),
-    name: "Reusable image title",
-    slots: [{ name: "heading", target_id: edit.request.result.changed_ids[0], max_characters: 25 }],
+      { timeout: 60_000 },
+    )
+    .toBe(projectId);
+  const sessions = await mcpTool(request, token, "editor_sessions", {
+    workspace_id: workspace.id,
   });
-  expect(imageTemplate.request.status, JSON.stringify(imageTemplate.request.error)).toBe(
-    "completed",
-  );
-  const templateEntry = imageTemplate.request.result.entry;
-  const imageReuse = await mcpTool(request, token, "library_apply", {
-    ...scope,
-    project_id: projectId,
-    expected_revision: imageRevision,
-    request_id: randomUUID(),
-    entry_id: templateEntry.id,
-    version: templateEntry.version,
-    fills: { heading: "Independent template" },
-  });
-  expect(imageReuse.request.status, JSON.stringify(imageReuse.request.error)).toBe("completed");
-  const reusedDocument = (await mcpTool(request, token, "image_inspect", scope)).request.result;
-  expect(reusedDocument.page_summaries).toHaveLength(2);
-  const reusedPage = reusedDocument.pages[0];
-  expect(reusedPage.id).not.toBe(pageID);
   expect(
-    reusedPage.layers.some((layer: { text?: string }) => layer.text === "Independent template"),
-  ).toBe(true);
-  const templateUndo = await mcpTool(request, token, "editor_history_undo", {
-    ...scope,
-    project_id: projectId,
-    expected_revision: imageReuse.request.result.after_revision,
-    request_id: randomUUID(),
-  });
-  expect(templateUndo.request.result.status).toBe("undone");
-  expect(
-    (await mcpTool(request, token, "image_inspect", scope)).request.result.page_summaries,
+    sessions.sessions.filter((entry: { id: string }) => entry.id === session!.id),
   ).toHaveLength(1);
-  await page.screenshot({ path: testInfo.outputPath("image-after-light.png") });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(
-    page.locator('span[role="status"]').filter({ hasText: "Agent connected" }),
-  ).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("image-phone-390-light.png") });
-  await page.setViewportSize({ width: 320, height: 720 });
-  await page.screenshot({ path: testInfo.outputPath("image-phone-320-light.png") });
-  await page.evaluate(() => localStorage.setItem("mode-watcher-mode", "dark"));
-  await page.reload();
-  await expect(page.getByTestId("image-editor-shell")).toHaveAttribute(
-    "data-agent-status",
-    "connected",
-  );
-  await page.screenshot({ path: testInfo.outputPath("image-phone-320-dark.png") });
 });

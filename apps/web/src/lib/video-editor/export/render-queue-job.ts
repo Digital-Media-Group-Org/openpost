@@ -7,6 +7,7 @@ import type {
 } from '../project/types';
 import type { AudioEqSettings } from '../audio/types';
 import type { ExportPreflightResult } from '../media/export-preflight';
+import type { InstantPlan } from './instant-plan';
 import type {
 	RenderQueueJob,
 	RenderQueueSettings,
@@ -39,7 +40,7 @@ interface RenderQueueJobBuildOptions {
 	busAudioEq?: AudioEqSettings;
 }
 
-export function captureRenderSnapshot(
+function captureRenderSnapshot(
 	project: Project,
 	tracks: readonly TimelineTrack[],
 	items: readonly TimelineItem[],
@@ -70,7 +71,8 @@ function assembleRenderQueueJob(
 	options: RenderQueueJobBuildOptions,
 	snapshot: RenderQueueSnapshot,
 	range: RenderQueueRange,
-	name: string
+	name: string,
+	plan?: InstantPlan
 ): RenderQueueJob {
 	return {
 		id: crypto.randomUUID(),
@@ -80,6 +82,7 @@ function assembleRenderQueueJob(
 		progress: 0,
 		settings: { ...options.settings, range },
 		snapshot,
+		plan,
 		createdAt: Date.now()
 	};
 }
@@ -110,7 +113,8 @@ export function buildRenderQueueJob(options: RenderQueueJobBuildOptions): Render
 			startFrame: options.preflight.range.startFrame,
 			endFrame: options.preflight.range.endFrame
 		},
-		options.project.name
+		options.project.name,
+		options.preflight.plan
 	);
 }
 

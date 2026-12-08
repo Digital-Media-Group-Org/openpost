@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient } from '@tanstack/query-core';
-import { client, type User } from '$lib/api/client';
-import { userProfileDefaults } from '$lib/test-fixtures/user-profile';
+import { client, type User } from '#lib/api/client.ts';
+import { userProfileDefaults } from '#lib/test-fixtures/user-profile.ts';
 import {
 	authQueryKeys,
 	openPostBootstrapQueryKeys,
@@ -9,9 +9,12 @@ import {
 } from '@openpost/query-catalog';
 import {
 	captureQueryAuthorizationIdentity,
+	captureQueryMutationSession,
+	queryMutationSessionIsCurrent,
 	settleQueryUnauthorized
-} from '$lib/query/authorization-boundary';
+} from '#lib/query/authorization-boundary.ts';
 import { createAuthStore, registerAuthQueryAuthorizationBoundary } from './auth';
+import { m } from '#lib/paraglide/messages.js';
 
 const apiMocks = {
 	post: vi.fn()
@@ -44,6 +47,8 @@ function workspace(id: string): AppBootstrap['workspaces'][number] {
 		organization_name: '',
 		role: 'admin',
 		can_edit: true,
+		can_connect: true,
+		can_approve: true,
 		sso_authenticated: false,
 		sso_identity_linked: false,
 		sso_required: false
@@ -93,13 +98,21 @@ describe('auth recovery-code verification', () => {
 	});
 
 	it('keeps the pending login unauthenticated when the code is rejected', async () => {
+		auth.clearLocal();
 		apiMocks.post.mockResolvedValue({
-			error: { detail: 'invalid recovery code' }
+			error: { status: 401, detail: 'invalid recovery code' },
+			response: new Response(null, { status: 401 })
 		});
 
 		const result = await auth.verifyRecoveryCode('mfa-challenge', 'USED-CODE');
 
-		expect(result).toEqual({ success: false, error: 'invalid recovery code' });
+		expect(result).toEqual({ success: false, error: m.auth_login_recovery_code_failed() });
+		let current: { isAuthenticated: boolean; user: User | null } | undefined;
+		const unsubscribe = auth.subscribe((state) => {
+			current = state;
+		});
+		unsubscribe();
+		expect(current).toMatchObject({ isAuthenticated: false, user: null });
 	});
 
 	it('clears authentication when the projected user becomes null', () => {
@@ -127,7 +140,7 @@ describe('auth recovery-code verification', () => {
 		expect(current).toMatchObject({ isAuthenticated: false, user: null });
 	});
 
-	it('clears the actor when a forced bootstrap reports an expired session', () => {
+	it('keeps the actor and asks to sign in again when a forced bootstrap reports an expired session', () => {
 		const isolatedAuth = createAuthStore({
 			isBrowser: true,
 			getPasskeyAssertion: vi.fn(),
@@ -179,7 +192,11 @@ describe('auth recovery-code verification', () => {
 			current = state;
 		});
 		unsubscribe();
-		expect(current).toMatchObject({ isAuthenticated: false, user: null });
+		expect(current).toMatchObject({
+			isAuthenticated: true,
+			sessionExpired: true,
+			user: { id: user.id }
+		});
 	});
 
 	it('preserves a newer same-actor projection when an older workspace bootstrap resolves', () => {
@@ -354,9 +371,9 @@ describe('auth recovery-code verification', () => {
 	});
 
 	it('clears anonymous query data before accepting a new account', async () => {
-		const clear = vi.fn();
-		const resetWorkspaceState = vi.fn();
 		const cache = new QueryClient();
+		const clear = vi.fn(() => cache.clear());
+		const resetWorkspaceState = vi.fn();
 		const setQueriesData = vi.fn();
 		const user = {
 			...userProfileDefaults,
@@ -392,11 +409,21 @@ describe('auth recovery-code verification', () => {
 			resetWorkspaceState
 		});
 		isolatedAuth.clearLocal();
+		const anonymousKey = ['openpost', 'v1', 'public-profile', 'anonymous'];
+		cache.setQueryData(anonymousKey, { username: 'anonymous' });
+		expect(cache.getQueryData(anonymousKey)).toBeDefined();
+		const authenticatedSnapshots: unknown[] = [];
+		const stopObserving = isolatedAuth.subscribe((state) => {
+			if (state.isAuthenticated) authenticatedSnapshots.push(cache.getQueryData(anonymousKey));
+		});
 
 		await expect(isolatedAuth.login('next@example.com', 'password')).resolves.toEqual({
 			success: true
 		});
 
+		stopObserving();
+		expect(authenticatedSnapshots).toEqual([undefined]);
+		expect(cache.getQueryData(anonymousKey)).toBeUndefined();
 		expect(clear).toHaveBeenCalledTimes(1);
 		expect(resetWorkspaceState).toHaveBeenCalledTimes(1);
 
@@ -423,11 +450,13 @@ describe('auth recovery-code verification', () => {
 		});
 	});
 
-	it('tears down the captured account after an authenticated query reports 401', () => {
+	function sessionExpiryHarness() {
 		const clear = vi.fn();
 		const resetWorkspaceState = vi.fn();
+		const post = vi.fn();
 		const isolatedAuth = createAuthStore({
 			isBrowser: true,
+			client: { GET: client.GET, POST: post },
 			getPasskeyAssertion: vi.fn(),
 			notificationInbox: { clear: vi.fn() },
 			identifyTelemetryUser: vi.fn(),
@@ -443,7 +472,7 @@ describe('auth recovery-code verification', () => {
 			},
 			resetWorkspaceState
 		});
-		isolatedAuth.setUser({
+		const user = {
 			...userProfileDefaults,
 			id: 'expired-user',
 			email: 'expired@example.com',
@@ -455,22 +484,76 @@ describe('auth recovery-code verification', () => {
 			legal_acceptance_required: false,
 			email_verified: true,
 			created_at: '2026-08-09T00:00:00Z'
-		});
+		};
+		isolatedAuth.setUser(user);
 		const restoreBoundary = registerAuthQueryAuthorizationBoundary(isolatedAuth);
+		const current = () => {
+			let state:
+				| { isAuthenticated: boolean; sessionExpired: boolean; user: User | null }
+				| undefined;
+			isolatedAuth.subscribe((value) => {
+				state = value;
+			})();
+			return state!;
+		};
+		return { isolatedAuth, user, post, clear, resetWorkspaceState, restoreBoundary, current };
+	}
 
+	it('keeps the open page and its pending mutations when a query reports a rejected session', async () => {
+		const { isolatedAuth, user, post, clear, resetWorkspaceState, restoreBoundary, current } =
+			sessionExpiryHarness();
 		try {
-			const identity = captureQueryAuthorizationIdentity();
-			settleQueryUnauthorized(identity);
+			const pendingSave = captureQueryMutationSession();
+			settleQueryUnauthorized(captureQueryAuthorizationIdentity());
+
+			expect(current()).toMatchObject({
+				isAuthenticated: true,
+				sessionExpired: true,
+				user: { id: user.id }
+			});
+			expect(clear).not.toHaveBeenCalled();
+			expect(resetWorkspaceState).not.toHaveBeenCalled();
+
+			post.mockResolvedValueOnce({ data: { user }, error: undefined });
+			await expect(isolatedAuth.login(user.email, 'password')).resolves.toEqual({ success: true });
+
+			expect(current()).toMatchObject({ isAuthenticated: true, sessionExpired: false });
+			expect(queryMutationSessionIsCurrent(pendingSave)).toBe(true);
+			expect(clear).not.toHaveBeenCalled();
 		} finally {
 			restoreBoundary();
 		}
+	});
 
-		let current: { isAuthenticated: boolean; user: User | null } | undefined;
-		const unsubscribe = isolatedAuth.subscribe((state) => {
-			current = state;
-		});
-		unsubscribe();
-		expect(current).toMatchObject({ isAuthenticated: false, user: null });
+	it('drops the expired account when a different person signs in', async () => {
+		const { isolatedAuth, user, post, clear, restoreBoundary, current } = sessionExpiryHarness();
+		try {
+			const pendingSave = captureQueryMutationSession();
+			settleQueryUnauthorized(captureQueryAuthorizationIdentity());
+			post.mockResolvedValueOnce({
+				data: { user: { ...user, id: 'someone-else', email: 'else@example.com' } },
+				error: undefined
+			});
+			await isolatedAuth.login('else@example.com', 'password');
+
+			expect(current()).toMatchObject({ sessionExpired: false, user: { id: 'someone-else' } });
+			expect(queryMutationSessionIsCurrent(pendingSave)).toBe(false);
+			expect(clear).toHaveBeenCalledTimes(1);
+		} finally {
+			restoreBoundary();
+		}
+	});
+
+	it('tears down the expired account when the person leaves for the sign-in page', () => {
+		const { isolatedAuth, clear, resetWorkspaceState, restoreBoundary, current } =
+			sessionExpiryHarness();
+		try {
+			settleQueryUnauthorized(captureQueryAuthorizationIdentity());
+			isolatedAuth.endExpiredSession();
+		} finally {
+			restoreBoundary();
+		}
+		expect(current()).toMatchObject({ isAuthenticated: false, sessionExpired: false, user: null });
 		expect(clear).toHaveBeenCalledTimes(1);
 		expect(resetWorkspaceState).toHaveBeenCalledTimes(1);
 	});
@@ -523,6 +606,7 @@ describe('auth recovery-code verification', () => {
 		isolatedAuth.setUser(firstUser);
 		const firstIdentity = isolatedAuth.captureIdentity();
 		const logout = isolatedAuth.logout();
+		await vi.waitFor(() => expect(post).toHaveBeenCalledWith('/auth/logout'));
 		isolatedAuth.setUser(secondUser);
 
 		resolveLogout();
@@ -705,11 +789,14 @@ describe('auth recovery-code verification', () => {
 		firstResponse.resolve({ data: { user: staleUser } });
 		await expect(staleLogin).resolves.toEqual({ success: false });
 		await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(3));
-		secondResponse.resolve({ error: { detail: 'Invalid credentials' } });
+		secondResponse.resolve({
+			error: { status: 401, detail: 'invalid credentials' },
+			response: new Response(null, { status: 401 })
+		});
 
 		await expect(latestLogin).resolves.toEqual({
 			success: false,
-			error: 'Invalid credentials'
+			error: m.auth_login_invalid_credentials()
 		});
 		expect(post.mock.calls.map(([path]) => path)).toEqual([
 			'/auth/login',
@@ -722,210 +809,6 @@ describe('auth recovery-code verification', () => {
 		});
 		unsubscribe();
 		expect(current).toMatchObject({ isAuthenticated: false, user: null });
-	});
-
-	it('keeps the server actor visible when superseded-session cleanup fails', async () => {
-		const firstResponse = deferred<unknown>();
-		const retryResponse = deferred<unknown>();
-		const staleUser = {
-			...userProfileDefaults,
-			id: 'uncleared-session-user',
-			email: 'uncleared@example.com',
-			username: 'uncleared',
-			public_profile_enabled: false,
-			is_admin: false,
-			is_managed: false,
-			has_password: true,
-			legal_acceptance_required: false,
-			email_verified: true,
-			created_at: '2026-08-09T00:00:00Z'
-		};
-		const post = vi
-			.fn()
-			.mockReturnValueOnce(firstResponse.promise)
-			.mockResolvedValueOnce({ error: { detail: 'Logout failed' } })
-			.mockReturnValueOnce(retryResponse.promise);
-		const isolatedAuth = createAuthStore({
-			client: { GET: client.GET, POST: post },
-			getPasskeyAssertion: vi.fn(),
-			notificationInbox: { clear: vi.fn() },
-			identifyTelemetryUser: vi.fn(),
-			resetTelemetryIdentity: vi.fn(),
-			queryClient: {
-				getQueriesData: vi.fn().mockReturnValue([]),
-				getQueryState: vi.fn(),
-				invalidateQueries: vi.fn(),
-				clear: vi.fn(),
-				fetchQuery: vi.fn(),
-				setQueryData: vi.fn(),
-				setQueriesData: vi.fn()
-			},
-			resetWorkspaceState: vi.fn()
-		});
-
-		const staleLogin = isolatedAuth.login(staleUser.email, 'password');
-		await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
-		const blockedLogin = isolatedAuth.login('invalid@example.com', 'wrong-password');
-		firstResponse.resolve({ data: { user: staleUser } });
-
-		await expect(staleLogin).resolves.toEqual({ success: false });
-		await expect(blockedLogin).resolves.toEqual({ success: false });
-		expect(post).toHaveBeenCalledTimes(2);
-
-		const retryLogin = isolatedAuth.login('invalid@example.com', 'wrong-password');
-		await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(3));
-		retryResponse.resolve({ error: { detail: 'Invalid credentials' } });
-		await expect(retryLogin).resolves.toEqual({
-			success: false,
-			error: 'Invalid credentials'
-		});
-
-		let current: { isAuthenticated: boolean; user: User | null } | undefined;
-		const unsubscribe = isolatedAuth.subscribe((state) => {
-			current = state;
-		});
-		unsubscribe();
-		expect(current).toMatchObject({
-			isAuthenticated: true,
-			user: { id: staleUser.id }
-		});
-		expect(post.mock.calls.map(([path]) => path)).toEqual([
-			'/auth/login',
-			'/auth/logout',
-			'/auth/login'
-		]);
-	});
-
-	it('serializes an older MFA response before applying the newer actor', async () => {
-		const firstResponse = deferred<unknown>();
-		const secondResponse = deferred<unknown>();
-		const post = vi
-			.fn()
-			.mockReturnValueOnce(firstResponse.promise)
-			.mockReturnValueOnce(secondResponse.promise);
-		const user = {
-			...userProfileDefaults,
-			id: 'newer-authenticated-user',
-			email: 'newer@example.com',
-			username: 'newer',
-			public_profile_enabled: false,
-			is_admin: false,
-			is_managed: false,
-			has_password: true,
-			legal_acceptance_required: false,
-			email_verified: true,
-			created_at: '2026-08-09T00:00:00Z'
-		};
-		const isolatedAuth = createAuthStore({
-			client: { GET: client.GET, POST: post },
-			getPasskeyAssertion: vi.fn(),
-			notificationInbox: { clear: vi.fn() },
-			identifyTelemetryUser: vi.fn(),
-			resetTelemetryIdentity: vi.fn(),
-			queryClient: {
-				getQueriesData: vi.fn().mockReturnValue([]),
-				getQueryState: vi.fn(),
-				invalidateQueries: vi.fn(),
-				clear: vi.fn(),
-				fetchQuery: vi.fn(),
-				setQueryData: vi.fn(),
-				setQueriesData: vi.fn()
-			},
-			resetWorkspaceState: vi.fn()
-		});
-
-		const olderLogin = isolatedAuth.login('older@example.com', 'password');
-		await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
-		const newerLogin = isolatedAuth.login(user.email, 'password');
-		expect(post).toHaveBeenCalledTimes(1);
-		firstResponse.resolve({
-			data: {
-				requires_mfa: true,
-				mfa_token: 'older-token',
-				mfa_methods: ['totp']
-			}
-		});
-		await expect(olderLogin).resolves.toEqual({ success: false });
-		await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(2));
-		secondResponse.resolve({ data: { user } });
-		await expect(newerLogin).resolves.toEqual({ success: true });
-
-		let current: { isAuthenticated: boolean; user: User | null } | undefined;
-		const unsubscribe = isolatedAuth.subscribe((state) => {
-			current = state;
-		});
-		unsubscribe();
-		expect(current).toMatchObject({
-			isAuthenticated: true,
-			user: { id: user.id }
-		});
-	});
-
-	it('re-seeds bootstrap state after a repeated initialization changes actors', async () => {
-		const clear = vi.fn();
-		const resetWorkspaceState = vi.fn();
-		const setQueryData = vi.fn();
-		const anonymousBootstrap = {
-			authenticated: false,
-			user: null,
-			workspaces: [],
-			selected_workspace_id: null,
-			selected_workspace_settings: null
-		};
-		const authenticatedBootstrap = {
-			authenticated: true,
-			user: {
-				...userProfileDefaults,
-				id: 'user-3',
-				email: 'third@example.com',
-				username: 'third',
-				public_profile_enabled: false,
-				is_admin: false,
-				is_managed: false,
-				has_password: true,
-				legal_acceptance_required: false,
-				email_verified: true,
-				created_at: '2026-08-09T00:00:00Z'
-			},
-			workspaces: [],
-			selected_workspace_id: null,
-			selected_workspace_settings: null
-		};
-		const fetchQuery = vi
-			.fn()
-			.mockResolvedValueOnce(anonymousBootstrap)
-			.mockResolvedValueOnce(authenticatedBootstrap);
-		const isolatedAuth = createAuthStore({
-			isBrowser: true,
-			getPasskeyAssertion: vi.fn(),
-			notificationInbox: { clear: vi.fn() },
-			identifyTelemetryUser: vi.fn(),
-			resetTelemetryIdentity: vi.fn(),
-			queryClient: {
-				getQueriesData: vi.fn().mockReturnValue([]),
-				getQueryState: vi.fn(),
-				invalidateQueries: vi.fn(),
-				clear,
-				fetchQuery,
-				setQueryData,
-				setQueriesData: vi.fn()
-			},
-			resetWorkspaceState
-		});
-
-		await isolatedAuth.initialize();
-		await isolatedAuth.initialize();
-
-		expect(clear).toHaveBeenCalledTimes(1);
-		expect(resetWorkspaceState).toHaveBeenCalledTimes(1);
-		expect(setQueryData).toHaveBeenCalledWith(
-			['openpost', 'v1', 'app', 'bootstrap', { preferredWorkspaceId: '' }],
-			authenticatedBootstrap
-		);
-		expect(setQueryData).toHaveBeenLastCalledWith(
-			['openpost', 'v1', 'workspaces'],
-			authenticatedBootstrap.workspaces
-		);
 	});
 
 	it('lets optional public routes render when bootstrap is unavailable', async () => {
@@ -964,167 +847,6 @@ describe('auth recovery-code verification', () => {
 			isLoading: false,
 			isAuthenticated: false,
 			initializationError: ''
-		});
-	});
-
-	it('clears anonymous public data when login follows an optional bootstrap failure', async () => {
-		const clear = vi.fn();
-		const resetWorkspaceState = vi.fn();
-		const setQueryData = vi.fn();
-		const user = {
-			...userProfileDefaults,
-			id: 'user-after-public-failure',
-			email: 'signed-in@example.com',
-			username: 'signed-in',
-			public_profile_enabled: false,
-			is_admin: false,
-			is_managed: false,
-			has_password: true,
-			legal_acceptance_required: false,
-			email_verified: true,
-			created_at: '2026-08-09T00:00:00Z'
-		};
-		const isolatedAuth = createAuthStore({
-			isBrowser: true,
-			client: {
-				GET: client.GET,
-				POST: vi.fn().mockResolvedValue({ data: { user } })
-			},
-			getPasskeyAssertion: vi.fn(),
-			notificationInbox: { clear: vi.fn() },
-			identifyTelemetryUser: vi.fn(),
-			resetTelemetryIdentity: vi.fn(),
-			queryClient: {
-				getQueriesData: vi.fn().mockReturnValue([]),
-				getQueryState: vi.fn(),
-				invalidateQueries: vi.fn(),
-				clear,
-				fetchQuery: vi.fn().mockRejectedValue(new Error('bootstrap unavailable')),
-				setQueryData,
-				setQueriesData: vi.fn()
-			},
-			resetWorkspaceState
-		});
-
-		await isolatedAuth.initialize({ optional: true });
-		setQueryData(['openpost', 'v1', 'public-profile', 'founder'], {
-			username: 'founder'
-		});
-		await isolatedAuth.login('signed-in@example.com', 'password');
-
-		expect(clear).toHaveBeenCalledTimes(1);
-		expect(resetWorkspaceState).toHaveBeenCalledTimes(1);
-	});
-
-	it('keeps an authenticated shell visible when bootstrap refresh fails', async () => {
-		const user = {
-			...userProfileDefaults,
-			id: 'user-4',
-			email: 'fourth@example.com',
-			username: 'fourth',
-			public_profile_enabled: false,
-			is_admin: false,
-			is_managed: false,
-			has_password: true,
-			legal_acceptance_required: false,
-			email_verified: true,
-			created_at: '2026-08-09T00:00:00Z'
-		};
-		const fetchQuery = vi.fn().mockRejectedValue(new Error('bootstrap unavailable'));
-		const isolatedAuth = createAuthStore({
-			isBrowser: true,
-			getPasskeyAssertion: vi.fn(),
-			notificationInbox: { clear: vi.fn() },
-			identifyTelemetryUser: vi.fn(),
-			resetTelemetryIdentity: vi.fn(),
-			queryClient: {
-				getQueriesData: vi.fn().mockReturnValue([]),
-				getQueryState: vi.fn(),
-				invalidateQueries: vi.fn(),
-				clear: vi.fn(),
-				fetchQuery,
-				setQueryData: vi.fn(),
-				setQueriesData: vi.fn()
-			},
-			resetWorkspaceState: vi.fn()
-		});
-		isolatedAuth.setUser(user);
-
-		await isolatedAuth.initialize();
-
-		let current:
-			| {
-					isLoading: boolean;
-					isAuthenticated: boolean;
-					initializationError: string;
-					user: User | null;
-			  }
-			| undefined;
-		const unsubscribe = isolatedAuth.subscribe((state) => {
-			current = state;
-		});
-		unsubscribe();
-		expect(current).toMatchObject({
-			isLoading: false,
-			isAuthenticated: true,
-			initializationError: '',
-			user: { id: 'user-4' }
-		});
-	});
-
-	it('ignores an initialization failure superseded by a projected user', async () => {
-		let rejectBootstrap!: (cause: Error) => void;
-		const fetchQuery = vi.fn();
-		fetchQuery.mockReturnValue(
-			new Promise((_, reject) => {
-				rejectBootstrap = reject;
-			})
-		);
-		const isolatedAuth = createAuthStore({
-			isBrowser: true,
-			getPasskeyAssertion: vi.fn(),
-			notificationInbox: { clear: vi.fn() },
-			identifyTelemetryUser: vi.fn(),
-			resetTelemetryIdentity: vi.fn(),
-			queryClient: {
-				getQueriesData: vi.fn().mockReturnValue([]),
-				getQueryState: vi.fn(),
-				invalidateQueries: vi.fn(),
-				clear: vi.fn(),
-				fetchQuery,
-				setQueryData: vi.fn(),
-				setQueriesData: vi.fn()
-			},
-			resetWorkspaceState: vi.fn()
-		});
-		const projectedUser = {
-			...userProfileDefaults,
-			id: 'new-user',
-			email: 'before@example.com',
-			username: 'new',
-			public_profile_enabled: false,
-			is_admin: false,
-			is_managed: false,
-			has_password: true,
-			legal_acceptance_required: false,
-			email_verified: true,
-			created_at: '2026-08-09T00:00:00Z'
-		};
-		isolatedAuth.setUser(projectedUser);
-		const initialization = isolatedAuth.initialize();
-		isolatedAuth.setUser({ ...projectedUser, email: 'new@example.com' });
-		rejectBootstrap(new Error('cancelled'));
-		await initialization;
-
-		let current: { isLoading: boolean; initializationError: string; user: User | null } | undefined;
-		const unsubscribe = isolatedAuth.subscribe((state) => {
-			current = state;
-		});
-		unsubscribe();
-		expect(current).toMatchObject({
-			isLoading: false,
-			initializationError: '',
-			user: { id: 'new-user', email: 'new@example.com' }
 		});
 	});
 

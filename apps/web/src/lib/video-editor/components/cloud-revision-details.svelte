@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { portableVideoProjectDocument } from '@openpost/video-project';
-	import { compareRevisionItems, sameRevisionValue } from '$lib/revision-comparison';
-	import { m } from '$lib/paraglide/messages';
+	import { compareRevisionItems, sameRevisionValue } from '#lib/revision-comparison.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	import type { Project } from '../project/types';
 
 	let { current, document }: { current: Project; document: Project } = $props();
@@ -64,7 +64,6 @@
 </script>
 
 <div class="min-w-0 space-y-3 border-t pt-3">
-	<p class="text-xs text-muted-foreground">{m.video_editor_history_comparison()}</p>
 	<dl class="grid min-w-0 gap-2 text-sm">
 		<div>
 			<dt class="text-xs text-muted-foreground">{m.video_editor_project_name()}</dt>
@@ -114,7 +113,7 @@
 				{#each document.timeline.compositions ?? [] as sequence (sequence.id)}
 					<li>
 						{sequence.name}
-						<ul class="pl-3">
+						<ul class="ps-3">
 							{#each sequence.items as item (item.id)}<li>{item.label}</li>{/each}
 						</ul>
 					</li>

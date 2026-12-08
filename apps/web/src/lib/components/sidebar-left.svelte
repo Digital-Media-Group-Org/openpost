@@ -1,38 +1,56 @@
 <script lang="ts">
-	import { publicationView } from '$lib/stores/publication-view.svelte';
-	import { page } from '$app/state';
+	import { appBranding } from '#lib/app-branding.svelte.ts';
+	import { sidebarPreferences } from '#lib/stores/sidebar-preferences.svelte.ts';
+	import { publicationView } from '#lib/stores/publication-view.svelte.ts';
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
-	import { resolveAppPath } from '$lib/app-path';
-	import { auth } from '$lib/stores/auth';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { getAuthenticatedMediaURL } from '$lib/media-url';
-	import { ui } from '$lib/stores/ui.svelte';
-	import { m } from '$lib/paraglide/messages';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import { auth } from '#lib/stores/auth.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { getAuthenticatedMediaURL } from '#lib/media-url.ts';
+	import { ui } from '#lib/stores/ui.svelte.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	import {
+		isBrowserHandledClick,
 		isNavigationItemActive,
+		makeNavigation,
+		overviewNavigation,
 		primaryNavigation,
 		type PrimaryNavigationItem
-	} from '$lib/app-navigation';
-	import * as Sidebar from '$lib/components/ui/sidebar';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import * as Avatar from '$lib/components/ui/avatar';
+	} from '#lib/app-navigation.ts';
+	import * as Sidebar from '#lib/components/ui/sidebar/index.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import * as Avatar from '#lib/components/ui/avatar/index.ts';
 	import Logo from './Logo.svelte';
 	import SidebarPlanner from './sidebar-planner.svelte';
+	import SidebarUpNext from './sidebar-up-next.svelte';
 	import AccountPreferencesMenu from './account-preferences-menu.svelte';
 	import WorkspaceMenuItems from './workspace-menu-items.svelte';
 	import CreateWorkspaceDialog from './create-workspace-dialog.svelte';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import type { ThemeIconRole } from '$lib/themes';
-	import type { Workspace } from '$lib/api/client';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import type { ThemeIconRole } from '#lib/themes/index.ts';
+	import type { Workspace } from '#lib/api/client.ts';
 	import NotificationBell from './notification-bell.svelte';
-	import { Button } from '$lib/components/ui/button';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { commandPalette } from '#lib/components/command-palette/palette-store.svelte.ts';
+	import { formatShortcut, isApplePlatform } from '#lib/shortcuts.ts';
+	import { createQuery } from '@tanstack/svelte-query';
+	import {
+		formatUnreadBadge,
+		inboxUnreadQueryOptions,
+		inboxUnreadTotal
+	} from '#lib/query/inbox.ts';
 
 	let authState = $derived($auth);
 	let createWorkspaceOpen = $state(false);
 	let profileMenuOpen = $state(false);
 	const sidebar = Sidebar.useSidebar();
 	const currentPath = $derived(page.url.pathname);
+	// The composer and post pages own the screen's one filled action, so New post steps back.
+	const editingPost = $derived(currentPath === '/' || /^\/publications\/[^/]+$/.test(currentPath));
+
 	const currentWorkspaceName = $derived(
 		workspaceCtx.currentWorkspace?.name ?? m.sidebar_select_workspace()
 	);
@@ -43,44 +61,52 @@
 	);
 	const userAvatarURL = $derived(authState.user?.avatar_url ?? '');
 	const userInitials = $derived(initials(userDisplayName || authState.user?.email || 'User'));
-	const navigationItems = $derived(
-		primaryNavigation.map((item) => ({
-			...item,
-			label: navigationLabel(item.id),
-			icon: navigationIcon(item.id)
-		}))
+	const withPresentation = (item: PrimaryNavigationItem) => ({
+		...item,
+		label: navigationLabel(item.id),
+		icon: navigationIcon(item.id)
+	});
+	// One list: separate unlabeled groups read as an arbitrary split.
+	const workspaceItems = $derived(
+		[...overviewNavigation, ...makeNavigation]
+			.filter((item) => item.id !== 'ideate' || workspaceCtx.currentWorkspace?.can_edit)
+			.map(withPresentation)
 	);
-	const workspaceNavigationItems = $derived(
-		navigationItems.filter((item) =>
-			['publications', 'communications', 'analytics', 'media'].includes(item.id)
-		)
+	const footerItems = $derived(
+		primaryNavigation
+			.filter((item) => item.id === 'accounts' || item.id === 'settings')
+			.map(withPresentation)
 	);
-	const sidebarNavigationItems = $derived(workspaceNavigationItems);
-	const moreNavigationItems = $derived(
-		navigationItems.filter((item) => ['growth', 'editors', 'workflows'].includes(item.id))
+	const inboxSummary = createQuery(() =>
+		inboxUnreadQueryOptions(workspaceCtx.currentWorkspace?.id ?? '')
 	);
-	const showDesktopPlanner = $derived(!sidebar.isMobile && sidebar.state === 'expanded');
+	const inboxUnread = $derived(inboxUnreadTotal(inboxSummary.data));
+	function navigationBadge(id: PrimaryNavigationItem['id']) {
+		return id === 'communications' ? inboxUnread : 0;
+	}
+	const showPlanner = $derived(!sidebar.isMobile && sidebar.state === 'expanded');
+	const showDrafts = $derived(sidebarPreferences.draftsVisible && showPlanner);
 
 	function navigationIcon(id: PrimaryNavigationItem['id']): ThemeIconRole {
 		switch (id) {
 			case 'new':
 				return 'compose';
-			case 'calendar':
-				return 'calendar';
 			case 'publications':
 				return 'publications';
 			case 'analytics':
 				return 'analytics';
-			case 'growth':
-				return 'growth';
+			case 'ideate':
+				return 'sparkles';
 			case 'communications':
 				return 'communications';
 			case 'media':
 				return 'media';
 			case 'workflows':
 				return 'repeat';
-			case 'editors':
+			case 'studio':
 				return 'editors';
+			case 'accounts':
+				return 'organization';
 			default:
 				return 'settings';
 		}
@@ -90,22 +116,22 @@
 		switch (id) {
 			case 'new':
 				return m.sidebar_new_post();
-			case 'calendar':
-				return m.sidebar_calendar();
 			case 'publications':
 				return m.sidebar_activity();
 			case 'analytics':
 				return m.sidebar_analytics();
-			case 'growth':
-				return m.sidebar_grow();
+			case 'ideate':
+				return m.nav_ideas();
 			case 'communications':
 				return m.sidebar_communications();
 			case 'media':
 				return m.sidebar_media();
 			case 'workflows':
-				return m.workflows_title();
-			case 'editors':
-				return m.editors_title();
+				return m.nav_automations();
+			case 'studio':
+				return m.nav_studio();
+			case 'accounts':
+				return m.sidebar_accounts();
 			case 'settings':
 				return m.sidebar_settings();
 		}
@@ -132,13 +158,23 @@
 		createWorkspaceOpen = true;
 	}
 
+	// Programmatic navigation for the planner panels' own rows.
 	function navigate(href: string) {
 		sidebar.setOpenMobile(false);
-		if (href === '/') {
-			if (!ui.startNewPost()) return;
-			if (currentPath === '/') return;
-		}
-		goto(resolveAppPath(href === '/publications' ? publicationView.href : href));
+		if (href === '/' && (!ui.startNewPost() || currentPath === '/')) return;
+		void goto(navigationHref(href));
+	}
+
+	function navigationHref(href: string) {
+		return resolveAppPath(href === '/publications' ? publicationView.href : href);
+	}
+
+	// Items are links, so new-tab clicks work; a plain click also closes the
+	// phone sidebar and starts a fresh post for the composer item.
+	function handleNavigationClick(event: MouseEvent, href: string) {
+		if (isBrowserHandledClick(event)) return;
+		sidebar.setOpenMobile(false);
+		if (href === '/' && (!ui.startNewPost() || currentPath === '/')) event.preventDefault();
 	}
 
 	function handleNewPostClick(event: MouseEvent) {
@@ -146,176 +182,193 @@
 		if (!ui.startNewPost() || currentPath === '/') event.preventDefault();
 	}
 
+	const commandPaletteShortcut = formatShortcut('mod+k');
+
+	function openCommandPalette() {
+		sidebar.setOpenMobile(false);
+		commandPalette.open();
+	}
+
 	function isSidebarNavigationItemActive(item: PrimaryNavigationItem) {
 		return isNavigationItemActive(item, currentPath);
 	}
 </script>
 
-<Sidebar.Root collapsible="icon" class="pt-[env(safe-area-inset-top)]">
-	<Sidebar.Header class="gap-2 border-b border-sidebar-border p-2" data-testid="app-sidebar">
-		<div class="flex items-center gap-2 group-data-[collapsible=icon]:flex-col">
-			<a
-				href={resolve('/')}
-				class="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0 focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
-				aria-label={m.sidebar_openpost_home()}
-				data-testid="sidebar-home-brand"
-			>
-				<Logo width={26} height={26} showText={sidebar.state !== 'collapsed'} decorative />
-			</a>
-			<div class="ms-auto flex shrink-0 items-center gap-0.5">
-				{#if sidebar.state !== 'collapsed'}<NotificationBell compact />{/if}
-				<DropdownMenu.Root>
-					<DropdownMenu.Trigger>
-						{#snippet child({ props })}
-							<button
-								{...props}
-								type="button"
-								class="inline-flex size-8 items-center justify-center rounded-md hover:bg-navigation-hover focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none data-[state=open]:bg-sidebar-accent"
-								aria-label={`${m.sidebar_switch_workspace()}: ${currentWorkspaceName}`}
-								title={m.sidebar_switch_workspace()}
-								data-testid="workspace-menu-trigger"
-							>
-								<Avatar.Root class="size-7 rounded-md">
-									{#if currentWorkspaceAvatarURL}
-										<Avatar.Image src={currentWorkspaceAvatarURL} alt={currentWorkspaceName} />
-									{/if}
-									<Avatar.Fallback
-										class="rounded-md bg-sidebar-accent text-[10px] font-semibold text-sidebar-foreground"
-									>
-										{currentWorkspaceInitials}
-									</Avatar.Fallback>
-								</Avatar.Root>
-								<span class="sr-only">{currentWorkspaceName}</span>
-							</button>
-						{/snippet}
-					</DropdownMenu.Trigger>
-					<DropdownMenu.Content class="w-64" side="right" align="start" sideOffset={6}>
-						<WorkspaceMenuItems
-							onCreate={openCreateWorkspace}
-							onSelect={() => sidebar.setOpenMobile(false)}
-						/>
-					</DropdownMenu.Content>
-				</DropdownMenu.Root>
-			</div>
-		</div>
+{#snippet commandPaletteTooltip()}
+	<span>{m.command_palette_open()}</span>
+	<span class="text-background/70 tabular-nums">{commandPaletteShortcut}</span>
+{/snippet}
 
-		<div class="flex items-stretch gap-1 group-data-[collapsible=icon]:flex-col">
-			<Button
-				href={resolve('/')}
-				variant="focal"
-				size="sm"
-				class="min-w-0 flex-1 gap-2 group-data-[collapsible=icon]:px-0"
-				aria-label={m.sidebar_new_post()}
-				data-testid="sidebar-new-post"
-				onclick={handleNewPostClick}
-			>
-				<ThemeIcon role="compose" class="size-4" />
-				{#if sidebar.state !== 'collapsed'}<span>{m.sidebar_new_post()}</span>{/if}
-			</Button>
-			<DropdownMenu.Root>
-				<DropdownMenu.Trigger>
-					{#snippet child({ props })}<Button
-							{...props}
-							variant="outline"
-							size="sm"
-							class="w-9 px-0 group-data-[collapsible=icon]:w-full"
-							aria-label={m.editors_title()}
-							data-testid="sidebar-new-post-menu"
-							><ThemeIcon role="chevron-down" class="size-4" /></Button
-						>{/snippet}
-				</DropdownMenu.Trigger>
-				<DropdownMenu.Content align="start">
-					<DropdownMenu.Item onclick={() => navigate('/image-editor')}
-						><ThemeIcon role="image" class="size-4" />{m.image_editor_title()}</DropdownMenu.Item
-					>
-					<DropdownMenu.Item onclick={() => navigate('/video-editor')}
-						><ThemeIcon role="video" class="size-4" />{m.video_editor_title()}</DropdownMenu.Item
-					>
-				</DropdownMenu.Content>
-			</DropdownMenu.Root>
-		</div>
-	</Sidebar.Header>
-
-	<Sidebar.Content class={showDesktopPlanner ? 'overflow-y-auto pt-2' : 'px-2 py-3'}>
-		{#if showDesktopPlanner}
-			<SidebarPlanner onNavigate={navigate} />
-		{:else}
-			<Sidebar.Group class="p-0">
-				<Sidebar.GroupContent>
-					<Sidebar.Menu class="gap-0.5">
-						{#each sidebarNavigationItems as item (item.id)}
-							<Sidebar.MenuItem>
-								<Sidebar.MenuButton
-									isActive={isSidebarNavigationItemActive(item)}
-									class="h-10 text-sm"
-									tooltipContent={item.label}
-									onclick={() => navigate(item.href)}
-								>
-									<ThemeIcon role={item.icon} class="size-4" />
-									<span>{item.label}</span>
-								</Sidebar.MenuButton>
-							</Sidebar.MenuItem>
-						{/each}
-					</Sidebar.Menu>
-				</Sidebar.GroupContent>
-			</Sidebar.Group>
-		{/if}
-	</Sidebar.Content>
-
-	<Sidebar.Footer class="border-t border-sidebar-border p-2" data-testid="sidebar-workspace-footer">
-		{#if showDesktopPlanner}
-			<Sidebar.Menu class="gap-0.5" data-testid="sidebar-workspace-navigation">
-				{#each workspaceNavigationItems as item (item.id)}
-					<Sidebar.MenuItem
-						><Sidebar.MenuButton
+{#snippet navigationList(items: ReturnType<typeof withPresentation>[], testId: string)}
+	<Sidebar.Group class="shrink-0 p-0">
+		<Sidebar.GroupContent>
+			<Sidebar.Menu class="gap-0.5" data-testid={testId}>
+				{#each items as item (item.id)}
+					<Sidebar.MenuItem>
+						{@const active = isSidebarNavigationItemActive(item)}
+						{@const badge = navigationBadge(item.id)}
+						{@const label =
+							badge > 0 ? m.nav_unread_label({ label: item.label, count: badge }) : item.label}
+						<Sidebar.MenuButton
+							isActive={active}
 							class="h-9 text-sm [@media(pointer:coarse)]:h-11"
-							tooltipContent={item.label}
-							isActive={isSidebarNavigationItemActive(item)}
-							onclick={() => navigate(item.href)}
-							><ThemeIcon role={item.icon} class="size-4" /><span>{item.label}</span
-							></Sidebar.MenuButton
-						></Sidebar.MenuItem
-					>
+							tooltipContent={label}
+							onclick={(event) => handleNavigationClick(event, item.href)}
+						>
+							{#snippet child({ props })}
+								<a
+									{...props}
+									href={navigationHref(item.href)}
+									aria-current={active ? 'page' : undefined}
+									aria-label={badge > 0 ? label : undefined}
+								>
+									<span class="relative inline-flex">
+										<ThemeIcon role={item.icon} class="size-4" />
+										{#if badge > 0}
+											<span
+												class="absolute -end-0.5 -top-0.5 hidden size-1.5 rounded-full bg-primary group-data-[collapsible=icon]:block"
+												aria-hidden="true"
+											></span>
+										{/if}
+									</span>
+									<span>{item.label}</span>
+								</a>
+							{/snippet}
+						</Sidebar.MenuButton>
+						{#if badge > 0}
+							<Sidebar.MenuBadge
+								class="top-2 rounded-full bg-primary text-[10px] font-semibold text-primary-foreground peer-hover/menu-button:text-primary-foreground peer-data-active/menu-button:text-primary-foreground [@media(pointer:coarse)]:top-3"
+								aria-hidden="true">{formatUnreadBadge(badge)}</Sidebar.MenuBadge
+							>
+						{/if}
+					</Sidebar.MenuItem>
 				{/each}
 			</Sidebar.Menu>
-		{/if}
-		<DropdownMenu.Root>
-			<DropdownMenu.Trigger>
-				{#snippet child({ props })}<Sidebar.MenuButton
-						{...props}
-						class="h-9 [@media(pointer:coarse)]:h-11"
-						tooltipContent={m.sidebar_more()}
-						isActive={moreNavigationItems.some(isSidebarNavigationItemActive)}
-						><ThemeIcon role="more-horizontal" class="size-4" /><span>{m.sidebar_more()}</span
-						></Sidebar.MenuButton
-					>{/snippet}
-			</DropdownMenu.Trigger>
-			<DropdownMenu.Content side="right" align="end" class="w-52">
-				{#each moreNavigationItems as item (item.id)}
-					<DropdownMenu.Item
-						class="min-h-9 gap-3 [@media(pointer:coarse)]:min-h-11"
-						onclick={() => navigate(item.href)}
-						><ThemeIcon role={item.icon} class="size-4" />{item.label}</DropdownMenu.Item
+		</Sidebar.GroupContent>
+	</Sidebar.Group>
+{/snippet}
+
+<Sidebar.Root collapsible="icon" class="pt-[env(safe-area-inset-top)]">
+	<Sidebar.Header class="gap-2 p-2" data-testid="app-sidebar">
+		<div class="flex items-center gap-1 group-data-[collapsible=icon]:flex-col">
+			<Tip label={m.app_branding_home({ name: appBranding.profile.display_name })} side="right">
+				{#snippet trigger(tipProps)}
+					<a
+						{...tipProps}
+						href={resolve('publications')}
+						class="flex size-9 shrink-0 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+						aria-label={m.app_branding_home({ name: appBranding.profile.display_name })}
+						data-testid="sidebar-home-brand"
 					>
-				{/each}
-			</DropdownMenu.Content>
-		</DropdownMenu.Root>
-		<Sidebar.Menu
-			class={showDesktopPlanner ? 'border-t border-sidebar-border pt-1' : ''}
-			data-testid="sidebar-secondary-navigation"
-		>
-			{#if sidebar.state === 'collapsed'}
-				<NotificationBell />
-			{/if}
+						<Logo width={24} height={24} showText={false} decorative />
+					</a>
+				{/snippet}
+			</Tip>
+			<DropdownMenu.Root>
+				<Tip
+					label={sidebar.state === 'collapsed'
+						? currentWorkspaceName
+						: m.sidebar_switch_workspace()}
+					hint={sidebar.state === 'collapsed' ? m.sidebar_switch_workspace() : ''}
+					side={sidebar.state === 'collapsed' ? 'right' : 'bottom'}
+				>
+					{#snippet trigger(tipProps)}
+						<DropdownMenu.Trigger {...tipProps}>
+							{#snippet child({ props })}
+								<button
+									{...props}
+									type="button"
+									class="flex min-h-9 min-w-0 flex-1 items-center gap-1 rounded-md px-1.5 text-start group-data-[collapsible=icon]:flex-none group-data-[collapsible=icon]:justify-center hover:bg-navigation-hover focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none data-[state=open]:bg-navigation-hover"
+									aria-label={`${m.sidebar_switch_workspace()}: ${currentWorkspaceName}`}
+									data-testid="workspace-menu-trigger"
+								>
+									{#if sidebar.state === 'collapsed'}
+										<Avatar.Root class="size-7 rounded-md">
+											{#if currentWorkspaceAvatarURL}
+												<Avatar.Image src={currentWorkspaceAvatarURL} alt={currentWorkspaceName} />
+											{/if}
+											<Avatar.Fallback
+												class="rounded-md bg-sidebar-accent text-xs font-semibold text-sidebar-foreground"
+											>
+												{currentWorkspaceInitials}
+											</Avatar.Fallback>
+										</Avatar.Root>
+									{:else}
+										<span class="min-w-0 flex-1 truncate text-sm font-semibold"
+											>{currentWorkspaceName}</span
+										>
+										<ThemeIcon
+											role="chevron-down"
+											class="size-4 shrink-0 text-sidebar-foreground/60"
+										/>
+									{/if}
+								</button>
+							{/snippet}
+						</DropdownMenu.Trigger>
+					{/snippet}
+				</Tip>
+				<DropdownMenu.Content class="w-64" side="bottom" align="start" sideOffset={6}>
+					<WorkspaceMenuItems
+						onCreate={openCreateWorkspace}
+						onSelect={() => sidebar.setOpenMobile(false)}
+					/>
+				</DropdownMenu.Content>
+			</DropdownMenu.Root>
+			<NotificationBell compact tipSide={sidebar.state === 'collapsed' ? 'right' : 'bottom'} />
+		</div>
+
+		{#if workspaceCtx.currentWorkspace?.can_edit}
+			<Tip
+				label={sidebar.state === 'collapsed' && !sidebar.isMobile ? m.sidebar_new_post() : ''}
+				side="right"
+			>
+				{#snippet trigger(tipProps)}
+					<Button
+						{...tipProps}
+						href={resolve('/')}
+						variant={editingPost ? 'outline' : 'focal'}
+						size="sm"
+						class="w-full gap-2 group-data-[collapsible=icon]:px-0"
+						aria-label={m.sidebar_new_post()}
+						data-testid="sidebar-new-post"
+						onclick={handleNewPostClick}
+					>
+						<ThemeIcon role="compose" class="size-4" />
+						{#if sidebar.state !== 'collapsed'}<span>{m.sidebar_new_post()}</span>{/if}
+					</Button>
+				{/snippet}
+			</Tip>
+		{/if}
+		<Sidebar.Menu>
 			<Sidebar.MenuItem>
 				<Sidebar.MenuButton
-					class="h-9 [@media(pointer:coarse)]:h-11"
-					tooltipContent={m.feedback_open()}
-					onclick={() => ui.openFeedback()}
-					><ThemeIcon role="feedback" class="size-4" /><span>{m.feedback_open()}</span
-					></Sidebar.MenuButton
-				></Sidebar.MenuItem
-			>
+					class="h-9 text-sm text-sidebar-foreground/70 [@media(pointer:coarse)]:h-11"
+					tooltipContent={commandPaletteTooltip}
+					aria-keyshortcuts={isApplePlatform() ? 'Meta+K' : 'Control+K'}
+					data-testid="sidebar-command-palette"
+					onclick={openCommandPalette}
+				>
+					<ThemeIcon role="search" class="size-4" />
+					<span class="min-w-0 flex-1 truncate">{m.command_palette_open()}</span>
+					<kbd
+						dir="ltr"
+						class="ms-auto shrink-0 font-sans text-xs text-sidebar-foreground/55 group-data-[collapsible=icon]:hidden"
+						>{commandPaletteShortcut}</kbd
+					>
+				</Sidebar.MenuButton>
+			</Sidebar.MenuItem>
+		</Sidebar.Menu>
+	</Sidebar.Header>
+
+	<Sidebar.Content class="gap-4 overflow-y-auto px-2 py-2">
+		{@render navigationList(workspaceItems, 'sidebar-workspace-navigation')}
+		{#if showPlanner}<SidebarUpNext onNavigate={navigate} />{/if}
+		{#if showDrafts}<SidebarPlanner onNavigate={navigate} />{/if}
+	</Sidebar.Content>
+
+	<Sidebar.Footer class="p-2" data-testid="sidebar-workspace-footer">
+		{@render navigationList(footerItems, 'sidebar-footer-navigation')}
+		<Sidebar.Menu data-testid="sidebar-secondary-navigation">
 			<Sidebar.MenuItem>
 				<DropdownMenu.Root bind:open={profileMenuOpen}>
 					<DropdownMenu.Trigger>
@@ -373,7 +426,7 @@
 		     En la barra plegada no cabe, así que solo aparece desplegada. -->
 		{#if sidebar.state !== 'collapsed'}
 			<a
-				href="https://github.com/Digital-Media-Group/openpost"
+				href="https://github.com/Digital-Media-Group-Org/openpost"
 				target="_blank"
 				rel="noopener noreferrer"
 				title={m.sidebar_source_notice()}

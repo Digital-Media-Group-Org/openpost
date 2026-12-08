@@ -1,13 +1,15 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import { m } from '$lib/paraglide/messages';
-	import type { TimelineItem } from '$lib/video-editor/project/types';
+	import { mergeProps } from 'bits-ui';
+	import { m } from '#lib/paraglide/messages.js';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import type { TimelineItem } from '#lib/video-editor/project/types.ts';
 	import {
 		buildTimelineDensityBuckets,
 		timelineNavigatorMetrics,
 		timelineNavigatorPan,
 		timelineNavigatorResize
-	} from '$lib/video-editor/timeline/timeline-viewport';
+	} from '#lib/video-editor/timeline/timeline-viewport.ts';
 
 	let {
 		timelineWidth,
@@ -83,15 +85,15 @@
 	function bucketColor(item: TimelineItem): string {
 		switch (item.type) {
 			case 'audio':
-				return 'bg-[oklch(0.62_0.11_145_/_0.5)]';
+				return 'bg-[color-mix(in_oklch,var(--video-editor-clip-audio)_50%,transparent)]';
 			case 'text':
 			case 'subtitle':
-				return 'bg-[oklch(0.7_0.12_85_/_0.52)]';
+				return 'bg-[color-mix(in_oklch,var(--video-editor-clip-text)_52%,transparent)]';
 			case 'image':
 			case 'shape':
-				return 'bg-[oklch(0.65_0.12_300_/_0.5)]';
+				return 'bg-[color-mix(in_oklch,var(--video-editor-clip-image)_50%,transparent)]';
 			default:
-				return 'bg-[oklch(0.66_0.12_45_/_0.5)]';
+				return 'bg-[color-mix(in_oklch,var(--video-editor-clip-video)_50%,transparent)]';
 		}
 	}
 
@@ -307,8 +309,8 @@
 			></span>
 		{/each}
 		<div
-			class="absolute top-0 z-10 flex h-full touch-none items-center justify-between rounded-sm border border-[var(--video-editor-focus-border)] bg-[var(--video-editor-selection)] shadow-[0_0_0_1px_var(--video-editor-border)] {dragTarget
-				? 'cursor-grabbing'
+			class="absolute top-0 z-10 flex h-full touch-none items-center justify-between rounded-sm border border-[var(--video-editor-border)] bg-[var(--video-editor-control-hover)]/80 focus-visible:border-[var(--video-editor-focus-border)] focus-visible:outline-none {dragTarget
+				? 'cursor-grabbing bg-[var(--video-editor-control-hover)]'
 				: 'cursor-grab hover:bg-[var(--video-editor-control-hover)]'}"
 			style="left:{renderedThumbLeft}px;width:{renderedThumbWidth}px"
 			role="scrollbar"
@@ -324,30 +326,42 @@
 			onkeydown={onThumbKeydown}
 			onclick={(event) => event.stopPropagation()}
 		>
-			<button
-				type="button"
-				class="relative z-20 flex h-full w-3 shrink-0 cursor-ew-resize items-center justify-center focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] [@media(pointer:coarse)]:w-11"
-				aria-label={m.video_editor_timeline_navigator_zoom_start()}
-				onpointerdown={(event) => startDrag(event, 'left')}
-				onkeydown={(event) => onHandleKeydown(event, 'left')}
-				onclick={(event) => event.stopPropagation()}
-			>
-				<span class="size-1 rounded-full bg-[var(--video-editor-text)] opacity-85"></span>
-			</button>
+			<Tip label={m.video_editor_timeline_navigator_zoom_start()}>
+				{#snippet trigger(props)}
+					<button
+						{...mergeProps(props, {
+							onpointerdown: (event: PointerEvent) => startDrag(event, 'left'),
+							onkeydown: (event: KeyboardEvent) => onHandleKeydown(event, 'left'),
+							onclick: (event: MouseEvent) => event.stopPropagation()
+						})}
+						type="button"
+						class="relative z-20 flex h-full w-3 shrink-0 cursor-ew-resize items-center justify-center focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] [@media(pointer:coarse)]:w-11"
+						aria-label={m.video_editor_timeline_navigator_zoom_start()}
+					>
+						<span class="size-1 rounded-full bg-[var(--video-editor-text)] opacity-85"></span>
+					</button>
+				{/snippet}
+			</Tip>
 			<span
 				class="h-0.5 w-8 max-w-[35%] rounded-full bg-[var(--video-editor-text)] opacity-30"
 				aria-hidden="true"
 			></span>
-			<button
-				type="button"
-				class="relative z-20 flex h-full w-3 shrink-0 cursor-ew-resize items-center justify-center focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] [@media(pointer:coarse)]:w-11"
-				aria-label={m.video_editor_timeline_navigator_zoom_end()}
-				onpointerdown={(event) => startDrag(event, 'right')}
-				onkeydown={(event) => onHandleKeydown(event, 'right')}
-				onclick={(event) => event.stopPropagation()}
-			>
-				<span class="size-1 rounded-full bg-[var(--video-editor-text)] opacity-85"></span>
-			</button>
+			<Tip label={m.video_editor_timeline_navigator_zoom_end()}>
+				{#snippet trigger(props)}
+					<button
+						{...mergeProps(props, {
+							onpointerdown: (event: PointerEvent) => startDrag(event, 'right'),
+							onkeydown: (event: KeyboardEvent) => onHandleKeydown(event, 'right'),
+							onclick: (event: MouseEvent) => event.stopPropagation()
+						})}
+						type="button"
+						class="relative z-20 flex h-full w-3 shrink-0 cursor-ew-resize items-center justify-center focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] [@media(pointer:coarse)]:w-11"
+						aria-label={m.video_editor_timeline_navigator_zoom_end()}
+					>
+						<span class="size-1 rounded-full bg-[var(--video-editor-text)] opacity-85"></span>
+					</button>
+				{/snippet}
+			</Tip>
 		</div>
 	</div>
 </div>

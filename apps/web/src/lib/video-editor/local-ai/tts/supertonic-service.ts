@@ -1,5 +1,5 @@
-import { createLogger } from '../../workspace-fs/logger';
-import { fetchOnnxModelBytes, fetchOnnxModelText } from '../../transcript/engine/onnx-model-cache';
+import { createLogger } from '@openpost/editor-shared/workspace';
+import { fetchOnnxModelBytes, fetchOnnxModelText } from '../model-files';
 import { sanitizeAiOutputFileNameSegment } from '../output-file-name';
 import type { GeneratedAudio, LocalGenerationProgress } from '../types';
 import { localAiRuntimeRegistry } from '../runtime-registry';
@@ -42,7 +42,7 @@ interface SupertonicRuntime {
 	};
 }
 
-export interface SupertonicGenerateOptions {
+interface SupertonicGenerateOptions {
 	text: string;
 	voice: SupertonicTtsVoice;
 	language: SupertonicTtsLanguageSelection;
@@ -152,40 +152,6 @@ const SUPERTONIC_TTS_SUPPORTED_LANGUAGE_CODES = [
 type SupertonicLanguageCode = (typeof SUPERTONIC_TTS_SUPPORTED_LANGUAGE_CODES)[number];
 export type SupertonicTtsLanguageSelection = 'auto' | SupertonicLanguageCode;
 
-export const SUPERTONIC_TTS_SUPPORTED_LANGUAGES = [
-	'English',
-	'Korean',
-	'Japanese',
-	'Arabic',
-	'Bulgarian',
-	'Czech',
-	'Danish',
-	'German',
-	'Greek',
-	'Spanish',
-	'Estonian',
-	'Finnish',
-	'French',
-	'Hindi',
-	'Croatian',
-	'Hungarian',
-	'Indonesian',
-	'Italian',
-	'Lithuanian',
-	'Latvian',
-	'Dutch',
-	'Polish',
-	'Portuguese',
-	'Romanian',
-	'Russian',
-	'Slovak',
-	'Slovenian',
-	'Swedish',
-	'Turkish',
-	'Ukrainian',
-	'Vietnamese'
-] as const;
-
 export const SUPERTONIC_TTS_LANGUAGE_OPTIONS: Array<{
 	value: SupertonicTtsLanguageSelection;
 	label: string;
@@ -235,7 +201,7 @@ function createOutputFileName(text: string, voice: SupertonicTtsVoice): string {
 	return `ai-tts-${sanitizeAiOutputFileNameSegment(text, 'speech')}-${voice.toLowerCase()}-supertonic-${timestamp}.wav`;
 }
 
-export function getSupertonicVoiceOption(voice: SupertonicTtsVoice): {
+function getSupertonicVoiceOption(voice: SupertonicTtsVoice): {
 	value: SupertonicTtsVoice;
 	label: string;
 } {

@@ -10,16 +10,19 @@
 	import { Button } from '@openpost/ui/components/button';
 	import { Input } from '@openpost/ui/components/input';
 	import { Label } from '@openpost/ui/components/label';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import ProgressMeter from '$lib/components/progress-meter.svelte';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import ProgressMeter from '#lib/components/progress-meter.svelte';
 	import { ObjectURLSlot } from './local-image';
 	import {
+		MEDIA_MAX_BYTES,
+		OUTPUT_MAX_BYTES,
 		openLocalMedia,
 		inspectLocalMedia,
 		inspectConvertedMedia,
 		convertLocalMedia,
 		mediaCodecOptions,
 		mediaBytes,
+		mediaLimitLabel,
 		mediaCodecLabel,
 		audioUsesBitrate,
 		type MediaInfo,
@@ -32,6 +35,7 @@
 	const audioOnly = $derived(tool.mode === 'audio' || tool.mode === 'extract');
 	const inspectOnly = $derived(tool.mode === 'inspect');
 	let picker = $state<HTMLInputElement | null>(null);
+	let dragging = $state(false);
 	let source: MediaInput | null = null;
 	let file = $state<File | null>(null);
 	let info = $state<MediaInfo | null>(null);
@@ -274,12 +278,20 @@
 	{#if !file}
 		<Button
 			variant="outline"
-			class="media-drop focus-ring"
+			class={'media-drop focus-ring' + (dragging ? ' dragging' : '')}
 			disabled={busy}
 			onclick={() => picker?.click()}
+			ondragenter={(event) => {
+				event.preventDefault();
+				dragging = true;
+			}}
 			ondragover={(event) => event.preventDefault()}
+			ondragleave={(event) => {
+				if (!event.currentTarget.contains(event.relatedTarget as Node | null)) dragging = false;
+			}}
 			ondrop={(event) => {
 				event.preventDefault();
+				dragging = false;
 				const dropped = event.dataTransfer?.files[0];
 				if (dropped) void load(dropped);
 			}}
@@ -292,7 +304,7 @@
 						? 'an audio file'
 						: 'a video or audio file'}</span
 			>
-			<small>Up to 250 MB. Processing stays on your device.</small>
+			<small>Up to {mediaLimitLabel(MEDIA_MAX_BYTES)}. Processing stays on your device.</small>
 		</Button>
 		<Input
 			bind:ref={picker}
@@ -411,7 +423,9 @@
 			</fieldset>
 			<p class="hint">
 				Uses the primary {audioOnly ? 'audio track' : 'video and audio tracks'}. Subtitles,
-				attachments and extra tracks are omitted. Output is held in browser memory, up to 500 MB.
+				attachments and extra tracks are omitted. Output is held in browser memory, up to {mediaLimitLabel(
+					OUTPUT_MAX_BYTES
+				)}.
 			</p>
 			{#if checking}<p class="hint" role="status">Checking available encoders…</p>{/if}
 			<div class="actions">
@@ -481,6 +495,10 @@
 		white-space: normal;
 		text-align: center;
 		border-style: dashed;
+	}
+	.media-tool :global(.media-drop.dragging) {
+		border-color: var(--primary);
+		background-color: var(--accent);
 	}
 	small,
 	.hint,

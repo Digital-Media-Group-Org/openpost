@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/openpost/backend/internal/textutil"
 )
 
 // FediverseSoftware identifies the server software behind a Fediverse
@@ -29,46 +31,6 @@ const (
 	FediverseSoftwarePleroma    FediverseSoftware = "pleroma"
 	FediverseSoftwareFriendica  FediverseSoftware = "friendica"
 )
-
-// DisplayName is the user-visible software identity shown next to a
-// connected account. It must never claim "Mastodon" for another
-// implementation.
-func (s FediverseSoftware) DisplayName() string {
-	switch s {
-	case FediverseSoftwareMastodon:
-		return "Mastodon"
-	case FediverseSoftwarePixelfed:
-		return "Pixelfed"
-	case FediverseSoftwareGoToSocial:
-		return "GoToSocial"
-	case FediverseSoftwareAkkoma:
-		return "Akkoma"
-	case FediverseSoftwarePleroma:
-		return "Pleroma"
-	case FediverseSoftwareFriendica:
-		return "Friendica"
-	default:
-		return "Fediverse"
-	}
-}
-
-// MastodonAPICompatible reports whether the software speaks the Mastodon
-// client API surface OpenPost publishes through. Compatibility is a starting
-// point for transport reuse, not a promise that every operation behaves
-// identically.
-func (s FediverseSoftware) MastodonAPICompatible() bool {
-	switch s {
-	case FediverseSoftwareMastodon,
-		FediverseSoftwarePixelfed,
-		FediverseSoftwareGoToSocial,
-		FediverseSoftwareAkkoma,
-		FediverseSoftwarePleroma,
-		FediverseSoftwareFriendica:
-		return true
-	default:
-		return false
-	}
-}
 
 // ParseFediverseSoftware normalizes a nodeinfo software name. Unknown names
 // stay unknown so callers fall back to advertised configuration instead of
@@ -227,11 +189,20 @@ func (c mastodonCompatCredentials) exchangeCode(ctx context.Context, code string
 	if err != nil {
 		return nil, fmt.Errorf("fediverse token exchange: %w", err)
 	}
-	var tokenResp TokenResult
+	var tokenResp struct {
+		TokenResult
+		Scope string `json:"scope"`
+	}
 	if err := json.Unmarshal(respBody, &tokenResp); err != nil {
 		return nil, fmt.Errorf("decoding fediverse token: %w", err)
 	}
-	return &tokenResp, nil
+	if scope := strings.TrimSpace(tokenResp.Scope); scope != "" {
+		if tokenResp.Extra == nil {
+			tokenResp.Extra = make(map[string]string)
+		}
+		tokenResp.Extra["scope"] = scope
+	}
+	return &tokenResp.TokenResult, nil
 }
 
 type compatProfile struct {
@@ -257,9 +228,9 @@ func compatVerifyCredentials(ctx context.Context, instanceURL, accessToken strin
 func compatUserProfile(profile compatProfile, software FediverseSoftware) *UserProfile {
 	result := &UserProfile{
 		ID:          profile.ID,
-		Username:    firstNonEmptyString(profile.Acct, profile.Username),
+		Username:    textutil.FirstNonEmpty(profile.Acct, profile.Username),
 		DisplayName: profile.DisplayName,
-		AvatarURL:   firstNonEmptyString(profile.AvatarStatic, profile.Avatar),
+		AvatarURL:   textutil.FirstNonEmpty(profile.AvatarStatic, profile.Avatar),
 	}
 	if software != FediverseSoftwareUnknown {
 		result.CapabilityState = map[string]string{"fediverse_software": string(software)}
@@ -368,7 +339,7 @@ func buildCompatStatusForm(req *PublishRequest) (url.Values, error) {
 	formValues := url.Values{}
 	formValues.Set("status", ContentWithSettingURL(req.Content, req.Settings))
 
-	visibility := firstNonEmptyString(settingString(req.Settings, "visibility"), "public")
+	visibility := textutil.FirstNonEmpty(settingString(req.Settings, "visibility"), "public")
 	if !validCompatVisibility(visibility) {
 		return nil, fmt.Errorf("fediverse visibility %q is not supported", visibility)
 	}
@@ -516,6 +487,7 @@ func compatV2InstanceCapabilities(ctx context.Context, instanceURL, accessToken 
 				MaxExpiration          int `json:"max_expiration"`
 			} `json:"polls"`
 			MediaAttachments struct {
+				ImageMatrixLimit   int64    `json:"image_matrix_limit"`
 				ImageSizeLimit     int64    `json:"image_size_limit"`
 				VideoSizeLimit     int64    `json:"video_size_limit"`
 				SupportedMIMETypes []string `json:"supported_mime_types"`
@@ -538,6 +510,15 @@ func compatV2InstanceCapabilities(ctx context.Context, instanceURL, accessToken 
 	if instance.Configuration.Statuses.MaxMediaAttachments > 0 {
 		constraints["media_max_count"] = instance.Configuration.Statuses.MaxMediaAttachments
 	}
+	// Mastodon Instance configuration documents image_size_limit in bytes and
+	// image_matrix_limit as width times height. Verified 2026-10-24:
+	// https://docs.joinmastodon.org/entities/Instance/#configurationmedia_attachments
+	if limit := instance.Configuration.MediaAttachments.ImageSizeLimit; limit > 0 {
+		constraints["max_image_size_bytes"] = limit
+	}
+	if limit := instance.Configuration.MediaAttachments.ImageMatrixLimit; limit > 0 {
+		constraints["max_image_pixels"] = limit
+	}
 	if instance.Configuration.MediaAttachments.VideoSizeLimit > 0 {
 		constraints["max_video_size_bytes"] = instance.Configuration.MediaAttachments.VideoSizeLimit
 	}
@@ -557,7 +538,7 @@ func compatV2InstanceCapabilities(ctx context.Context, instanceURL, accessToken 
 		constraints["poll_max_expiration_seconds"] = instance.Configuration.Polls.MaxExpiration
 	}
 	return AccountCapabilityResult{
-		Revision:    "compat:" + firstNonEmptyString(instance.Version, "unknown"),
+		Revision:    "compat:" + textutil.FirstNonEmpty(instance.Version, "unknown"),
 		Constraints: constraints,
 	}, nil
 }
@@ -599,7 +580,7 @@ func compatV1InstanceCapabilities(ctx context.Context, instanceURL, accessToken 
 		}
 	}
 	return AccountCapabilityResult{
-		Revision:    "compat-v1:" + firstNonEmptyString(instance.Version, "unknown"),
+		Revision:    "compat-v1:" + textutil.FirstNonEmpty(instance.Version, "unknown"),
 		Constraints: constraints,
 	}, nil
 }
@@ -740,23 +721,7 @@ func compatListComments(ctx context.Context, instanceURL, accessToken, accountID
 	}
 	comments := make([]Comment, 0, len(response.Descendants))
 	for _, status := range response.Descendants {
-		attachments := make([]CommentAttachment, 0, len(status.MediaAttachments))
-		for _, attachment := range status.MediaAttachments {
-			attachments = append(attachments, CommentAttachment{
-				Type:      attachment.Type,
-				URL:       attachment.URL,
-				Thumbnail: attachment.PreviewURL,
-				AltText:   attachment.Description,
-			})
-		}
-		comments = append(comments, Comment{
-			ID: status.ID, ParentID: status.InReplyToID, AuthorID: status.Account.ID, AuthorName: status.Account.DisplayName,
-			AuthorHandle: prefixHandle(status.Account.Acct), AuthorAvatarURL: status.Account.Avatar,
-			Text: mastodonPlainText(status.Content), CreatedAt: status.CreatedAt, UpdatedAt: status.EditedAt,
-			Attachments: attachments, IsOurs: status.Account.ID == accountID, CanReply: true,
-			CanDelete: status.Account.ID == accountID, CanLike: !status.Favourited,
-			CanUnlike: status.Favourited, Liked: status.Favourited, LikeStateKnown: true,
-		})
+		comments = append(comments, mastodonStatusComment(status, accountID))
 	}
 	return comments, nil
 }
@@ -789,4 +754,24 @@ func compatUnfavouriteComment(ctx context.Context, instanceURL, accessToken, com
 		return fmt.Errorf("unliking %s reply: %w", provider, err)
 	}
 	return nil
+}
+
+func mastodonStatusComment(status mastodonMessageStatus, accountID string) Comment {
+	attachments := make([]CommentAttachment, 0, len(status.MediaAttachments))
+	for _, attachment := range status.MediaAttachments {
+		attachments = append(attachments, CommentAttachment{
+			Type:      attachment.Type,
+			URL:       attachment.URL,
+			Thumbnail: attachment.PreviewURL,
+			AltText:   attachment.Description,
+		})
+	}
+	return Comment{
+		ID: status.ID, ParentID: status.InReplyToID, AuthorID: status.Account.ID, AuthorName: status.Account.DisplayName,
+		AuthorHandle: prefixHandle(status.Account.Acct), AuthorAvatarURL: status.Account.Avatar,
+		Text: mastodonPlainText(status.Content), CreatedAt: status.CreatedAt, UpdatedAt: status.EditedAt,
+		Attachments: attachments, IsOurs: status.Account.ID == accountID, CanReply: true,
+		CanDelete: status.Account.ID == accountID, CanLike: !status.Favourited,
+		CanUnlike: status.Favourited, Liked: status.Favourited, LikeStateKnown: true,
+	}
 }

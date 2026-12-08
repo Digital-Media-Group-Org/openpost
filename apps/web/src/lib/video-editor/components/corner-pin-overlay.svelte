@@ -1,13 +1,13 @@
 <script lang="ts">
-	import { m } from '$lib/paraglide/messages';
-	import type { TimelineItem, TimelineItemCornerPin } from '$lib/video-editor/project/types';
+	import { m } from '#lib/paraglide/messages.js';
+	import type { TimelineItem, TimelineItemCornerPin } from '#lib/video-editor/project/types.ts';
 	import {
 		cornerPinPoints,
 		resolveCornerPinForSize,
 		withCornerPinReferenceSize,
 		type CornerPinKey,
 		type CornerPinOffsets
-	} from '$lib/video-editor/preview/corner-pin';
+	} from '#lib/video-editor/preview/corner-pin.ts';
 
 	let {
 		item,
@@ -118,7 +118,7 @@
 </script>
 
 <div
-	class="pointer-events-auto absolute border border-[oklch(0.76_0.13_220)] shadow-[0_0_0_1px_black]"
+	class="pointer-events-auto absolute border border-[var(--video-editor-guide-pin-edge)] shadow-[0_0_0_1px_black]"
 	style={boxStyle}
 	data-corner-pin-editor
 >
@@ -130,8 +130,8 @@
 	>
 		<polygon
 			points={keys.map((key) => points[key].join(',')).join(' ')}
-			fill="oklch(0.7 0.12 220 / 0.08)"
-			stroke="oklch(0.8 0.14 220)"
+			style:fill="var(--video-editor-guide-pin-fill)"
+			style:stroke="var(--video-editor-guide-pin)"
 			stroke-width="2"
 			vector-effect="non-scaling-stroke"
 			pointer-events="none"
@@ -141,7 +141,7 @@
 				cx={points[key][0]}
 				cy={points[key][1]}
 				r={5 / screenScale}
-				fill="oklch(0.8 0.14 220)"
+				style:fill="var(--video-editor-guide-pin)"
 				stroke="black"
 				stroke-width="2"
 				vector-effect="non-scaling-stroke"

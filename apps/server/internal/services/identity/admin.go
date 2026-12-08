@@ -326,7 +326,7 @@ func (s *Service) SavePolicy(ctx context.Context, input Policy, actorUserID stri
 		if err != nil {
 			return Policy{}, err
 		}
-		if count != len(input.ProviderIDs) {
+		if count != int64(len(input.ProviderIDs)) {
 			return Policy{}, errors.New("policy contains an identity provider outside this organization")
 		}
 		if input.Mode == models.OrganizationSSOModeRequired {
@@ -534,6 +534,17 @@ func (s *Service) DiscoverProvider(ctx context.Context, email string) (*models.I
 	return &provider, nil
 }
 
+// HasDiscoverableProvider reports whether any active provider has a verified
+// domain, which is when sign-in can find a work account by email.
+func (s *Service) HasDiscoverableProvider(ctx context.Context) (bool, error) {
+	return s.db.NewSelect().
+		Model((*models.IdentityProvider)(nil)).
+		Join("JOIN identity_provider_domains AS d ON d.provider_id = identity_provider.id").
+		Where("d.verified_at IS NOT NULL").
+		Where("identity_provider.is_active = ?", true).
+		Exists(ctx)
+}
+
 func (s *Service) ManagedUserState(ctx context.Context, userID string) (bool, string, error) {
 	var rows []struct {
 		Name string `bun:"name"`
@@ -587,7 +598,7 @@ func (s *Service) ListAudit(ctx context.Context, organizationID string, limit in
 	err := s.db.NewSelect().Model(&events).
 		Where("organization_id = ?", organizationID).
 		Order("created_at DESC").
-		Limit(limit).
+		Limit(int64(limit)).
 		Scan(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return []models.IdentityAuditEvent{}, nil
@@ -631,7 +642,7 @@ func (s *Service) ApplyBreakGlassEmails(ctx context.Context, emails []string) (i
 		result, err := tx.NewUpdate().
 			Model((*models.User)(nil)).
 			Set("is_break_glass = ?", true).
-			Where("LOWER(email) IN (?)", bun.List(normalized)).
+			Where("email IN (?)", bun.List(normalized)).
 			Where("is_admin = ?", true).
 			Where("password_hash IS NOT NULL AND password_hash != ''").
 			Where("(totp_enabled_at IS NOT NULL OR passkey_enabled_at IS NOT NULL)").

@@ -7,7 +7,7 @@ on:
         description: Publish an independent package without rebuilding the app
         required: true
         type: choice
-        options: [n8n]
+        options: [n8n, sdk]
   push:
     tags:
       - "v*"
@@ -15,24 +15,31 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
-  BUN_VERSION: "1.3.11"
 
 permissions: {}
 
 jobs:
-  verify-candidate:
-    name: Verify exact release candidate
+  # One job qualifies the tag and prepares the draft so every build starts
+  # within a minute. `release ship` tags only after main CI passed for this
+  # exact SHA, so no step here waits for CI.
+  setup:
+    name: Qualify candidate and prepare draft
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       actions: read
-      contents: read
+      contents: write
       packages: read
     outputs:
       ci_run_id: ${{ steps.candidate.outputs.run_id }}
       frontend_artifact: ${{ steps.artifacts.outputs.frontend }}
       android_artifact: ${{ steps.artifacts.outputs.android }}
       mobile_changed: ${{ steps.mobile.outputs.changed }}
+      sdk_changed: ${{ steps.plan.outputs.sdk }}
+      n8n_changed: ${{ steps.plan.outputs.n8n }}
+      cli_changed: ${{ steps.plan.outputs.cli }}
+      notes_artifact: distribution-notes-${{ github.sha }}-${{ github.run_attempt }}
       digest: ${{ steps.image.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,21 +47,39 @@ jobs:
           fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+          bun-version-file: package.json
+      - name: Plan independent distributions
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          previous_tag="$(bun scripts/published-release-tag.mjs --exclude "$GITHUB_REF_NAME")"
+          [[ -n "$previous_tag" ]]
+          echo "previous_tag=$previous_tag" >> "$GITHUB_OUTPUT"
+          bun scripts/release-distribution-plan.mjs "$previous_tag" "$GITHUB_SHA" > distribution-plan.txt
+          cat distribution-plan.txt >> "$GITHUB_OUTPUT"
+          # release ship prepares these before tagging; this re-checks the tag.
+          bun scripts/release-identities.mjs check "$previous_tag" "$GITHUB_REF_NAME" "$GITHUB_SHA"
+          bun scripts/release-distribution-plan.mjs "$previous_tag" "$GITHUB_SHA" --json > distribution-plan.json
+          bun scripts/release-reuse-notes.mjs "$GITHUB_REF_NAME" distribution-plan.json reused-downloads.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distribution-notes-${{ github.sha }}-${{ github.run_attempt }}
+          path: reused-downloads.md
+          if-no-files-found: error
+          retention-days: 31
       - name: Require a release-valid Android identity
         id: mobile
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREVIOUS_TAG: ${{ steps.plan.outputs.previous_tag }}
         shell: bash
         run: |
           # Android keeps its own cadence. A server-only release keeps the
           # released identity; only a release that changes a mobile surface
           # must advance it.
-          previous_tag="$(bun scripts/published-release-tag.mjs --exclude "$GITHUB_REF_NAME")"
-          [[ -n "$previous_tag" ]]
-          git show "$previous_tag:apps/mobile/app.json" > previous-release-app.json
-          if git diff --quiet --find-renames=40% "$previous_tag" "$GITHUB_SHA" -- apps/mobile packages/api-contract packages/query-catalog apps/web/openapi.json; then
+          git show "$PREVIOUS_TAG:apps/mobile/app.json" > previous-release-app.json
+          if git diff --quiet --find-renames=40% "$PREVIOUS_TAG" "$GITHUB_SHA" -- apps/mobile packages/api-contract packages/query-catalog packages/dither packages/platform-text packages/telemetry packages/video-project apps/web/openapi.json bunfig.toml; then
             mobile_changed="false"
           else
             mobile_changed="true"
@@ -65,52 +90,34 @@ jobs:
             --package apps/mobile/package.json \
             --previous-config previous-release-app.json \
             --changed "$mobile_changed"
-      - name: Require successful CI for the tagged SHA
+      - name: Require successful main CI for the tagged SHA
         id: candidate
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          # Tag CI proves the candidate with the final version embedded.
-          # Look up by branch (authoritative immediately) rather than by
-          # commit (search-indexed, can lag), then pin the exact SHA.
+          # Main CI runs every core gate and builds the versioned candidate.
+          # Retry briefly only for API listing lag. GitHub's branch and SHA
+          # filters can miss new runs for hours, so filter the recent runs here.
           candidate=""
-          for attempt in $(seq 1 90); do
-            branch_match="$(gh run list \
+          for attempt in $(seq 1 6); do
+            candidate="$(gh run list \
               --repo "$GITHUB_REPOSITORY" \
               --workflow CI \
-              --branch "$GITHUB_REF_NAME" \
-              --event push \
-              --limit 20 \
-              --json databaseId,headSha \
-              --jq '[.[] | select(.headSha == "'"$GITHUB_SHA"'")][0].databaseId // empty' || true)"
-            commit_match="$(gh run list \
-              --repo "$GITHUB_REPOSITORY" \
-              --workflow CI \
-              --commit "$GITHUB_SHA" \
-              --event push \
-              --limit 20 \
-              --json databaseId,headBranch,headSha \
-              --jq '[.[] | select(.headBranch == "'"$GITHUB_REF_NAME"'" and .headSha == "'"$GITHUB_SHA"'")][0].databaseId // empty' || true)"
-            candidate="${branch_match:-$commit_match}"
-            if [[ -n "$candidate" ]]; then
-              echo "Found CI run $candidate for tag $GITHUB_REF_NAME on SHA $GITHUB_SHA."
-              break
-            fi
-            echo "Waiting for CI on tag $GITHUB_REF_NAME (attempt ${attempt}/90)."
-            sleep 30
+              --limit 100 \
+              --json databaseId,headBranch,headSha,event,conclusion \
+              --jq '[.[] | select(.headBranch == "main" and .headSha == "'"$GITHUB_SHA"'" and (.event == "push" or .event == "workflow_dispatch") and .conclusion == "success") | .databaseId] | max // empty' || true)"
+            [[ "$candidate" =~ ^[0-9]+$ ]] && break
+            echo "Waiting for the main CI listing (attempt ${attempt}/6)."
+            sleep 10
           done
-          [[ -n "$candidate" ]] || {
-            echo "No CI run exists for tag $GITHUB_REF_NAME on SHA $GITHUB_SHA." >&2
+          [[ "$candidate" =~ ^[0-9]+$ ]] || {
+            echo "No successful main CI run exists for $GITHUB_SHA. Release with bun run release -- ship, which tags after main CI passes." >&2
             exit 1
           }
-          [[ "$candidate" =~ ^[0-9]+$ ]]
-          gh run watch "$candidate" \
-            --repo "$GITHUB_REPOSITORY" \
-            --exit-status \
-            --interval 30 > /dev/null
+          echo "Qualified by CI run $candidate."
           echo "run_id=$candidate" >> "$GITHUB_OUTPUT"
-      - name: Resolve artifacts from their successful CI attempts
+      - name: Resolve artifacts from the qualifying CI run
         id: artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -118,27 +125,21 @@ jobs:
           MOBILE_CHANGED: ${{ steps.mobile.outputs.changed }}
         shell: bash
         run: |
-          image="$(bun scripts/ci-artifacts.mjs resolve \
-            --repository "$GITHUB_REPOSITORY" \
-            --run-id "$CI_RUN_ID" \
-            --prefix "image-digest-${GITHUB_SHA}-")"
-          frontend="$(bun scripts/ci-artifacts.mjs resolve \
-            --repository "$GITHUB_REPOSITORY" \
-            --run-id "$CI_RUN_ID" \
-            --prefix "frontend-public-${GITHUB_SHA}-")"
+          resolve() {
+            bun scripts/ci-artifacts.mjs resolve --repository "$GITHUB_REPOSITORY" --run-id "$CI_RUN_ID" --prefix "$1"
+          }
+          image="$(resolve "image-digest-${GITHUB_SHA}-")"
+          frontend="$(resolve "frontend-public-${GITHUB_SHA}-")"
           android=""
           if [[ "$MOBILE_CHANGED" == "true" ]]; then
-            android="$(bun scripts/ci-artifacts.mjs resolve \
-              --repository "$GITHUB_REPOSITORY" \
-              --run-id "$CI_RUN_ID" \
-              --prefix "android-unsigned-${GITHUB_SHA}-")"
+            android="$(resolve "android-unsigned-${GITHUB_SHA}-")"
           fi
           {
             echo "image=$image"
             echo "frontend=$frontend"
             echo "android=$android"
           } >> "$GITHUB_OUTPUT"
-      - name: Verify the tested image
+      - name: Verify the tested image identity
         id: image
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -159,8 +160,7 @@ jobs:
           done
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null
           repository="${REGISTRY}/$(printf '%s' "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')"
-          image="${repository}@${digest}"
-          docker buildx imagetools inspect --raw "$image" | jq -e \
+          docker buildx imagetools inspect --raw "${repository}@${digest}" | jq -e \
             --arg amd64 "$amd64_digest" \
             --arg arm64 "$arm64_digest" '
               [.manifests[] | select(.platform.os == "linux")] as $linux
@@ -168,39 +168,28 @@ jobs:
               and any($linux[]; .platform.architecture == "amd64" and .digest == $amd64)
               and any($linux[]; .platform.architecture == "arm64" and .digest == $arm64)
             ' >/dev/null
-          for architecture in amd64 arm64; do
-            platform_digest_variable="${architecture}_digest"
-            platform_digest="${!platform_digest_variable}"
-            platform_image="${repository}@${platform_digest}"
-            docker pull --platform "linux/${architecture}" "$platform_image"
-            image_version="$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$platform_image")"
-            image_revision="$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$platform_image")"
+          # Read each platform's OCI labels from its registry config.
+          for platform_digest in "$amd64_digest" "$arm64_digest"; do
+            labels="$(docker buildx imagetools inspect "${repository}@${platform_digest}" --format '{{ json .Image.Config.Labels }}')"
+            image_version="$(jq -r '.["org.opencontainers.image.version"] // empty' <<< "$labels")"
+            image_revision="$(jq -r '.["org.opencontainers.image.revision"] // empty' <<< "$labels")"
             if [[ "$image_version" != "$GITHUB_REF_NAME" || "$image_revision" != "$GITHUB_SHA" ]]; then
-              echo "Tested linux/${architecture} image identity does not match ${GITHUB_REF_NAME} at ${GITHUB_SHA}." >&2
+              echo "Tested image ${platform_digest} is ${image_version} at ${image_revision}, not ${GITHUB_REF_NAME} at ${GITHUB_SHA}." >&2
               exit 1
             fi
           done
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
-
-  prepare-draft:
-    name: Prepare reusable draft release
-    runs-on: ubuntu-latest
-    needs: verify-candidate
-    permissions:
-      actions: read
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
       - name: Create or verify the draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLI_CHANGED: ${{ steps.plan.outputs.cli }}
         shell: bash
         run: |
           set -euo pipefail
+          cli_scope=()
+          if [[ "$CLI_CHANGED" == 'false' ]]; then cli_scope=(--no-cli); fi
           bun scripts/release-notes.mjs "$GITHUB_REF_NAME" > release-notes.md
+          cat reused-downloads.md >> release-notes.md
           fetch_release() {
             release_id="$(gh release view "$GITHUB_REF_NAME" \
               --repo "$GITHUB_REPOSITORY" \
@@ -220,122 +209,138 @@ jobs:
             fi
             fetch_release
           fi
-          bun scripts/release-assets.mjs verify \
+          bun scripts/release-assets.mjs verify "${cli_scope[@]}" \
             --release-json draft-release.json \
             --tag "$GITHUB_REF_NAME" \
             --notes-file release-notes.md
 
   build-binaries:
     name: Build server (${{ matrix.os }}-${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    needs: [verify-candidate, prepare-draft]
+    # Every target cross-compiles on Linux. The v7 SQLite importer uses the
+    # pure-Go modernc driver, so darwin and windows need no cgo and no macOS
+    # runner queue on the release path.
+    runs-on: ubuntu-24.04
+    needs: setup
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: write
     strategy:
       matrix:
         include:
-          - { os: linux, arch: amd64, runner: ubuntu-latest, ext: "" }
-          - { os: darwin, arch: arm64, runner: macos-latest, ext: "" }
-          - { os: windows, arch: amd64, runner: ubuntu-latest, ext: ".exe" }
+          - { os: linux, arch: amd64, cgo: "1", ext: "" }
+          - { os: darwin, arch: arm64, cgo: "0", ext: "" }
+          - { os: windows, arch: amd64, cgo: "0", ext: ".exe" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      # Restores the populated Go module + per-target build cache.
+      - uses: ./.github/actions/setup
         with:
-          go-version-file: apps/server/go.mod
-          cache-dependency-path: apps/server/go.sum
-      - name: Download frontend built by candidate CI
+          go: "true"
+          go-cache-scope: ${{ matrix.os }}-${{ matrix.arch }}
+          go-cache-save: "true"
+          install: "false"
+      - name: Download the frontend the qualifying CI run tested
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CI_RUN_ID: ${{ needs.verify-candidate.outputs.ci_run_id }}
-          FRONTEND_ARTIFACT: ${{ needs.verify-candidate.outputs.frontend_artifact }}
+          CI_RUN_ID: ${{ needs.setup.outputs.ci_run_id }}
+          FRONTEND_ARTIFACT: ${{ needs.setup.outputs.frontend_artifact }}
         run: gh run download "$CI_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$FRONTEND_ARTIFACT" --dir apps/server/cmd/openpost/public
       - name: Build binary
         shell: bash
+        env:
+          CGO_ENABLED: ${{ matrix.cgo }}
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          ASSET: openpost-server-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}
         run: |
           cd apps/server
-          if [[ "${{ matrix.os }}" == windows ]]; then
-            CGO_ENABLED=0 GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} go build -buildvcs=false -ldflags="-s -w -X main.version=${GITHUB_REF_NAME} -X main.commit=${GITHUB_SHA}" -o ../../openpost-server-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }} ./cmd/openpost
-          else
-            CGO_ENABLED=1 go build -buildvcs=false -ldflags="-s -w -X main.version=${GITHUB_REF_NAME} -X main.commit=${GITHUB_SHA}" -o ../../openpost-server-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }} ./cmd/openpost
-          fi
-      - name: Upload server binary to the draft release
+          go build -buildvcs=false -ldflags="-s -w -X main.version=${GITHUB_REF_NAME} -X main.commit=${GITHUB_SHA}" -o "../../${ASSET}" ./cmd/openpost
+      - name: Upload the binary to the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
-        run: |
-          bash scripts/release-asset-upload.sh \
-            "openpost-server-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}"
+        run: bash scripts/release-asset-upload.sh "openpost-server-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}"
 
   build-cli:
-    name: Build CLI (${{ matrix.os }}-${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    needs: [verify-candidate, prepare-draft]
+    name: Build CLI and MCP binaries
+    runs-on: ubuntu-24.04
+    needs: setup
+    if: needs.setup.outputs.cli_changed == 'true'
+    timeout-minutes: 10
     permissions:
-      actions: read
       contents: write
-    strategy:
-      matrix:
-        include:
-          - { os: linux, arch: amd64, runner: ubuntu-latest, ext: "" }
-          - { os: linux, arch: arm64, runner: ubuntu-latest, ext: "" }
-          - { os: darwin, arch: arm64, runner: macos-latest, ext: "" }
-          - { os: windows, arch: amd64, runner: ubuntu-latest, ext: ".exe" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: ./.github/actions/setup
         with:
-          go-version-file: apps/cli/go.mod
-          cache-dependency-path: apps/cli/go.sum
-      - name: Build CLI binaries
+          go: "true"
+          go-cache-scope: cli
+          go-cache-save: "true"
+          install: "false"
+      # Every target is a pure-Go cross-compile, so build all 4 targets concurrently.
+      - name: Build and checksum CLI and MCP binaries
         shell: bash
         run: |
-          cd apps/cli
-          CGO_ENABLED=0 GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} go build -ldflags="-s -w -X main.version=${GITHUB_REF_NAME}" -o ../../openpost-cli-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }} ./cmd/openpost
-          CGO_ENABLED=0 GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} go build -ldflags="-s -w -X main.version=${GITHUB_REF_NAME}" -o ../../openpost-mcp-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }} ./cmd/openpost-mcp
-      - name: Checksum CLI and MCP binaries
-        shell: bash
-        run: |
-          for asset in \
-            "openpost-cli-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}" \
-            "openpost-mcp-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}"; do
-            if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "$asset" > "${asset}.sha256"
-              sha256sum --check "${asset}.sha256"
-            else
-              shasum -a 256 "$asset" > "${asset}.sha256"
-              shasum -a 256 -c "${asset}.sha256"
-            fi
+          set -euo pipefail
+          pids=()
+          for target in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
+            (
+              set -euo pipefail
+              os="${target%/*}"
+              arch="${target#*/}"
+              ext=""
+              [[ "$os" == windows ]] && ext=".exe"
+              for command in cli mcp; do
+                source="./cmd/openpost"
+                [[ "$command" == mcp ]] && source="./cmd/openpost-mcp"
+                asset="openpost-${command}-${os}-${arch}${ext}"
+                (cd apps/cli && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -ldflags="-s -w -X main.version=${GITHUB_REF_NAME}" -o "../../${asset}" "$source")
+                sha256sum "$asset" > "${asset}.sha256"
+                sha256sum --check "${asset}.sha256"
+              done
+            ) &
+            pids+=("$!")
           done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          assets=()
+          for target in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            ext=""
+            [[ "$os" == windows ]] && ext=".exe"
+            for command in cli mcp; do
+              asset="openpost-${command}-${os}-${arch}${ext}"
+              assets+=("$asset" "${asset}.sha256")
+            done
+          done
+          printf '%s\n' "${assets[@]}" > cli-assets.txt
       - name: Upload CLI and MCP binaries to the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          bash scripts/release-asset-upload.sh \
-            "openpost-cli-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}" \
-            "openpost-cli-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}.sha256" \
-            "openpost-mcp-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}" \
-            "openpost-mcp-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}.sha256"
+          mapfile -t assets < cli-assets.txt
+          bash scripts/release-asset-upload.sh "${assets[@]}"
 
   build-android:
     name: Sign Android candidate
-    if: needs.verify-candidate.outputs.mobile_changed == 'true'
+    if: needs.setup.outputs.mobile_changed == 'true'
     runs-on: ubuntu-latest
-    needs: [verify-candidate, prepare-draft]
+    needs: setup
+    timeout-minutes: 10
     permissions:
       actions: read
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Download the unsigned APK built by candidate CI
+          sparse-checkout: scripts
+      - name: Download the unsigned APK main CI built
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CI_RUN_ID: ${{ needs.verify-candidate.outputs.ci_run_id }}
-          ANDROID_ARTIFACT: ${{ needs.verify-candidate.outputs.android_artifact }}
+          CI_RUN_ID: ${{ needs.setup.outputs.ci_run_id }}
+          ANDROID_ARTIFACT: ${{ needs.setup.outputs.android_artifact }}
         run: |
           gh run download "$CI_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ANDROID_ARTIFACT" --dir candidate-android
           cd candidate-android
@@ -378,15 +383,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
-        run: |
-          bash scripts/release-asset-upload.sh \
-            openpost-app-android.apk
+        run: bash scripts/release-asset-upload.sh openpost-app-android.apk
 
   promote-image:
     name: Promote tested image
     runs-on: ubuntu-latest
-    needs: [verify-candidate, prepare-draft, build-binaries, build-cli]
+    needs: [setup, build-binaries, build-cli]
+    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.build-binaries.result == 'success' && (needs.build-cli.result == 'success' || (needs.setup.outputs.cli_changed == 'false' && needs.build-cli.result == 'skipped')) }}
+    timeout-minutes: 10
     permissions:
+      actions: read
+      # Reading an unpublished draft release via GitHub API requires contents: write.
       contents: write
       packages: write
     outputs:
@@ -395,26 +402,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: ${{ env.BUN_VERSION }}
+          bun-version-file: package.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.setup.outputs.notes_artifact }}
       - name: Require every core draft release asset before promotion
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLI_CHANGED: ${{ needs.setup.outputs.cli_changed }}
         shell: bash
         run: |
           set -euo pipefail
+          cli_scope=()
+          if [[ "$CLI_CHANGED" == 'false' ]]; then cli_scope=(--no-cli); fi
           bun scripts/release-notes.mjs "$GITHUB_REF_NAME" > release-notes.md
+          cat reused-downloads.md >> release-notes.md
           release_id="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json databaseId --jq '.databaseId')"
           [[ "$release_id" =~ ^[0-9]+$ ]]
           gh api "repos/${GITHUB_REPOSITORY}/releases/${release_id}" > draft-release.json
-          # Promotion only needs the core server/CLI assets it just built.
+          # Promotion only needs the core server/CLI assets just built.
           # Android signs in parallel and the publish job verifies the final set.
-          bun scripts/release-assets.mjs verify \
+          bun scripts/release-assets.mjs verify "${cli_scope[@]}" \
             --release-json draft-release.json \
             --tag "$GITHUB_REF_NAME" \
             --notes-file release-notes.md \
             --core
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      # Promotion only retags an index; the runner's preinstalled Buildx
+      # plugin provides imagetools, so no builder setup is needed.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -422,7 +437,7 @@ jobs:
       - name: Add release tags without rebuilding
         id: promote
         env:
-          SOURCE_DIGEST: ${{ needs.verify-candidate.outputs.digest }}
+          SOURCE_DIGEST: ${{ needs.setup.outputs.digest }}
         shell: bash
         run: |
           source_image="${REGISTRY}/${IMAGE_NAME}@${SOURCE_DIGEST}"
@@ -442,6 +457,7 @@ jobs:
     name: Deploy production
     runs-on: ubuntu-latest
     needs: promote-image
+    if: ${{ !cancelled() && needs.promote-image.result == 'success' }}
     timeout-minutes: 70
     steps:
       - name: Trigger the verified VPS deployment
@@ -489,12 +505,12 @@ jobs:
 
   publish-n8n:
     name: Publish and verify n8n package
-    if: "!cancelled() && (needs.promote-image.result == 'success' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.package == 'n8n'))"
+    if: "!cancelled() && ((needs.promote-image.result == 'success' && needs.setup.outputs.n8n_changed == 'true') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.package == 'n8n'))"
     runs-on: ubuntu-latest
     # The n8n package keeps its own publication identity and runs beside the
     # Hosted deployment, never behind it: an npm failure must not delay or
     # block the server rollout, and a server rollout never forces an n8n bump.
-    needs: promote-image
+    needs: [promote-image, setup]
     timeout-minutes: 20
     permissions:
       contents: read
@@ -506,15 +522,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+          bun-version-file: package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24.19.0"
       - name: Install the trusted-publishing npm CLI
         run: npm install --global "npm@${NPM_CLI_VERSION}"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
       - run: bun install --frozen-lockfile
-      - name: Check the exact package source before publication
-        run: bun run check:n8n
+      # Main CI checked this exact package source; build only what packs.
+      - name: Build the package
+        working-directory: packages/n8n-nodes-openpost
+        run: bun run build
       - name: Publish once or reconcile the existing registry version
         id: package
         run: bun scripts/n8n-package-release.mjs publish
@@ -538,10 +561,11 @@ jobs:
 
   publish-sdk:
     name: Publish and verify npm SDK package
+    if: "!cancelled() && ((needs.promote-image.result == 'success' && needs.setup.outputs.sdk_changed == 'true') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.package == 'sdk'))"
     runs-on: ubuntu-latest
     # Like the n8n package, the SDK keeps its own publication identity and
     # runs beside the Hosted deployment, never behind it.
-    needs: promote-image
+    needs: [promote-image, setup]
     timeout-minutes: 20
     permissions:
       contents: read
@@ -552,15 +576,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+          bun-version-file: package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24.19.0"
       - name: Install the trusted-publishing npm CLI
         run: npm install --global "npm@${NPM_CLI_VERSION}"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
       - run: bun install --frozen-lockfile
-      - name: Check the exact package sources before publication
-        run: bun scripts/tasks.mjs check npm-packages
+      # Main CI checked this exact package source; build only what packs.
+      - name: Build the package
+        working-directory: packages/sdk
+        run: bun run build
       - name: Publish the SDK or reconcile the existing registry version
         id: sdk
         run: bun scripts/npm-package-release.mjs publish --package packages/sdk
@@ -580,7 +611,8 @@ jobs:
     # The wrapper installs its binaries from the public GitHub release, so
     # unlike the SDK it publishes only after publish-release flips the draft
     # public. A wrapper version whose binaries are unreachable must never ship.
-    needs: [promote-image, publish-release]
+    needs: [promote-image, publish-release, setup]
+    if: ${{ !cancelled() && needs.promote-image.result == 'success' && needs.publish-release.result == 'success' && needs.setup.result == 'success' && needs.setup.outputs.cli_changed == 'true' }}
     outputs:
       cli_spec: ${{ steps.cli.outputs.package_spec }}
     timeout-minutes: 20
@@ -593,15 +625,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+          bun-version-file: package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24.19.0"
       - name: Install the trusted-publishing npm CLI
         run: npm install --global "npm@${NPM_CLI_VERSION}"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
       - run: bun install --frozen-lockfile
-      - name: Check the exact package sources before publication
-        run: bun scripts/tasks.mjs check npm-packages
+      # Main CI checked this exact package source; build only what packs.
+      - name: Build the package
+        working-directory: packages/cli
+        run: bun run build
       - name: Publish the CLI wrapper or reconcile the existing registry version
         id: cli
         run: bun scripts/npm-package-release.mjs publish --package packages/cli
@@ -624,11 +663,14 @@ jobs:
     # Reports only: the release is already published, so a failure here
     # opens a follow-up instead of blocking anything.
     needs: [publish-cli]
+    if: ${{ !cancelled() && needs.publish-cli.result == 'success' }}
+    # Reporting only: `release ship` does not wait for registry propagation.
+    continue-on-error: true
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24.19.0"
       - name: Install the published wrapper and run its default download
@@ -640,7 +682,12 @@ jobs:
           trap 'rm -rf "$work"' EXIT
           cd "$work"
           npm init -y >/dev/null
-          npm install --ignore-scripts --no-audit --no-fund "$PACKAGE_SPEC"
+          # The registry lists a new version minutes before its tarball downloads.
+          for attempt in $(seq 1 20); do
+            npm install --ignore-scripts --no-audit --no-fund "$PACKAGE_SPEC" && break
+            [[ "$attempt" == 20 ]] && exit 1
+            sleep 30
+          done
           pin="$(node -p "require('./node_modules/@getopenpost/cli/package.json').openpost.releaseTag")"
           # The CLI prints its version to stderr, so capture both streams.
           node ./node_modules/@getopenpost/cli/bin/openpost.js version >version.txt 2>&1
@@ -650,38 +697,33 @@ jobs:
   publish-release:
     name: Publish complete deployed release
     runs-on: ubuntu-latest
-    # build-android is intentionally not a need: a skipped need would skip
-    # publication. Server-only releases publish core assets; mobile releases
-    # wait below for the parallel signing job to attach its APK.
-    needs:
-      [verify-candidate, prepare-draft, build-binaries, build-cli, promote-image, deploy-production]
+    needs: [setup, promote-image, deploy-production, build-android]
+    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.promote-image.result == 'success' && needs.deploy-production.result == 'success' && (needs.build-android.result == 'success' || (needs.setup.outputs.mobile_changed == 'false' && needs.build-android.result == 'skipped')) }}
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: ${{ env.BUN_VERSION }}
+          bun-version-file: package.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.setup.outputs.notes_artifact }}
       - name: Verify the exact asset set and publish the draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MOBILE_CHANGED: ${{ needs.verify-candidate.outputs.mobile_changed }}
+          MOBILE_CHANGED: ${{ needs.setup.outputs.mobile_changed }}
         shell: bash
         run: |
           set -euo pipefail
+          cli_scope=()
+          if [[ "${{ needs.setup.outputs.cli_changed }}" == 'false' ]]; then cli_scope=(--no-cli); fi
           # Server-only releases publish core assets without Android packaging;
           # mobile releases verify the full set including the signed APK.
           asset_scope="$([[ "$MOBILE_CHANGED" == 'true' ]] && echo '--complete' || echo '--core')"
-          if [[ "$MOBILE_CHANGED" == 'true' ]]; then
-            # The signing job runs in parallel; wait for its APK before the
-            # full-set verification instead of coupling the job graph.
-            for _ in $(seq 1 40); do
-              apk_count="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '[.assets[] | select(.name == "openpost-app-android.apk")] | length')"
-              [[ "$apk_count" -ge 1 ]] && break
-              sleep 30
-            done
-          fi
           bun scripts/release-notes.mjs "$GITHUB_REF_NAME" > release-notes.md
+          cat reused-downloads.md >> release-notes.md
           release_id="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json databaseId --jq '.databaseId')"
           [[ "$release_id" =~ ^[0-9]+$ ]]
           fetch_release() {
@@ -695,7 +737,7 @@ jobs:
               "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/${release_id}"
           }
           fetch_release
-          bun scripts/release-assets.mjs verify \
+          bun scripts/release-assets.mjs verify "${cli_scope[@]}" \
             --release-json release.json \
             --tag "$GITHUB_REF_NAME" \
             --notes-file release-notes.md \
@@ -706,7 +748,7 @@ jobs:
             --latest \
             --verify-tag
           fetch_release
-          bun scripts/release-assets.mjs verify \
+          bun scripts/release-assets.mjs verify "${cli_scope[@]}" \
             --release-json release.json \
             --tag "$GITHUB_REF_NAME" \
             --notes-file release-notes.md \
@@ -719,46 +761,39 @@ jobs:
     # shipped. The bot commit carries the automation identity, never a
     # human author: tagging needs no changelog commit anymore.
     needs: publish-release
+    if: ${{ !cancelled() && needs.publish-release.result == 'success' }}
     permissions:
       contents: write
     steps:
       - name: Create openpost-bot token
         id: app-token
-        # The openpost-bot GitHub App gives automated commits the project's
-        # own bot identity. Until its app ID and private key are stored as
-        # OPENPOST_BOT_APP_ID / OPENPOST_BOT_PRIVATE_KEY, workflows fall
-        # back to the built-in token and the github-actions[bot] author below.
-        if: vars.OPENPOST_BOT_APP_ID != ''
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        # Bot writes require the configured OpenPost GitHub App.
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ vars.OPENPOST_BOT_APP_ID }}
+          client-id: ${{ vars.OPENPOST_BOT_APP_ID }}
           private-key: ${{ secrets.OPENPOST_BOT_PRIVATE_KEY }}
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ steps.app-token.outputs.token || github.token }}
+          token: ${{ steps.app-token.outputs.token }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: ${{ env.BUN_VERSION }}
+          bun-version-file: package.json
       - name: Record the published release and consume its fragments
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           BOT_SLUG: ${{ steps.app-token.outputs.app-slug }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ -n "$BOT_SLUG" ]; then
-            bot_id="$(gh api "users/${BOT_SLUG}[bot]" --jq .id)"
-            [[ "$bot_id" =~ ^[0-9]+$ ]] || exit 1
-            git config user.name "${BOT_SLUG}[bot]"
-            git config user.email "${bot_id}+${BOT_SLUG}[bot]@users.noreply.github.com"
-            gh auth setup-git
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          fi
+          [[ "$BOT_SLUG" == "openpost-bot" ]] || { echo "::error::OpenPost bot credentials are required"; exit 1; }
+          bot_id="$(gh api "users/${BOT_SLUG}[bot]" --jq .id)"
+          [[ "$bot_id" =~ ^[0-9]+$ ]] || exit 1
+          git config user.name "${BOT_SLUG}[bot]"
+          git config user.email "${bot_id}+${BOT_SLUG}[bot]@users.noreply.github.com"
+          gh auth setup-git
           bun scripts/record-release-changelog.mjs "$GITHUB_REF_NAME"
           if [[ -z "$(git status --porcelain -- CHANGELOG.md changes)" ]]; then
             echo "CHANGELOG already records $GITHUB_REF_NAME; nothing to push."
@@ -779,6 +814,7 @@ jobs:
     # covers the normal pipeline. They cannot double-post: publishes made
     # with GITHUB_TOKEN do not trigger other workflows.
     needs: publish-release
+    if: ${{ !cancelled() && needs.publish-release.result == 'success' }}
     permissions:
       contents: read
     steps:

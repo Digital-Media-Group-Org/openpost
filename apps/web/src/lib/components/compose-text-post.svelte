@@ -1,4 +1,25 @@
 <script lang="ts">
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { formatWallClockTime } from '#lib/relative-time.ts';
+	import { mergeProps } from 'bits-ui';
+	import {
+		accountMentionMinimumQueryLength,
+		joinPostText,
+		postTextForDestination,
+		supportsAccountMentionLookup
+	} from '@openpost/platform-text/mentions';
+	import { searchSavedMentions, savedMentionCandidate } from '#lib/query/saved-mentions.ts';
+	import type { SavedMention } from '@openpost/query-catalog';
+	import PostEditor from '@openpost/ui/components/post-editor';
+	import { lookupComposerMentions } from '#lib/query/mentions.ts';
+	import {
+		readMentionMetadata,
+		validTextMentions,
+		remapMentionMetadata,
+		type PostTextValue,
+		type MentionMetadata,
+		type MentionCandidate
+	} from '@openpost/platform-text/mentions';
 	import { firstComposerURL as accountTextURL } from './compose/composer-links';
 	import {
 		readLinkDraft,
@@ -8,12 +29,17 @@
 		type LinkDraft,
 		type LinkChoice
 	} from './compose/links';
-	import { settingLabel } from '$lib/setting-label';
+	import { settingLabel } from '#lib/setting-label.ts';
 	import PreviewLinkEditor from './compose/preview-link-editor.svelte';
 	import PreviewPollEditor from './compose/preview-poll-editor.svelte';
-	import type { PreviewCard, PreviewPoll, PreviewSegment } from '@openpost/social-preview';
+	import type {
+		PreviewCard,
+		PreviewMedia,
+		PreviewPoll,
+		PreviewSegment
+	} from '@openpost/social-preview';
 	import type { Snippet } from 'svelte';
-	import type { PreparedToolDraft } from '$lib/composer/tool-draft-storage';
+	import type { PreparedToolDraft } from '#lib/composer/tool-draft-storage.ts';
 	import SharedPollEditor from './compose/shared-poll-editor.svelte';
 	import {
 		readSharedPoll,
@@ -22,105 +48,93 @@
 		supportsNativePoll,
 		type SharedPoll
 	} from './compose/polls';
-	import { onDestroy, onMount, tick } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
+	import { get } from 'svelte/store';
+	import { auth } from '#lib/stores/auth.ts';
+	import { onSaveRecovery } from '#lib/save-recovery.ts';
+	import {
+		readUnsavedDraft,
+		removeUnsavedDraft,
+		writeUnsavedDraft
+	} from '#lib/composer/unsaved-draft-storage.ts';
 	import { z } from 'zod';
 	import { captureTelemetryEvent } from '@openpost/telemetry';
-	import { page } from '$app/stores';
-	import { beforeNavigate, goto, replaceState } from '$app/navigation';
+	import { page } from '$app/state';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { resolveAppPath } from '$lib/app-path';
+	import { resolveAppPath } from '#lib/app-path.ts';
 	import { MediaQuery, SvelteMap, SvelteSet } from 'svelte/reactivity';
-	import { client, type SocialAccount, type Workspace } from '$lib/api/client';
-	import { loadCapabilityCatalog, loadWorkspaceAccounts } from '$lib/api/performance-cache';
-	import { publishingOptionsQueryOptions } from '@openpost/query-catalog';
-	import { queryClient } from '$lib/query/client';
-	import { queryMediaMetadata } from '$lib/query/media';
-	import { queryVoiceProfiles } from '$lib/query/voice-profiles';
+	import { client, type SocialAccount, type Workspace } from '#lib/api/client.ts';
+	import {
+		loadCapabilityCatalog,
+		loadWorkspaceAccounts,
+		loadWorkspaceSocialSets
+	} from '#lib/api/performance-cache.ts';
+	import {
+		nextPostingSlotQueryOptions,
+		publicationDetailQueryOptions,
+		schedulingQueryKeys
+	} from '@openpost/query-catalog';
+	import { createQuery } from '@tanstack/svelte-query';
+	import { queryAPI } from '#lib/query/api.ts';
+	import { schedulingQueryAPI } from '#lib/query/scheduling.ts';
+	import { queryClient } from '#lib/query/client.ts';
 	import {
 		captureQueryMutationSession,
 		queryMutationSessionIsCurrent,
 		type QueryMutationSession
-	} from '$lib/query/authorization-boundary';
-	import { schedulingQueryAPI } from '$lib/query/scheduling';
-	import type { components } from '$lib/api/types';
-	import AIWorkspaceDialog from '$lib/components/post-builder/ai-workspace-dialog.svelte';
-	import type {
-		AIAngle,
-		AIGenerationPhase,
-		AIOpportunity,
-		AIWorkspaceDialogCopy,
-		AIWorkspaceEntry,
-		AIWorkspaceStep
-	} from '$lib/components/post-builder/ai-workspace-types';
-	import {
-		cancelPublicationBuild,
-		createPublicationBuild,
-		discoverPublicationOpportunities,
-		getPublicationBuild,
-		planPublicationAngles,
-		retryPublicationBuild,
-		type PublicationBuild,
-		type PublicationBuildAngle,
-		type PublicationBuildRequest,
-		type PublicationBuildResult,
-		type PublicationOpportunity
-	} from '$lib/post-builder/client';
-	import { applyPublicationBuildResult } from '$lib/post-builder/apply';
-	import { composerBuildFingerprint } from '$lib/post-builder/composer-state';
-	import AIMemeRecommendation from '$lib/components/post-builder/ai-meme-recommendation.svelte';
-	import type {
-		AIMemeRecommendationCandidate,
-		AIMemeRecommendationCopy
-	} from '$lib/components/post-builder/ai-meme-recommendation';
-	import {
-		memePreviewDataURL,
-		previewMeme,
-		renderMeme,
-		suggestMemes
-	} from '$lib/meme-generator/api';
-	import type { MemeSuggestionCandidate } from '$lib/meme-generator/types';
-	import { getAuthenticatedMediaByID } from '$lib/media-url';
+	} from '#lib/query/authorization-boundary.ts';
+	import type { components } from '#lib/api/types.js';
+	import AIMemeRecommendation from '#lib/components/post-builder/ai-meme-recommendation.svelte';
 	import {
 		MAX_COMPOSER_DRAFT_MEDIA,
 		mediaCapabilityItemsFromIds,
 		providerMediaWarningMessages
-	} from '$lib/media-capabilities';
-	import { workspaceCtx, type WorkspaceSwitchRequest } from '$lib/stores/workspace.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Input } from '$lib/components/ui/input';
-	import { Textarea } from '$lib/components/ui/textarea';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import * as Sheet from '$lib/components/ui/sheet';
-	import * as Tooltip from '$lib/components/ui/tooltip';
+	} from '#lib/media-capabilities.ts';
+	import { workspaceCtx, type WorkspaceSwitchRequest } from '#lib/stores/workspace.svelte.ts';
+	import { getOptionalUnsavedChanges } from '#lib/unsaved-changes.svelte.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
 	import SocialSetControl from './social-set-control.svelte';
-	import SocialAccountIdentity from './social-account-identity.svelte';
 	import ComposerRequiredFields from './composer-required-fields.svelte';
 	import ComposerPublishActions from './composer-publish-actions.svelte';
+	import ComposerEditActions from './composer-edit-actions.svelte';
 	import ComposerAIActionButton from './composer-ai-action-button.svelte';
+	import ComposerVoiceChip from './compose/composer-voice-chip.svelte';
+	import ComposerPromptNote from './compose/composer-prompt-note.svelte';
 	import ComposerDeliveryFeedback from './composer-delivery-feedback.svelte';
 	import ComposerDestinationTabs from './composer-destination-tabs.svelte';
 	import ComposerVariantToolbar from './composer-variant-toolbar.svelte';
 	import ComposerCharCounter from './composer-char-counter.svelte';
 	import ComposerMediaGrid from './composer-media-grid.svelte';
+	import ComposerMediaActions from './composer-media-actions.svelte';
+	import PasteUploadList from './paste-upload-list.svelte';
 	import SaveIndicator from './save-indicator.svelte';
-	import ComposerScheduleDialog from './composer-schedule-dialog.svelte';
-	import ComposerRepostControl from './composer-repost-control.svelte';
 	import ComposerValidationMenu from './composer-validation-menu.svelte';
-	import DestinationSettingsDialog from './destination-settings-dialog.svelte';
+	import InlineNotice from './inline-notice.svelte';
+	import DestinationNoticeList from './destination-notice-list.svelte';
+	import { destinationNotices, type DestinationNotice } from './compose/setting-rules';
+	import TextCardPreview from './text-card-preview.svelte';
+	import {
+		supportsTextCards,
+		textCardDefaultsFrom,
+		textCardRequest,
+		textCardIdentityForAccount,
+		textCardRequestKey,
+		savedTextCardPreviews,
+		withTextCardImages,
+		type TextCardResult
+	} from '#lib/text-cards.ts';
 	import WorkspaceSetupGuide from './workspace-setup-guide.svelte';
 	import WorkspaceActivationCompletion from './workspace-activation-completion.svelte';
-	import PlatformIcon from './platform-icon.svelte';
-	import { formatSocialAccountLabel, formatSocialAccountName } from '$lib/utils';
-	import { Badge } from '$lib/components/ui/badge';
-	import { getPlatformKey, getPlatformName } from '$lib/utils';
+	import { formatSocialAccountLabel, formatSocialAccountName } from '#lib/utils.ts';
+	import { getPlatformKey, getPlatformName } from '#lib/utils.ts';
 	import { CalendarDate, isEqualDay } from '@internationalized/date';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { ui, type RepurposeHandoff } from '$lib/stores/ui.svelte';
-	import ReorderList from '$lib/components/reorder-list.svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { getLocaleTag } from '$lib/i18n';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { ui, type PendingPrompt, type RepurposeHandoff } from '#lib/stores/ui.svelte.ts';
+	import ReorderList from '#lib/components/reorder-list.svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import { getLocaleTag } from '#lib/i18n.ts';
 	import {
 		type PostItem,
 		makeEmptyPost,
@@ -132,10 +146,11 @@
 		normalizeVariantRecord,
 		variantRecordEquals
 	} from './compose/draft-utils';
-	import { platformTextLength, uniquePlatformLimits } from './compose/platform-limits';
+	import { uniquePlatformLimits } from '#lib/platform-limits.ts';
 	import { readinessStateMessage } from './account-presentation';
 	import { editorAccountIdAfterVariantLoad } from './compose/editor-target';
 	import { isActionableAccountIssue } from './compose/account-attention';
+	import { accountNeedsSegmentCopy } from './compose/segment-overrides';
 	import {
 		composerIssues,
 		isAccountSpecificIssue,
@@ -146,11 +161,10 @@
 	} from './compose/validation';
 	import {
 		composerDestinationSettings,
-		invalidateDependentDestinationSettings,
-		loadableDestinationOptionSources,
-		mergeDestinationOptions
+		invalidateDependentDestinationSettings
 	} from './compose/destination-options';
 	import {
+		isSchedulableInstant,
 		workspaceClock,
 		workspaceDateKeyFromISO,
 		workspaceScheduleFromISO,
@@ -168,121 +182,75 @@
 		type PublicationMediaInput,
 		type ResolvedComposerTarget
 	} from './compose/modes';
-	import { soundPreferences } from '$lib/stores/sound-preferences.svelte';
-	import { celebrateSchedule } from '$lib/celebrate-schedule';
-	import { requestDestructiveAction } from '$lib/destructive-action';
+	import { soundPreferences } from '#lib/stores/sound-preferences.svelte.ts';
+	import { celebrateSchedule } from '#lib/celebrate-schedule.ts';
+	import { requestDestructiveAction } from '#lib/destructive-action.ts';
 	import AppToast from './app-toast.svelte';
+	import AppSelect from './app-select.svelte';
+	import { formatShortcut } from '#lib/shortcuts.ts';
+	import { toUserMessage, UserFacingError } from '#lib/errors.ts';
+	import { destinationMediaRequirement } from './compose/destination-media';
 	import DestructiveConfirmDialog from './destructive-confirm-dialog.svelte';
-	import type { DestructiveActionOutcome } from '$lib/destructive-action-outcome';
+	import type { DestructiveActionOutcome } from '#lib/destructive-action-outcome.ts';
 	import DraftConflictDialog from './draft-conflict-dialog.svelte';
 	import MediaPicker from './media-picker.svelte';
-	import {
-		consumeImageEditorReturnToken,
-		createImageEditorDesign,
-		createImageEditorReturnToken
-	} from '$lib/image-editor/api';
-	import {
-		clearEditorHandoff,
-		loadEditorHandoff,
-		storeEditorHandoff,
-		type ComposerRecoverySnapshot
-	} from '$lib/editor-handoff';
+	import { clearEditorHandoff, type ComposerRecoverySnapshot } from '#lib/editor-handoff.ts';
 	import {
 		parseComposerHandoffPayload,
-		type ComposerCoverTarget,
 		type ComposerHandoffPayload
-	} from '$lib/composer/handoff-payload';
-	import type { ImageEditorMediaItem } from '$lib/image-editor/types';
-	import type { DraftConflictProblem } from '$lib/draft-conflict';
+	} from '#lib/composer/handoff-payload.ts';
+	import type { DraftConflictProblem } from '#lib/draft-conflict.ts';
 	import {
 		ComposerSession,
 		ComposerSessionError,
 		type ComposerWorkspaceSwitchState,
 		type PublicationDraft
-	} from '$lib/composer/session';
-	import { composerErrorMessage } from '$lib/composer/error-presentation';
+	} from '#lib/composer/session.ts';
+	import { composerErrorMessage } from '#lib/composer/error-presentation.ts';
 	import {
 		createComposerPublicationClient,
 		publicationDraft
-	} from '$lib/composer/publication-client';
-	import { buildComposerPreview } from '$lib/compose-preview';
-	import ComposerPreview from '$lib/components/composer-preview.svelte';
-	import { openPreviewWindow, type PreviewWindowSession } from '$lib/preview-window';
-	import { uploadMediaFile, type MediaUploadResult } from '$lib/media-upload-client';
-	import type { MediaPickerVideoSelection } from '$lib/media-picker';
-	import {
-		boundImageCaptionPostContext,
-		generateImageAltText,
-		resolveImageCaptionRetryContext
-	} from '$lib/image-caption';
+	} from '#lib/composer/publication-client.ts';
+	import { buildComposerPreview, previewTextHighlighter } from '#lib/compose-preview.ts';
+	import ComposerPreview from '#lib/components/composer-preview.svelte';
+	import { openPreviewWindow, type PreviewWindowSession } from '#lib/preview-window.ts';
+	import { uploadMediaFile } from '#lib/media-upload-client.ts';
 	import { firstComposerURL } from './compose/composer-links';
 	import {
 		presentProviderReadiness,
-		type ProviderReadinessDecision,
 		type ProviderReadinessOperation,
 		type ProviderReadinessPresentation
-	} from '$lib/provider-readiness';
+	} from '#lib/provider-readiness.ts';
+	import { hasUnsettledPasteMediaUploads } from '#lib/composer/media-queue.ts';
+	import { ComposerTextShortening } from './compose/text-shortening.svelte';
+	import { ComposerMedia } from './compose/media.svelte';
+	import { ComposerEditorHandoff } from './compose/editor-handoff.svelte';
+	import { ComposerCapabilityResolver } from './compose/capability-resolver.svelte';
+	import ComposerAIWorkspace from './compose/composer-ai-workspace.svelte';
+	import ComposerSettingsSheet from './compose/composer-settings-sheet.svelte';
+	import * as Sheet from '#lib/components/ui/sheet/index.ts';
+	import WorkspaceSwitchDialog from './compose/workspace-switch-dialog.svelte';
+	import { ComposerDestinationAction } from './compose/destination-action.svelte';
+	import DestinationActionDialog from './compose/destination-action-dialog.svelte';
+	import { ComposerAIBuilder } from './compose/ai-builder.svelte';
+	import AIStrategySummary from './compose/ai-strategy-summary.svelte';
 	import {
-		ComposerSessionMediaQueue,
-		availablePasteMediaSlots,
-		firstFailedPasteMediaUpload,
-		hasUnsettledPasteMediaUploads,
-		pasteMediaTargetKey,
-		pastedImageFileSignature,
-		selectPastedImageFiles,
-		type PasteMediaUploadItem,
-		type PasteMediaUploadTarget,
-		type PastedImageRejectionReason
-	} from '$lib/composer/media-queue';
-
-	// --------------------------------------------------------------------------
-	// Types
-	// --------------------------------------------------------------------------
-	type Publication = components['schemas']['PublicationResponse'];
-	type SocialSet = components['schemas']['SocialSetResponse'];
-	type Capability = components['schemas']['Capability'];
-	type SettingDefinition = components['schemas']['SettingDefinition'];
-	type ResolvedAccountCapability = components['schemas']['ResolvedAccountCapability'];
-	type ResolvedAccountCapabilityWithReadiness = ResolvedAccountCapability & {
-		immediate_readiness?: ProviderReadinessDecision;
-		scheduled_readiness?: ProviderReadinessDecision;
-	};
-	type DestinationOption = components['schemas']['DestinationOption'];
-	type ValidationIssue = components['schemas']['ValidationIssue'];
-	type DeliveryOutcome = components['schemas']['RenditionActionOutcome'];
-	type ComposerRenditionSegment = NonNullable<
-		NonNullable<ComposerPublicationPayload['renditions']>[number]['segments']
-	>[number];
-	type ProviderSettingValue = SettingDefinition['default'];
-	type ProviderSettings = NonNullable<components['schemas']['RenditionInput']['settings']>;
-	const AI_BUILD_METADATA_KEY = 'ai_publication_build';
-	const AI_OPPORTUNITY_SLOW_DELAY_MS = 8_000;
-	const aiPlatformStrategySchema = z.object({
-		account_id: z.string().min(1),
-		platform: z.string().min(1),
-		objective: z.string(),
-		archetype: z.string(),
-		media: z.object({
-			treatment: z.string(),
-			role: z.string(),
-			brief: z.string(),
-			source_ref: z.string().optional()
-		}),
-		warnings: z.array(z.string()).optional()
-	});
-	const aiBuildMetadataSchema = z.object({
-		version: z.literal(1),
-		strategies: z.array(aiPlatformStrategySchema)
-	});
-	type AIPlatformStrategy = z.infer<typeof aiPlatformStrategySchema>;
-	interface AIComposerCheckpoint {
-		posts: PostItem[];
-		variants: Array<[string, Record<string, VariantPost>]>;
-		linkUrl: string;
-		requestedOutputProfiles: Record<string, string>;
-		formatLockedByAccount: Record<string, boolean>;
-		strategies: AIPlatformStrategy[];
-	}
+		AI_BUILD_METADATA_KEY,
+		aiBuildMetadataSchema,
+		attachmentRequirementSchema
+	} from './compose/ai-build-metadata';
+	import type {
+		Capability,
+		ComposerHost,
+		ComposerRenditionSegment,
+		DeliveryOutcome,
+		ProviderSettings,
+		ProviderSettingValue,
+		Publication,
+		SettingDefinition,
+		SocialSet,
+		ValidationIssue
+	} from './compose/composer-host';
 
 	interface Props {
 		initialToolDraft?: PreparedToolDraft | null;
@@ -324,18 +292,250 @@
 		copyingDraft = false,
 		hideSetupGuideOnDesktop = false
 	}: Props = $props();
+	const unsavedChangesKey = $props.id();
+	const unsavedChanges = getOptionalUnsavedChanges();
+
+	// The domain controllers below read and write composer state only through this host. Getters
+	// are lazy, so they may reference state declared later in this script.
+	const composer: ComposerHost = {
+		get isSubmitting() {
+			return isSubmitting;
+		},
+		get validationIssues() {
+			return validationIssues;
+		},
+		set validationIssues(value) {
+			validationIssues = value;
+		},
+		get saveGeneration() {
+			return saveGeneration;
+		},
+		get settingsByAccount() {
+			return settingsByAccount;
+		},
+		set settingsByAccount(value) {
+			settingsByAccount = value;
+		},
+		get segmentSettingsByPost() {
+			return segmentSettingsByPost;
+		},
+		get mediaSettingsByAccount() {
+			return mediaSettingsByAccount;
+		},
+		set mediaSettingsByAccount(value) {
+			mediaSettingsByAccount = value;
+		},
+		get pageURL() {
+			return page.url;
+		},
+		get activePost() {
+			return activePost;
+		},
+		get settingsAccount() {
+			return settingsAccount;
+		},
+		get settingsAccountId() {
+			return settingsAccountId;
+		},
+		set settingsAccountId(value) {
+			settingsAccountId = value;
+		},
+		get settingsDialogOpen() {
+			return settingsDialogOpen;
+		},
+		set settingsDialogOpen(value) {
+			settingsDialogOpen = value;
+		},
+		get textComposerMode() {
+			return textComposerMode;
+		},
+		get captionMentionsByAccount() {
+			return captionMentionsByAccount;
+		},
+		set captionMentionsByAccount(value) {
+			captionMentionsByAccount = value;
+		},
+		get scheduleOverridesByAccount() {
+			return scheduleOverridesByAccount;
+		},
+		set scheduleOverridesByAccount(value) {
+			scheduleOverridesByAccount = value;
+		},
+		get attachmentRequirements() {
+			return ai.aiAttachmentRequirements;
+		},
+		get mediaAltTexts() {
+			return composerMedia.mediaAltTexts;
+		},
+		get composerDestroyed() {
+			return composerDestroyed;
+		},
+		get selectedWorkspaceId() {
+			return selectedWorkspaceId;
+		},
+		get publicationId() {
+			return publicationId;
+		},
+		get error() {
+			return error;
+		},
+		set error(value) {
+			error = value;
+		},
+		get accounts() {
+			return accounts;
+		},
+		get selectedAccountIds() {
+			return selectedAccountIds;
+		},
+		set selectedAccountIds(value) {
+			selectedAccountIds = value;
+		},
+		get selectedAccounts() {
+			return selectedAccounts;
+		},
+		get selectedSocialSetId() {
+			return selectedSocialSetId;
+		},
+		set selectedSocialSetId(value) {
+			selectedSocialSetId = value;
+		},
+		get requestedOutputProfiles() {
+			return requestedOutputProfiles;
+		},
+		set requestedOutputProfiles(value) {
+			requestedOutputProfiles = value;
+		},
+		get formatLockedByAccount() {
+			return formatLockedByAccount;
+		},
+		set formatLockedByAccount(value) {
+			formatLockedByAccount = value;
+		},
+		get posts() {
+			return posts;
+		},
+		set posts(value) {
+			posts = value;
+		},
+		get activePostIndex() {
+			return activePostIndex;
+		},
+		set activePostIndex(value) {
+			activePostIndex = value;
+		},
+		get isThread() {
+			return isThread;
+		},
+		get variants() {
+			return variants;
+		},
+		set variants(value) {
+			variants = value;
+		},
+		get activeVariantAccountId() {
+			return activeVariantAccountId;
+		},
+		set activeVariantAccountId(value) {
+			activeVariantAccountId = value;
+		},
+		get linkUrl() {
+			return linkUrl;
+		},
+		set linkUrl(value) {
+			linkUrl = value;
+		},
+		get composerMediaLimit() {
+			return composerMediaLimit;
+		},
+		get hasPendingPasteMediaUploads() {
+			return hasPendingPasteMediaUploads;
+		},
+		get imagePreparationContext() {
+			return composerMedia.imagePreparationContext;
+		},
+		get mediaPickerOpen() {
+			return mediaPickerOpen;
+		},
+		set mediaPickerOpen(value) {
+			mediaPickerOpen = value;
+		},
+		get mediaPickerPostIndex() {
+			return mediaPickerPostIndex;
+		},
+		set mediaPickerPostIndex(value) {
+			mediaPickerPostIndex = value;
+		},
+		get mediaPickerInitialFiles() {
+			return mediaPickerInitialFiles;
+		},
+		set mediaPickerInitialFiles(value) {
+			mediaPickerInitialFiles = value;
+		},
+		get mediaPickerInitialMode() {
+			return mediaPickerInitialMode;
+		},
+		set mediaPickerInitialMode(value) {
+			mediaPickerInitialMode = value;
+		},
+		get resolvedCapabilities() {
+			return capabilityResolver.resolvedCapabilities;
+		},
+		clearPickerMeme: () => ai.clearPickerMeme(),
+		getVariantContent,
+		getVariantPost,
+		getVariantMediaIds,
+		getEditorContentForPost,
+		getEditorMediaIdsForPost,
+		setEditorMediaIds,
+		mergeMediaIds,
+		settingsForAccount,
+		visibleSettings,
+		updateAccountSetting,
+		joinedDescriptionKey,
+		pasteMediaUploadBlocker: () => composerMedia.pasteMediaUploadBlocker(),
+		saveMutationViewIsCurrent,
+		sessionFor,
+		canonicalPublicationForHandoff,
+		composerHandoffPayload,
+		restoreComposerHandoff,
+		handleVariantChange,
+		setPostContent,
+		composerIssuePostIndex,
+		accountContextLabel,
+		prepareNewImageIds: (ids, workspaceId) => composerMedia.prepareNewImageIds(ids, workspaceId),
+		hydrateMediaMetadata: (workspaceId, mediaIds, force) =>
+			composerMedia.hydrateMediaMetadata(workspaceId, mediaIds, force),
+		generateMissingMediaAltText: (mediaIds, postContext) =>
+			composerMedia.generateMissingMediaAltText(mediaIds, postContext),
+		saveDraft,
+		scheduleAutoSave,
+		flushPendingDraft: flushPendingTextDraft,
+		resolveCapabilities: () => capabilityResolver.resolveCapabilities(),
+		scheduleCapabilityResolve: () => capabilityResolver.scheduleCapabilityResolve(),
+		destinationSettingsForAccount,
+		pollProjection,
+		accountNeedsOwnSegmentCopy,
+		refreshSavedTextCardPreviews,
+		mediaAltTextForAccount: (mediaId, accountId) =>
+			composerMedia.mediaAltTextForAccount(mediaId, accountId),
+		startFirstComposition
+	};
 	let isEditMode = $derived(Boolean(initialPublication));
 
 	let posts = $state<PostItem[]>([makeEmptyPost()]);
 	let activePostIndex = $state(0);
 	let publicationId = $state('');
 	let revision = $state(1);
+	let reviewState = $state('');
 	let lastInitializedPublicationId = $state<string | null>(null);
-	let appliedInitialMediaKey = $state('');
 	let isSaving = $state(false);
 	let isSubmitting = $state(false);
 	let deliveryPublicationID = $state('');
 	let deliveryFeedback = $state.raw<DeliveryOutcome[]>([]);
+	// Provider notices for destinations that were just published, kept with the
+	// delivery feedback so later edits cannot change them.
+	let publishedNotices = $state.raw<DestinationNotice[]>([]);
 	let undoReorderIDs = $state<string[] | null>(null);
 	let reorderScope = $state('');
 	$effect(() => {
@@ -360,13 +560,51 @@
 	let draftConflict = $state<DraftConflictProblem | null>(null);
 	let conflictDialogOpen = $state(false);
 	let linkUrl = $state('');
+	/** A prompt opened from Prompts, shown above the editor until dismissed. */
+	let writingPrompt = $state.raw<PendingPrompt | null>(null);
 	let composerSettingsOpen = $state(false);
 	let pollEditorPostKey = $state<string | null>(null);
+	const sidePreviewStorageKey = 'openpost-composer-side-preview';
+	let sidePreviewVisible = $state(true);
+	let wideLayout = $state(false);
 
-	async function openVersionHistory() {
-		composerSettingsOpen = false;
-		await tick();
-		onOpenVersionHistory?.();
+	$effect(() => {
+		// The side preview is remembered per device; wide containers show it by default.
+		try {
+			sidePreviewVisible = localStorage.getItem(sidePreviewStorageKey) !== 'off';
+		} catch {
+			sidePreviewVisible = true;
+		}
+	});
+
+	$effect(() => {
+		const query = window.matchMedia('(min-width: 1280px)');
+		const update = () => (wideLayout = query.matches);
+		update();
+		query.addEventListener('change', update);
+		return () => query.removeEventListener('change', update);
+	});
+
+	// Below the side preview's width the preview opens in a sheet instead of a separate window.
+	let compactPreviewOpen = $state(false);
+
+	function showPreview(account?: SocialAccount) {
+		if (wideLayout) {
+			if (account) openAccountPreview(account);
+			else toggleSidePreview();
+			return;
+		}
+		if (account) sidePreviewAccountId = account.id;
+		compactPreviewOpen = true;
+	}
+
+	function toggleSidePreview() {
+		sidePreviewVisible = !sidePreviewVisible;
+		try {
+			localStorage.setItem(sidePreviewStorageKey, sidePreviewVisible ? 'on' : 'off');
+		} catch {
+			// Storage is optional; the choice still applies to this session.
+		}
 	}
 
 	let workspaces = $state.raw<Workspace[]>([]);
@@ -386,10 +624,23 @@
 	let workspaceLoadError = $state('');
 	let workspaceSettingsError = $state('');
 	let workspaceChangeNotice = $state('');
+	let scheduleNotice = $state('');
+	let advancingStaleSchedule = false;
 	let workspaceSwitchState = $state.raw<ComposerWorkspaceSwitchState | null>(null);
 	let leaveEditorForWorkspaceID = '';
 	let accountLoadError = $state('');
 	let accountsWorkspaceId = $state('');
+	let mentionDialogSequence = 0;
+	let mentionDialog = $state.raw<{
+		id: number;
+		workspaceId: string;
+		name: string;
+		complete: (candidate: MentionCandidate) => void;
+		session: QueryMutationSession;
+	} | null>(null);
+	$effect(() => {
+		if (mentionDialog && mentionDialog.workspaceId !== selectedWorkspaceId) mentionDialog = null;
+	});
 	let accountRetryIds: string[] | undefined = undefined;
 	let workspaceRequestSequence = 0;
 	let accountRequestSequence = 0;
@@ -409,134 +660,89 @@
 	let randomDelayOverride = $state<string>('default');
 	let repostOverride = $state<components['schemas']['Override']>({ mode: 'inherit' });
 
-	let buildingPost = $state(false);
-	let postBuilderError = $state('');
-	let aiWorkspaceOpen = $state(false);
-	let aiWorkspaceEntry = $state<AIWorkspaceEntry>('build');
-	let aiWorkspaceStep = $state<AIWorkspaceStep>('angles');
-	let aiOpportunities = $state.raw<PublicationOpportunity[]>([]);
-	let aiSelectedOpportunityID = $state('');
-	let aiAngles = $state.raw<PublicationBuildAngle[]>([]);
-	let aiSelectedAngleID = $state('');
-	let aiOpportunityLoading = $state(false);
-	let aiFindingMore = $state(false);
-	let aiCancelling = $state(false);
-	let aiObjective = $state('');
-	let aiChangeRequest = $state('');
-	let aiIdeationBrief = $state('');
-	let aiContextNotes = $state('');
-	let aiContextURLs = $state('');
-	let aiContextMayPublish = $state(false);
-	let repurposePrivateContextNotes = $state('');
-	let repurposeReviewActive = $state(false);
+	const ai = new ComposerAIBuilder(composer);
 	let appliedRepurposeHandoffID = '';
 	let toolDraftApplied = false;
-	let aiVoiceName = $state<string>(m.compose_ai_default_voice());
-	let aiVoiceProfileID = $state('');
-	let aiActiveBuild = $state.raw<PublicationBuild | null>(null);
-	let aiPendingResult = $state.raw<PublicationBuildResult | null>(null);
-	let aiAppliedResult = $state.raw<PublicationBuildResult | null>(null);
-	let aiAppliedStrategies = $state.raw<AIPlatformStrategy[]>([]);
-	let aiApplyPending = $state(false);
-	let aiGenerationBaseline = '';
-	let aiGenerationIdea = '';
-	let aiBuildPublicationID = '';
-	let aiPollTimer: ReturnType<typeof setTimeout> | null = null;
-	let aiOpportunitySlowTimer: ReturnType<typeof setTimeout> | null = null;
-	let aiOpportunitySlow = $state(false);
-	let aiBuildCreateRejected = $state(false);
-	let aiRequestController: AbortController | null = null;
-	let aiVoiceRequestController: AbortController | null = null;
-	let aiMemeCandidates = $state.raw<AIMemeRecommendationCandidate[]>([]);
-	let aiMemeSelectedID = $state('');
-	let aiMemeError = $state('');
-	let aiMemeTargetAccountIDs = $state.raw<string[]>([]);
-	let aiMemeWorkspaceID = '';
-	let aiMemeRequestGeneration = 0;
-	let mediaPickerMemeTargetAccountIDs: string[] = [];
-	let mediaPickerMemeRequestGeneration = 0;
-	let generationUndo = $state.raw<AIComposerCheckpoint | null>(null);
-	let latestGenerationUndo = $state.raw<AIComposerCheckpoint | null>(null);
 
 	let variants = $state<Map<string, Record<string, VariantPost>>>(new Map());
 	let activeVariantAccountId = $state<string | null>(null);
-	let destinationActionOpen = $state(false);
-	let destinationAction = $state<'copy' | 'media'>('copy');
-	let destinationActionTargetIds = $state<string[]>([]);
 
-	let isDraggingFile = $state(false);
-
-	let mediaAltTexts = $state<Map<string, string>>(new Map());
-	let mediaPreviewMetadata = new SvelteMap<string, { aspectRatio?: number; poster?: string }>();
-	let mediaMimeTypes = $state<Map<string, string>>(new Map());
-	let mediaSizes = $state<Map<string, number>>(new Map());
-	let pasteMediaUploads = $state.raw<PasteMediaUploadItem[]>([]);
-	let pasteMediaFeedback = $state.raw<{ targetKey: string; messages: string[] } | null>(null);
-	let pasteMediaAnnouncement = $state('');
-	const pasteMediaUploadQueue = new ComposerSessionMediaQueue<MediaUploadResult>({
-		upload: ({ file, target, signal, onProgress }) =>
-			uploadMediaFile({
-				workspaceId: target.workspaceId,
-				file,
-				source: 'upload',
-				retentionClass: 'temporary',
-				signal,
-				onProgress: (progress) => onProgress(progress.fraction)
-			}),
-		onComplete: completePastedMediaUpload,
-		onChange: (items) => (pasteMediaUploads = items),
-		errorMessage: (cause) =>
-			cause instanceof Error && cause.message ? cause.message : m.compose_upload_failed(),
-		maxConcurrentUploads: 3
+	const composerMedia = new ComposerMedia(composer);
+	// Oversized images are fitted for each destination without user action, one at a time.
+	$effect(() => {
+		if (composerMedia.nextAutoFit()) untrack(() => void composerMedia.autoFitNext());
 	});
-	const captioningMediaIds = new SvelteSet<string>();
-	const failedCaptionMediaIds = new SvelteSet<string>();
-	const suppressedCaptionMediaIds = new SvelteSet<string>();
-	const captionRequests = new SvelteMap<string, AbortController>();
-	const captionPostContexts = new SvelteMap<string, string>();
-	let captionGenerationError = $state('');
-	let editingAltMediaId = $state<string | null>(null);
+	// Fitted copies follow All when its media changes.
+	$effect(() => {
+		void posts;
+		void variants;
+		untrack(() => composerMedia.releaseStaleFits());
+	});
+	composerMedia.onSharedMediaEdit = () => {
+		sharedEdit = { ...sharedEdit, media: true };
+	};
+	const editorHandoff = new ComposerEditorHandoff(composer, composerMedia);
+	const destinationActions = new ComposerDestinationAction(composer);
+
 	let settingsByAccount = $state<Record<string, ComposerSettings>>({});
+	let captionMentionsByAccount = $state<
+		Record<string, { field: string; body: string; mentions: MentionMetadata } | null>
+	>({});
+	const textCardResults = new SvelteMap<string, TextCardResult>();
+	let textCardNoticeDismissed = $state(false);
+	let savedCardPreviews = $state<Record<string, TextCardResult>>({});
+	// Renditions whose stored text-card images back savedCardPreviews. Kept so
+	// the preview keys can be recomputed once capability defaults resolve.
+	let savedCardRenditions: Publication['renditions'] | undefined;
 	let segmentSettingsByPost = $state<Record<string, Record<string, ComposerSettings>>>({});
 	let mediaSettingsByAccount = $state<Record<string, Record<string, ComposerSettings>>>({});
 	let mediaPickerOpen = $state(false);
 	let mediaPickerPostIndex = $state(0);
 	let mediaPickerInitialFiles = $state.raw<File[]>([]);
 	let mediaPickerInitialMode = $state<'upload' | 'meme'>('upload');
-	let mediaPickerMemeIdea = $state('');
-	let mediaPickerMemeCandidate = $state.raw<MemeSuggestionCandidate | undefined>(undefined);
-	let mediaPickerMemePreview = $state('');
-	let resolvedCapabilities = $state<Record<string, ResolvedAccountCapabilityWithReadiness>>({});
-	let capabilityResolveLoading = $state(false);
-	let capabilityResolveError = $state('');
 	let validationIssues = $state<ValidationIssue[]>([]);
 	let settingsDialogOpen = $state(false);
 	let settingsAccountId = $state('');
-	let destinationOptionsByAccount = $state<Record<string, Record<string, DestinationOption[]>>>({});
-	let destinationOptionCursorsByAccount = $state<Record<string, Record<string, string>>>({});
-	let destinationOptionSearchByAccount = $state<Record<string, Record<string, string>>>({});
-	let destinationOptionsErrors = $state<Record<string, string>>({});
-	let destinationOptionsLoadingAccountId = $state('');
-	let capabilityResolveTimer: ReturnType<typeof setTimeout> | null = null;
-	let capabilityResolveAbortController: AbortController | null = null;
-	let lastResolvedCapabilityInputSnapshot = '';
-	let destinationOptionsRequestSequence = 0;
-	let capabilityResolveRequestSequence = 0;
+
+	const capabilityResolver = new ComposerCapabilityResolver(composer);
 
 	let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
 	let savedIndicatorTimer: ReturnType<typeof setTimeout> | null = null;
 	let savedIndicatorVisible = $state(false);
 	let lastSavedSnapshot = $state('');
-	let lastSavedScheduleAt = '';
+	let lastSavedScheduleAt = $state('');
 	let appliedInitialContextKey = $state('');
 	const previewSessions = new SvelteMap<string, PreviewWindowSession>();
-	let previewMediaOpen = $state(false);
 	let pollCreationAccountID = $state<string | undefined>();
 	let previewPollEditingKeys = new SvelteSet<string>();
-	const textareaRefs = new SvelteMap<number, HTMLTextAreaElement>();
 	const randomDelayOptions = [0, 5, 10, 15, 30, 45, 60];
 	const desktopComposerControls = new MediaQuery('min-width: 768px');
 	const accountControlLoading = $derived(loadingWorkspaces || loadingAccounts);
+	const canConnectAccounts = $derived(
+		workspaceCtx.currentWorkspace?.id === selectedWorkspaceId &&
+			(workspaceCtx.currentWorkspace?.can_connect ?? false)
+	);
+	let ConnectDialog = $state<
+		typeof import('./compose/composer-connect-dialog.svelte').default | null
+	>(null);
+	let connectDialogOpen = $state(false);
+
+	async function openConnectDialog() {
+		ConnectDialog ??= (await import('./compose/composer-connect-dialog.svelte')).default;
+		connectDialogOpen = true;
+	}
+
+	// A new account joins the draft's destinations; typing and selection stay as they were.
+	async function handleAccountsConnected(accountIDs: string[]) {
+		if (!selectedWorkspaceId) return;
+		const selection = [...new Set([...selectedAccountIds, ...accountIDs])];
+		await loadAccounts(selectedWorkspaceId, selection, true, false);
+		scheduleAutoSave();
+		capabilityResolver.scheduleCapabilityResolve();
+		composerContentElement
+			?.querySelector<HTMLElement>('[contenteditable="true"], textarea')
+			?.focus();
+	}
 	const selectedWorkspaceSettingsReady = $derived(
 		Boolean(selectedWorkspaceId) &&
 			workspaceCtx.currentWorkspace?.id === selectedWorkspaceId &&
@@ -625,220 +831,16 @@
 	const activePost = $derived(posts[activePostIndex] ?? posts[0]);
 	const isThread = $derived(posts.length > 1);
 	const hasContent = $derived(hasAnyContent(posts));
-	const hasPendingPasteMediaUploads = $derived(hasUnsettledPasteMediaUploads(pasteMediaUploads));
+	const hasPendingPasteMediaUploads = $derived(
+		hasUnsettledPasteMediaUploads(composerMedia.pasteMediaUploads)
+	);
 	const canBuildPost = $derived(
 		!isThread &&
 			!activeVariantAccountId &&
-			selectedAccountIds.length > 0 &&
 			!isSubmitting &&
 			!isSaving &&
-			!buildingPost &&
+			!ai.buildingPost &&
 			!hasPendingPasteMediaUploads
-	);
-	const aiWorkspaceCopy: AIWorkspaceDialogCopy = {
-		ideateTitle: m.compose_ai_ideate_title(),
-		ideateDescription: m.compose_ai_ideate_description(),
-		buildTitle: m.compose_ai_angles_title(),
-		buildDescription: m.compose_ai_angles_description(),
-		back: m.compose_ai_back_to_ideas(),
-		dismiss: m.common_dismiss(),
-		getIdeas: m.compose_ai_get_ideas(),
-		continue: m.compose_ai_continue(),
-		findMore: m.compose_ai_find_more(),
-		findingMore: m.compose_ai_finding_more(),
-		buildDrafts: m.compose_ai_build_drafts(),
-		cancel: m.compose_ai_cancel_build(),
-		cancelling: m.compose_ai_cancelling(),
-		retry: m.common_retry(),
-		keepEdits: m.compose_ai_keep_edits(),
-		reviewApply: m.compose_ai_review_apply(),
-		opportunities: {
-			heading: m.compose_ai_opportunities_heading(),
-			description: m.compose_ai_opportunities_description(),
-			whyItFits: m.compose_ai_why_it_fits(),
-			bestFor: m.compose_ai_best_for(),
-			media: m.compose_ai_media(),
-			noMedia: m.compose_ai_no_media_needed(),
-			loading: m.compose_ai_finding_ideas(),
-			emptyTitle: m.compose_ai_no_ideas_title(),
-			emptyDescription: m.compose_ai_no_ideas_description(),
-			selected: m.compose_ai_selected_idea()
-		},
-		angles: {
-			heading: m.compose_ai_five_angles_heading(),
-			description: m.compose_ai_five_angles_description(),
-			loading: m.compose_ai_planning_angles(),
-			emptyTitle: m.compose_ai_no_angles_title(),
-			emptyDescription: m.compose_ai_no_angles_description(),
-			recommended: m.compose_ai_recommended(),
-			bestFor: m.compose_ai_aim(),
-			evidence: m.compose_ai_uses(),
-			media: m.compose_ai_media(),
-			noMedia: m.compose_ai_no_media_needed(),
-			selected: m.compose_ai_selected_angle()
-		},
-		progress: {
-			heading: m.compose_ai_progress_heading(),
-			description: m.compose_ai_progress_description()
-		}
-	};
-	const repurposeWorkspaceCopy: AIWorkspaceDialogCopy = {
-		...aiWorkspaceCopy,
-		buildTitle: m.compose_ai_repurpose_review_title(),
-		buildDescription: m.compose_ai_repurpose_review_description(),
-		angles: {
-			...aiWorkspaceCopy.angles,
-			heading: m.compose_ai_repurpose_review_heading(),
-			description: m.compose_ai_repurpose_review_hint()
-		}
-	};
-	const aiMemeCopy: AIMemeRecommendationCopy = {
-		title: m.compose_ai_meme_title(),
-		description: m.compose_ai_meme_description(),
-		recommendedLabel: m.compose_ai_meme_best_fit(),
-		alternativesLabel: m.compose_ai_meme_alternatives(),
-		useLabel: m.compose_ai_meme_use(),
-		usingLabel: m.compose_ai_meme_adding(),
-		editLabel: m.compose_ai_meme_edit(),
-		editingLabel: m.compose_ai_meme_opening(),
-		retryLabel: m.compose_ai_meme_retry_preview(),
-		retryingLabel: m.compose_ai_meme_rendering_preview(),
-		previewLoading: m.compose_ai_meme_preview_loading(),
-		previewUnavailable: m.compose_ai_meme_preview_unavailable(),
-		emptyTitle: m.compose_ai_meme_empty_title(),
-		emptyDescription: m.compose_ai_meme_empty_description(),
-		actionFailed: m.compose_ai_meme_action_failed(),
-		selectAlternative: (templateName, position) =>
-			m.compose_ai_meme_select_alternative({ templateName, position })
-	};
-	const aiWorkspaceOpportunities = $derived<AIOpportunity[]>(
-		aiOpportunities.map((opportunity) => ({
-			id: opportunity.id,
-			title: opportunity.title,
-			premise: opportunity.hook || opportunity.why_now,
-			whyItFits: opportunity.why_it_fits,
-			objective: opportunity.platform_treatments[0]?.objective,
-			media: opportunity.platform_treatments[0]?.media,
-			mediaRecommendation: opportunity.platform_treatments[0]?.media
-		}))
-	);
-	const aiWorkspaceAngles = $derived<AIAngle[]>(
-		aiAngles.map((angle) => ({
-			id: angle.id,
-			title: angle.label,
-			premise: angle.hook,
-			objective: angle.desired_reaction || angle.objective,
-			evidence: angle.evidence,
-			mediaRecommendation: angle.media.treatment === 'none' ? '' : angle.media.brief,
-			recommended: angle.id === 'recommended',
-			preservesCurrentAngle: angle.id === 'keep_current'
-		}))
-	);
-	const aiGenerationPhases = $derived.by<AIGenerationPhase[]>(() => {
-		const phase = aiActiveBuild?.phase ?? 'queued';
-		const reachedCreation = ['drafting', 'reviewing', 'ready', 'committed'].includes(phase);
-		const reachedReview = ['reviewing', 'ready', 'committed'].includes(phase);
-		const finished = ['ready', 'committed'].includes(phase);
-		return [
-			{
-				id: 'understanding',
-				label: m.compose_ai_phase_understanding(),
-				status: reachedCreation ? 'complete' : 'active'
-			},
-			{
-				id: 'creating',
-				label: m.compose_ai_phase_creating(),
-				status: reachedReview ? 'complete' : reachedCreation ? 'active' : 'pending'
-			},
-			{
-				id: 'checking',
-				label: m.compose_ai_phase_checking(),
-				status: finished ? 'complete' : reachedReview ? 'active' : 'pending'
-			}
-		];
-	});
-	const aiGenerationMessage = $derived(
-		aiApplyPending
-			? m.compose_ai_progress_conflict()
-			: aiActiveBuild?.state === 'failed'
-				? aiActiveBuild.error_message || m.compose_ai_progress_stopped()
-				: aiActiveBuild?.state === 'ready'
-					? m.compose_ai_progress_ready()
-					: m.compose_ai_progress_resumable()
-	);
-	const aiGenerationActive = $derived(
-		Boolean(aiBuildPublicationID) &&
-			(aiActiveBuild === null ||
-				aiActiveBuild.state === 'queued' ||
-				aiActiveBuild.state === 'building')
-	);
-	function localizedAIObjective(objective: string): string {
-		switch (objective) {
-			case 'reach':
-				return m.compose_ai_objective_reach();
-			case 'comments':
-				return m.compose_ai_objective_comments();
-			case 'reposts':
-				return m.compose_ai_objective_reposts();
-			case 'authority':
-				return m.compose_ai_objective_authority();
-			case 'trust':
-				return m.compose_ai_objective_trust();
-			case 'shares':
-				return m.compose_ai_objective_shares();
-			case 'conversation':
-				return m.compose_ai_objective_conversation();
-			case 'follows':
-				return m.compose_ai_objective_follows();
-			case 'clicks':
-				return m.compose_ai_objective_clicks();
-			case 'boosts':
-				return m.compose_ai_objective_boosts();
-			case 'hashtag_discovery':
-				return m.compose_ai_objective_hashtag_discovery();
-			case 'following':
-				return m.compose_ai_objective_following_feed();
-			case 'discover':
-				return m.compose_ai_objective_discover();
-			case 'target_feed':
-				return m.compose_ai_objective_target_feed();
-			case 'quotes':
-				return m.compose_ai_objective_quotes();
-			case 'community_growth':
-				return m.compose_ai_objective_community_growth();
-			case 'cross_meta_reach':
-				return m.compose_ai_objective_cross_meta_reach();
-			default:
-				return m.compose_ai_objective_platform_goal();
-		}
-	}
-
-	function localizedAIMediaTreatment(treatment: string): string {
-		switch (treatment) {
-			case 'use_source':
-				return m.compose_ai_media_use_source();
-			case 'annotate_source':
-				return m.compose_ai_media_annotate_source();
-			case 'meme':
-				return m.compose_ai_media_meme();
-			case 'statement_card':
-				return m.compose_ai_media_statement_card();
-			case 'carousel':
-				return m.compose_ai_media_carousel();
-			case 'concept_image':
-				return m.compose_ai_media_concept_image();
-			case 'short_video_script':
-				return m.compose_ai_media_short_video();
-			case 'edit_existing_video':
-				return m.compose_ai_media_edit_video();
-			default:
-				return m.compose_ai_media_recommended();
-		}
-	}
-	const visibleAIStrategies = $derived(
-		aiAppliedStrategies.filter(
-			(destination) => !activeVariantAccountId || destination.account_id === activeVariantAccountId
-		)
 	);
 	const totalChars = $derived(posts.reduce((sum, p) => sum + p.content.length, 0));
 	const textComposerMode = $derived<ComposerModeKey>(isThread ? 'thread' : 'post');
@@ -849,10 +851,24 @@
 			((hasContent || Boolean(lastSavedSnapshot)) && getSaveSnapshot() !== lastSavedSnapshot) ||
 			Boolean(draftConflict)
 	);
+
+	$effect(() => {
+		unsavedChanges?.set(
+			unsavedChangesKey,
+			!loadingWorkspaces && !autoSavesDraft && composerWorkspaceStateDirty,
+			m.compose_leave_without_saving(),
+			// Workspace changes already have a save/discard/stay flow.
+			{ guardWorkspaceSwitch: false }
+		);
+		return () => unsavedChanges?.clear(unsavedChangesKey);
+	});
 	const selectedAccounts = $derived(
 		selectedAccountIds
 			.map((id) => accounts.find((account) => account.id === id))
 			.filter((account): account is SocialAccount => Boolean(account))
+	);
+	const textCardIdentities = $derived(
+		Object.fromEntries(accounts.map((account) => [account.id, textCardIdentityForAccount(account)]))
 	);
 	const deliveryAccountLabels = $derived.by(() =>
 		Object.fromEntries(accounts.map((account) => [account.id, accountLabel(account)]))
@@ -886,8 +902,28 @@
 			selectedAccounts.map((account) => [account.id, dialogSettingsForAccount(account)])
 		)
 	);
+	const publishNotices = $derived(
+		destinationNotices(
+			selectedAccountIds,
+			capabilityResolver.resolvedCapabilities,
+			requiredValuesByAccount,
+			'publish'
+		)
+	);
+	const activeAltTextMaxLength = $derived.by(() => {
+		const scopeAccounts = activeVariantAccount ? [activeVariantAccount] : selectedAccounts;
+		let tightest: number | undefined;
+		for (const account of scopeAccounts) {
+			const field = visibleSettings(account).find((item) => item.key === 'alt_text');
+			const limit = field?.constraints?.max_length;
+			if (limit !== undefined && limit > 0) {
+				tightest = tightest === undefined ? limit : Math.min(tightest, limit);
+			}
+		}
+		return tightest;
+	});
 	const editorMediaAltTexts = $derived.by(() => {
-		const values = new SvelteMap(mediaAltTexts);
+		const values = new SvelteMap(composerMedia.mediaAltTexts);
 		if (activeVariantAccountId) {
 			for (const [mediaId, settings] of Object.entries(mediaSettingsByAccount)) {
 				const alt = parseComposerSettingOptionalString(settings[activeVariantAccountId]?.alt_text);
@@ -896,39 +932,13 @@
 		}
 		return values;
 	});
-	const capabilityInputSnapshot = $derived(
-		JSON.stringify({
-			workspace: selectedWorkspaceId,
-			variants: Array.from(variants.entries()),
-			mediaAltTexts: Array.from(mediaAltTexts.entries()),
-			accounts: selectedAccountIds,
-			mode: textComposerMode,
-			requestedOutputProfiles,
-			linkUrl,
-			posts: posts.map((post) => ({
-				key: post.key,
-				content: post.content,
-				mediaIds: post.mediaIds,
-				poll: post.poll,
-				link: post.link
-			})),
-			settingsByAccount,
-			segmentSettingsByPost,
-			mediaSettingsByAccount
-		})
-	);
-	const capabilityReadinessCurrent = $derived(
-		!capabilityResolveLoading &&
-			lastResolvedCapabilityInputSnapshot === capabilityInputSnapshot &&
-			selectedAccountIds.every((accountID) => Boolean(resolvedCapabilities[accountID]))
-	);
 	const settingsDialogEmptyHint = $derived(
-		capabilityReadinessCurrent &&
+		capabilityResolver.capabilityReadinessCurrent &&
 			settingsAccount &&
 			getPlatformKey(settingsAccount.platform) === 'youtube' &&
 			settingsDialogFields.length === 0 &&
 			settingsDialogMedia.length === 0 &&
-			resolvedCapabilities[settingsAccount.id]?.issues?.some(
+			capabilityResolver.resolvedCapabilities[settingsAccount.id]?.issues?.some(
 				(issue) => issue.code === 'media_required'
 			)
 			? m.compose_settings_add_video_hint({ all: m.compose_all() })
@@ -943,18 +953,36 @@
 		}))
 	);
 	const targetedRuntimeIssues = $derived.by(() =>
-		selectedAccounts.flatMap<TargetedComposerIssue>((account) =>
-			uniqueIssueMessages([
+		selectedAccounts.flatMap<TargetedComposerIssue>((account) => {
+			const provider = getPlatformKey(account.platform);
+			const targetLabel = accountContextLabel(account);
+			const runtimeMessages = uniqueIssueMessages([
 				configuredPollErrorForAccount(account),
 				...accountReadinessMessages(account)
-			]).map((message, index) => ({
+			]).map<TargetedComposerIssue>((message, index) => ({
 				id: `account-${account.id}-${index}-${message}`,
 				message,
 				accountId: account.id,
-				targetLabel: accountContextLabel(account),
-				provider: getPlatformKey(account.platform)
-			}))
-		)
+				targetLabel,
+				provider
+			}));
+			const capabilityErrors = (capabilityResolver.resolvedCapabilities[account.id]?.issues ?? [])
+				.filter((issue) => issue.severity === 'error')
+				.map<TargetedComposerIssue>((issue, index) => ({
+					id: `capability-${account.id}-${index}-${issue.code}-${issue.message}`,
+					message: issue.message,
+					severity: 'error',
+					code: issue.code,
+					accountId: account.id,
+					targetLabel,
+					provider,
+					field: issue.field || undefined,
+					segmentId: issue.segment_id || undefined,
+					scopeId: issue.scope_id || undefined,
+					mediaId: issue.media_id || undefined
+				}));
+			return [...runtimeMessages, ...capabilityErrors];
+		})
 	);
 	const globalIssues = $derived(
 		composerIssues(localBlockers, validationIssues, validationDestinations, targetedRuntimeIssues)
@@ -983,21 +1011,115 @@
 	);
 	const canPublishNow = $derived(
 		canSubmitPublication &&
-			capabilityReadinessCurrent &&
+			capabilityResolver.capabilityReadinessKnown &&
 			selectedAccounts.every((account) => accountReadiness(account, 'publish_immediate').canProceed)
 	);
 	const canSchedulePublication = $derived(
 		canSubmitPublication &&
-			capabilityReadinessCurrent &&
+			capabilityResolver.capabilityReadinessKnown &&
 			selectedAccounts.every((account) => accountReadiness(account, 'publish_scheduled').canProceed)
 	);
+	// Everything that stops an operation, in reading order, for tooltips and menu reasons.
+	function blockersFor(operation: 'publish_immediate' | 'publish_scheduled'): string[] {
+		return uniqueIssueMessages([
+			...localBlockers,
+			...selectedAccounts.flatMap((account) => {
+				const network = getPlatformName(account.platform);
+				const messages = [...accountBlockers(account, true, false)];
+				const readiness = accountReadiness(account, operation);
+				if (!readiness.canProceed) messages.push(readinessReason(account, readiness));
+				return messages.map((message) =>
+					message.includes(network) ? message : `${network}: ${message}`
+				);
+			})
+		]);
+	}
+	const publishBlockers = $derived(
+		canPublishNow || !capabilityResolver.capabilityReadinessKnown
+			? []
+			: blockersFor('publish_immediate')
+	);
+	const publishDisabledReason = $derived.by(() => {
+		if (selectedAccounts.length === 0) return m.compose_publish_needs_destination();
+		if (!capabilityResolver.capabilityReadinessKnown) return m.common_loading();
+		if (publishBlockers.length === 1) return publishBlockers[0];
+		if (publishBlockers.length > 1)
+			return m.compose_fix_issues_to_publish({ count: publishBlockers.length });
+		return m.compose_publishing_issues();
+	});
+	const primaryBlockedReasons = $derived(
+		canSchedulePublication || !capabilityResolver.capabilityReadinessKnown
+			? []
+			: blockersFor('publish_scheduled')
+	);
+	const scheduleDisabledReason = $derived(
+		selectedAccounts.length === 0
+			? m.compose_schedule_needs_destination()
+			: canSchedulePublication
+				? m.common_loading()
+				: primaryBlockedReasons.length === 1
+					? primaryBlockedReasons[0]
+					: primaryBlockedReasons.length > 1
+						? m.compose_fix_issues_to_schedule({ count: primaryBlockedReasons.length })
+						: m.compose_publishing_issues()
+	);
+
 	const canSaveEditedPost = $derived(
 		hasContent &&
 			selectedAccountIds.length > 0 &&
 			(!(selectedDate && selectedTime) || canSchedulePublication)
 	);
+
 	const activeVariantAccount = $derived(
 		activeVariantAccountId ? (accounts.find((a) => a.id === activeVariantAccountId) ?? null) : null
+	);
+
+	// Networks that join a multi-post thread into one post, for the visible tab.
+	const joinedAccounts = $derived(
+		posts.length > 1
+			? (activeVariantAccount ? [activeVariantAccount] : selectedAccounts).filter(
+					(account) =>
+						capabilityResolver.resolvedCapabilities[account.id]?.segment_strategy === 'join'
+				)
+			: []
+	);
+	const activeAccountIssues = $derived(
+		activeVariantAccount ? accountIssueMessages(activeVariantAccount) : []
+	);
+	// What the author last changed on All. The notice only covers that change.
+	let sharedEdit = $state({ text: false, media: false });
+	let keptSeparateAccountIds = $state.raw<string[]>([]);
+	// Destinations the author customized whose text or media differs from the change just made on All.
+	// Media fitted for a destination is derived from All, not customized.
+	const skippedCustomAccounts = $derived(
+		activeVariantAccountId || (!sharedEdit.text && !sharedEdit.media)
+			? []
+			: selectedAccounts.filter(
+					(account) =>
+						!keptSeparateAccountIds.includes(account.id) &&
+						variants.has(account.id) &&
+						skippedFields(account.id).length > 0
+				)
+	);
+	const skippedCustomMessage = $derived.by(() => {
+		const accounts = new Intl.ListFormat(getLocaleTag(), {
+			style: 'long',
+			type: 'conjunction'
+		}).format(skippedCustomAccounts.map(accountContextLabel));
+		const fields = new Set(skippedCustomAccounts.flatMap((account) => skippedFields(account.id)));
+		if (fields.has('content') && fields.has('media'))
+			return m.compose_custom_not_applied_both({ accounts });
+		return fields.has('media')
+			? m.compose_custom_not_applied_media({ accounts })
+			: m.compose_custom_not_applied_text({ accounts });
+	});
+	// The side preview follows the open account tab; on All the author picks the network.
+	let sidePreviewAccountId = $state('');
+	const sidePreviewAccount = $derived(
+		activeVariantAccount ??
+			selectedAccounts.find((account) => account.id === sidePreviewAccountId) ??
+			selectedAccounts[0] ??
+			null
 	);
 	const activeVariantIsUnsynced = $derived(
 		activeVariantAccountId ? variants.has(activeVariantAccountId) : false
@@ -1007,11 +1129,13 @@
 			? getPlatformKey(activeVariantAccount.platform) === 'youtube'
 			: sharedTextIsYouTubeDescription
 	);
+
 	const activeEditorContent = $derived(
 		activeVariantAccountId
 			? (getVariantContent(activeVariantAccountId, activePost.key) ?? activePost.content)
 			: activePost.content
 	);
+
 	const editorTargetAccounts = $derived.by(() => {
 		if (activeVariantAccountId) {
 			const activeAccount = accounts.find((a) => a.id === activeVariantAccountId);
@@ -1024,7 +1148,7 @@
 	const editorLimitAccounts = $derived(editorTargetAccounts);
 
 	const editorPlatformLimits = $derived.by(() => {
-		return uniquePlatformLimits(editorLimitAccounts, resolvedCapabilities);
+		return uniquePlatformLimits(editorLimitAccounts, capabilityResolver.resolvedCapabilities);
 	});
 
 	const effectiveRandomDelayMinutes = $derived.by(() => {
@@ -1043,15 +1167,6 @@
 		return Array.from(options).sort((a, b) => a - b);
 	});
 
-	const editorResizeSignature = $derived.by(() =>
-		posts
-			.map((post, index) => {
-				const mediaIds = getEditorMediaIdsForPost(post);
-				return `${post.key}:${index}:${getEditorContentForPost(post).length}:${mediaIds.join(',')}`;
-			})
-			.join('|')
-	);
-
 	// --------------------------------------------------------------------------
 	// Helpers
 	// --------------------------------------------------------------------------
@@ -1063,6 +1178,7 @@
 			return;
 		}
 		selectedDate = date;
+
 		selectedTime =
 			timeParam && /^([01]\d|2[0-3]):[0-5]\d$/.test(timeParam)
 				? timeParam
@@ -1072,7 +1188,7 @@
 
 	async function ensureComposerWorkspace(workspaceId: string) {
 		const workspace = workspaces.find((candidate) => candidate.id === workspaceId);
-		if (!workspace) throw new Error(m.compose_load_workspaces_failed());
+		if (!workspace) throw new UserFacingError(m.compose_load_workspaces_failed());
 
 		if (workspaceCtx.currentWorkspace?.id !== workspaceId) {
 			await workspaceCtx.setWorkspace(workspace);
@@ -1081,7 +1197,7 @@
 		}
 
 		if (!workspaceCtx.settingsReady || workspaceCtx.currentWorkspace?.id !== workspaceId) {
-			throw new Error(m.compose_load_workspace_settings_failed());
+			throw new UserFacingError(m.compose_load_workspace_settings_failed());
 		}
 		workspaceSettingsError = '';
 	}
@@ -1124,12 +1240,11 @@
 				await ensureComposerWorkspace(nextWorkspaceId);
 			} catch (cause) {
 				appliedInitialContextKey = '';
-				workspaceLoadError =
-					cause instanceof Error ? cause.message : m.compose_load_workspace_settings_failed();
+				workspaceLoadError = toUserMessage(cause, m.compose_load_workspace_settings_failed());
 				return;
 			}
 			if (nextWorkspaceId !== selectedWorkspaceId) {
-				pasteMediaUploadQueue.reset();
+				composerMedia.pasteMediaUploadQueue.reset();
 				selectedWorkspaceId = nextWorkspaceId;
 				variants = new Map();
 				activeVariantAccountId = null;
@@ -1152,26 +1267,6 @@
 		applyInitialScheduleDate(dateParam, timeParam);
 	}
 
-	function repurposePrivateContext(handoff: RepurposeHandoff): string {
-		const evidence = (handoff.evidence ?? []).map((item) => {
-			const metric = item.metric.replaceAll('_', ' ');
-			const period =
-				item.metadata.period_start && item.metadata.period_end
-					? `, period ${item.metadata.period_start}–${item.metadata.period_end}`
-					: '';
-			return `${metric}: ${item.value} ${item.metadata.unit} (${item.scope}, ${item.metadata.aggregation}, source ${item.metadata.source || handoff.provenance.platform}, collected ${item.collected_at}${period})`;
-		});
-		return [
-			m.compose_ai_repurpose_private_provenance({
-				origin: handoff.provenance.origin,
-				platform: handoff.provenance.platform,
-				date: handoff.provenance.published_at
-			}),
-			m.compose_ai_repurpose_private_evidence(),
-			...(evidence.length ? evidence : [m.compose_ai_repurpose_no_evidence()])
-		].join('\n');
-	}
-
 	async function applyRepurposeHandoff(handoff: RepurposeHandoff) {
 		appliedRepurposeHandoffID = handoff.handoff_id;
 		try {
@@ -1182,7 +1277,7 @@
 				handoff.destination_account_ids ?? []
 			);
 			if (selectedWorkspaceId !== handoff.workspace_id) {
-				throw new Error(m.analytics_repurpose_failed());
+				throw new UserFacingError(m.analytics_repurpose_failed());
 			}
 			const content = handoff.source_text.trim();
 			posts = [{ ...makeEmptyPost(), content }];
@@ -1190,35 +1285,11 @@
 			linkUrl = firstComposerURL(content);
 			variants = new Map();
 			activeVariantAccountId = null;
-			repurposePrivateContextNotes = repurposePrivateContext(handoff);
-			aiContextNotes = '';
-			aiContextURLs = '';
-			aiContextMayPublish = false;
-			aiObjective = m.compose_ai_repurpose_objective();
-			aiGenerationIdea = content;
-			aiAngles = [
-				{
-					id: `repurpose-${handoff.handoff_id}`,
-					label: m.compose_ai_repurpose_direction(),
-					hook: handoff.title || content.slice(0, 160),
-					thesis: m.compose_ai_repurpose_thesis(),
-					approach: m.compose_ai_repurpose_approach(),
-					objective: m.compose_ai_repurpose_objective(),
-					desired_reaction: m.compose_ai_repurpose_reaction(),
-					evidence: '',
-					media: { treatment: 'none', role: 'none', brief: '' },
-					build_direction: { outcome: m.compose_ai_repurpose_objective() }
-				}
-			];
-			aiSelectedAngleID = aiAngles[0].id;
-			aiWorkspaceEntry = 'build';
-			aiWorkspaceStep = 'angles';
-			repurposeReviewActive = true;
-			aiWorkspaceOpen = true;
+			ai.beginRepurposeReview(handoff, content);
 			ui.consumeRepurposeHandoff(handoff.handoff_id);
 		} catch (cause) {
 			ui.consumeRepurposeHandoff(handoff.handoff_id);
-			error = cause instanceof Error ? cause.message : m.analytics_repurpose_failed();
+			error = toUserMessage(cause, m.analytics_repurpose_failed());
 		}
 	}
 	function sanitizeSelectedAccounts(validAccounts: SocialAccount[]) {
@@ -1251,25 +1322,13 @@
 			activeVariantAccountId = null;
 		}
 
-		pasteMediaUploadQueue.discardWhere((upload) => {
+		composerMedia.pasteMediaUploadQueue.discardWhere((upload) => {
 			const accountId = upload.target.variantAccountId;
+
 			return (
 				accountId !== null && (!nextSelectedIdSet.has(accountId) || !nextVariants.has(accountId))
 			);
 		});
-	}
-
-	function autoResize(el: HTMLTextAreaElement) {
-		el.style.height = 'auto';
-		el.style.height = el.scrollHeight + 'px';
-	}
-
-	function textareaAttachment(index: number) {
-		return (el: HTMLTextAreaElement) => {
-			textareaRefs.set(index, el);
-			autoResize(el);
-			return () => textareaRefs.delete(index);
-		};
 	}
 
 	function getScheduledAt(): string | undefined {
@@ -1293,12 +1352,14 @@
 			formatLockedByAccount,
 			scheduleOverridesByAccount,
 			variants: variantEntries,
-			mediaAltTexts: Array.from(mediaAltTexts.entries()),
+			mediaAltTexts: Array.from(composerMedia.mediaAltTexts.entries()),
 			linkUrl,
 			settingsByAccount,
+			captionMentionsByAccount,
 			segmentSettingsByPost,
 			mediaSettingsByAccount,
-			aiAppliedStrategies,
+			aiAppliedStrategies: ai.aiAppliedStrategies,
+			aiAttachmentRequirements: ai.aiAttachmentRequirements,
 			scheduledDate: selectedDate?.toString() ?? null,
 			selectedTime,
 			randomDelayOverride,
@@ -1307,7 +1368,14 @@
 		});
 	}
 	function settingsForAccount(account: SocialAccount): ComposerSettings {
-		return normalizeSettings(account, settingsByAccount[account.id] ?? {}, 'destination');
+		const defaults: ComposerSettings = supportsTextCards(getPlatformKey(account.platform))
+			? { text_card: 'text_only' }
+			: {};
+		return normalizeSettings(
+			account,
+			{ ...defaults, ...settingsByAccount[account.id] },
+			'destination'
+		);
 	}
 
 	function segmentSettingsForAccount(account: SocialAccount): ComposerSettings {
@@ -1348,6 +1416,7 @@
 		for (const field of visibleSettings(account)) {
 			if (field.scope !== scope || next[field.key] !== undefined) continue;
 			if (field.default !== undefined) next[field.key] = parseComposerSettingValue(field.default);
+			else if (field.control === 'optional_boolean') continue;
 			else if (field.type === 'boolean') next[field.key] = false;
 			else next[field.key] = '';
 		}
@@ -1371,7 +1440,8 @@
 	}
 
 	function visibleSettings(account: SocialAccount, post = activePost): SettingDefinition[] {
-		const resolved = resolvedCapabilities[account.id];
+		const resolved = capabilityResolver.resolvedCapabilities[account.id];
+
 		return composerDestinationSettings(
 			getPlatformKey(account.platform),
 			resolved?.output_profile ? (resolved.settings ?? []) : undefined,
@@ -1386,7 +1456,10 @@
 							post.link,
 							account.id,
 							getVariantContent(account.id, post.key) ?? post.content,
-							{ ...settingsByAccount[account.id], ...segmentSettingsByPost[post.key]?.[account.id] }
+							{
+								...settingsByAccount[account.id],
+								...segmentSettingsByPost[post.key]?.[account.id]
+							}
 						)) ||
 					linkUrl.trim()
 				) &&
@@ -1407,7 +1480,7 @@
 		return mediaIDs.map((id, index) => ({
 			id,
 			label: `${m.compose_uploaded_media()} ${index + 1}`,
-			mimeType: mediaMimeTypes.get(id) ?? 'application/octet-stream'
+			mimeType: composerMedia.mediaMimeTypes.get(id) ?? 'application/octet-stream'
 		}));
 	}
 
@@ -1425,7 +1498,7 @@
 			post.poll,
 			account.id,
 			visibleSettings(account),
-			getVariantContent(account.id, post.key) ?? post.content,
+			destinationText(post, account),
 			segmentSettingsByPost[post.key]?.[account.id] ?? {}
 		);
 	}
@@ -1460,7 +1533,7 @@
 		}
 		validationIssues = [];
 		scheduleAutoSave();
-		scheduleCapabilityResolve();
+		capabilityResolver.scheduleCapabilityResolve();
 	}
 
 	function sharedPollError(post: PostItem, account: SocialAccount): string {
@@ -1477,7 +1550,7 @@
 		if (
 			choice.mode !== 'text' &&
 			posts.length > 1 &&
-			resolvedCapabilities[account.id]?.segment_strategy === 'join'
+			capabilityResolver.resolvedCapabilities[account.id]?.segment_strategy === 'join'
 		)
 			return m.compose_poll_join_conflict();
 		if (choice.mode === 'text') return '';
@@ -1489,6 +1562,7 @@
 		if (content.options.length > (definition.constraints?.max_items ?? 4))
 			return m.compose_poll_maximum({ count: definition.constraints?.max_items ?? 4 });
 		const maxLength = definition.constraints?.max_length;
+
 		if (maxLength && content.options.some((option) => [...option.text.trim()].length > maxLength))
 			return m.compose_poll_limit({ count: maxLength });
 		if (
@@ -1501,17 +1575,19 @@
 			![86400, 259200, 604800, 1209600].includes(content.duration_seconds)
 		)
 			return m.compose_poll_duration_invalid();
+
 		return '';
 	}
 
-	function previewForAccount(account: SocialAccount) {
+	function authoredPreviewForAccount(account: SocialAccount) {
 		const joined =
-			resolvedCapabilities[account.id]?.segment_strategy === 'join' && posts.length > 1;
+			capabilityResolver.resolvedCapabilities[account.id]?.segment_strategy === 'join' &&
+			posts.length > 1;
 		const segments = posts.map((post) => {
 			const mediaIds = getVariantMediaIds(account.id, post.key) ?? post.mediaIds;
 			const projection = joined
 				? {
-						body: getVariantContent(account.id, post.key) ?? post.content,
+						body: destinationText(post, account),
 						settings: segmentSettingsByPost[post.key]?.[account.id] ?? {}
 					}
 				: pollProjection(post, account);
@@ -1529,9 +1605,9 @@
 				url: previewLinkURL(post, account),
 				media: mediaIds.map((id) => ({
 					id,
-					mimeType: mediaMimeTypes.get(id),
-					altText: mediaAltTextForAccount(id, account.id),
-					...mediaPreviewMetadata.get(id),
+					mimeType: composerMedia.mediaMimeTypes.get(id),
+					altText: composerMedia.mediaAltTextForAccount(id, account.id),
+					...composerMedia.mediaPreviewMetadata.get(id),
 					settings: mediaSettingsByAccount[id]?.[account.id]
 				}))
 			};
@@ -1558,10 +1634,18 @@
 					);
 				}
 			}
+			const seenMediaIds = new SvelteSet<string>();
+			const joinedMedia = segments
+				.flatMap((segment) => segment.media)
+				.filter((item) => {
+					if (seenMediaIds.has(item.id)) return false;
+					seenMediaIds.add(item.id);
+					return true;
+				});
 			segments.splice(0, segments.length, {
 				...segments[0],
 				text: projection.body,
-				media: segments.flatMap((segment) => segment.media),
+				media: joinedMedia,
 				url: joinedPreviewLinkURL(account),
 				settings: resolveLinkPreview(
 					posts[0].link,
@@ -1573,17 +1657,74 @@
 				)
 			});
 		}
+		const destinationSettings = destinationSettingsForAccount(account);
 		return buildComposerPreview({
 			account,
 			mode: textComposerMode,
 			outputProfile:
-				requestedOutputProfiles[account.id] ?? resolvedCapabilities[account.id]?.output_profile,
+				requestedOutputProfiles[account.id] ??
+				capabilityResolver.resolvedCapabilities[account.id]?.output_profile,
 			segments,
-			destinationSettings: settingsForAccount(account),
+			destinationSettings,
 			title: nativePreviewTitle(account),
-			linkUrl: segments[0]?.url ?? ''
+			linkUrl: segments[0]?.url ?? '',
+			createdAtLabel: selectedDate && selectedTime ? formatScheduledDisplay() : undefined
 		});
 	}
+
+	function cardRequestForAccount(account: SocialAccount) {
+		return textCardRequest(
+			account.id,
+			authoredPreviewForAccount(account),
+			settingsForAccount(account),
+			requestedOutputProfiles[account.id] ||
+				capabilityResolver.resolvedCapabilities[account.id]?.output_profile ||
+				''
+		);
+	}
+
+	// Catalogue text-card defaults for one account, resolved once from the
+	// account's resolved capability (falling back to the capability catalogue
+	// while it is still resolving) and merged into settings before the request
+	// key is computed, so omitted styling follows the catalogue.
+	function textCardDefaultsForAccount(account: SocialAccount): ComposerSettings {
+		return textCardDefaultsFrom(
+			capabilityResolver.resolvedCapabilities[account.id] ?? visibleSettings(account)
+		);
+	}
+
+	// Rebuild the stored text-card previews with the catalogue defaults the
+	// current capabilities resolve to, so omitted styling keys from API-created
+	// publications still match the preview request key.
+	function refreshSavedTextCardPreviews(): void {
+		const previews: Record<string, TextCardResult> = {};
+		for (const rendition of savedCardRenditions ?? []) {
+			const account = selectedAccounts.find(
+				(candidate) => candidate.id === rendition.social_account_id
+			);
+			const defaults = account
+				? textCardDefaultsForAccount(account)
+				: textCardDefaultsFrom(capabilities.flatMap((capability) => capability.settings ?? []));
+			Object.assign(previews, savedTextCardPreviews([rendition], textCardIdentities, defaults));
+		}
+		savedCardPreviews = previews;
+	}
+
+	function previewForAccount(account: SocialAccount) {
+		const model = authoredPreviewForAccount(account);
+		const requestKey = textCardRequestKey(
+			cardRequestForAccount(account),
+			textCardIdentityForAccount(account),
+			textCardDefaultsForAccount(account)
+		);
+		const saved = savedCardPreviews[account.id];
+		const result = saved?.key === requestKey ? saved : textCardResults.get(account.id);
+		return result?.key === requestKey ? withTextCardImages(model, result.images) : model;
+	}
+
+	const textCardAccounts = $derived(
+		selectedAccounts.filter((account) => cardRequestForAccount(account))
+	);
 
 	function openAccountPreview(account: SocialAccount) {
 		previewSessions.get(account.id)?.close();
@@ -1608,6 +1749,21 @@
 	});
 
 	function updateAccountSetting(account: SocialAccount, key: string, value: ProviderSettingValue) {
+		const caption = captionMentionsByAccount[account.id];
+		if (caption?.field === key && caption.body !== String(value ?? '')) {
+			const body = String(value ?? '');
+			captionMentionsByAccount = {
+				...captionMentionsByAccount,
+				[account.id]: {
+					...caption,
+					body,
+					mentions: remapMentionMetadata(caption.body, body, caption.mentions) ?? {
+						version: 1,
+						spans: []
+					}
+				}
+			};
+		}
 		const definition = visibleSettings(account).find((field) => field.key === key);
 		if (key === 'url' || key === 'link_url') {
 			const uri = String(value ?? '').trim();
@@ -1655,30 +1811,30 @@
 			};
 			if (invalidated.optionSources.length > 0) {
 				const invalidSources = new Set(invalidated.optionSources);
-				destinationOptionsByAccount = {
-					...destinationOptionsByAccount,
+				capabilityResolver.destinationOptionsByAccount = {
+					...capabilityResolver.destinationOptionsByAccount,
 					[account.id]: Object.fromEntries(
-						Object.entries(destinationOptionsByAccount[account.id] ?? {}).filter(
+						Object.entries(capabilityResolver.destinationOptionsByAccount[account.id] ?? {}).filter(
 							([source]) => !invalidSources.has(source)
 						)
 					)
 				};
-				destinationOptionCursorsByAccount = {
-					...destinationOptionCursorsByAccount,
+				capabilityResolver.destinationOptionCursorsByAccount = {
+					...capabilityResolver.destinationOptionCursorsByAccount,
 					[account.id]: Object.fromEntries(
-						Object.entries(destinationOptionCursorsByAccount[account.id] ?? {}).filter(
-							([source]) => !invalidSources.has(source)
-						)
+						Object.entries(
+							capabilityResolver.destinationOptionCursorsByAccount[account.id] ?? {}
+						).filter(([source]) => !invalidSources.has(source))
 					)
 				};
 				for (const source of invalidated.optionSources) {
-					void loadDestinationOptions(account, true, source);
+					void capabilityResolver.loadDestinationOptions(account, true, source);
 				}
 			}
 		}
 		validationIssues = [];
 		scheduleAutoSave();
-		scheduleCapabilityResolve();
+		capabilityResolver.scheduleCapabilityResolve();
 	}
 
 	function updateMediaAccountSetting(
@@ -1687,6 +1843,10 @@
 		key: string,
 		value: ProviderSettingValue
 	) {
+		for (let index = 0; index < posts.length; index++) {
+			const ids = getVariantMediaIds(account.id, posts[index].key) ?? posts[index].mediaIds;
+			if (ids.includes(mediaID)) composerMedia.setVariantMediaIds(account.id, index, [...ids]);
+		}
 		mediaSettingsByAccount = {
 			...mediaSettingsByAccount,
 			[mediaID]: {
@@ -1699,7 +1859,7 @@
 		};
 		validationIssues = [];
 		scheduleAutoSave();
-		scheduleCapabilityResolve();
+		capabilityResolver.scheduleCapabilityResolve();
 	}
 
 	async function uploadDestinationSettingFile(
@@ -1709,7 +1869,7 @@
 	) {
 		const account = settingsAccount;
 		if (!account || !selectedWorkspaceId) {
-			throw new Error(m.compose_please_select_workspace());
+			throw new UserFacingError(m.compose_please_select_workspace());
 		}
 		const uploaded = await uploadMediaFile({
 			workspaceId: selectedWorkspaceId,
@@ -1722,7 +1882,8 @@
 	function configuredPollError(): string {
 		for (const account of selectedAccounts) {
 			const issue = configuredPollErrorForAccount(account);
-			if (issue) return issue;
+			if (issue)
+				return m.compose_account_error({ account: accountContextLabel(account), message: issue });
 		}
 		return '';
 	}
@@ -1751,19 +1912,6 @@
 		return '';
 	}
 
-	function pasteMediaUploadBlocker(): string {
-		if (pasteMediaUploads.length === 0) return '';
-		const failedUpload = firstFailedPasteMediaUpload(pasteMediaUploads);
-		return (
-			failedUpload?.error || m.media_uploaded_progress({ done: 0, total: pasteMediaUploads.length })
-		);
-	}
-
-	function pasteMediaUploadIssue(): string {
-		const failedUpload = firstFailedPasteMediaUpload(pasteMediaUploads);
-		return failedUpload?.error || (failedUpload ? m.compose_upload_failed() : '');
-	}
-
 	function globalFormBlockers(): string[] {
 		const blockers: string[] = [];
 		if (!selectedWorkspaceId) blockers.push(m.compose_choose_workspace_blocker());
@@ -1776,9 +1924,11 @@
 		) {
 			blockers.push(m.compose_thread_minimum());
 		}
-		const pasteUploadIssue = pasteMediaUploadIssue();
+		const pasteUploadIssue = composerMedia.pasteMediaUploadIssue();
 		if (pasteUploadIssue) blockers.push(pasteUploadIssue);
-		if (capabilityResolveError) blockers.push(capabilityResolveError);
+		if (capabilityResolver.capabilityResolveError)
+			blockers.push(capabilityResolver.capabilityResolveError);
+		if (composerMedia.fittingImageId) blockers.push(m.compose_image_preparing());
 		return uniqueIssueMessages(blockers);
 	}
 
@@ -1789,7 +1939,7 @@
 	): string[] {
 		const provider = getPlatformKey(account.platform);
 		return uniqueIssueMessages([
-			...(resolvedCapabilities[account.id]?.issues ?? [])
+			...(capabilityResolver.resolvedCapabilities[account.id]?.issues ?? [])
 				.filter(
 					(issue) => issue.severity === 'error' && (includeShared || isAccountSpecificIssue(issue))
 				)
@@ -1812,7 +1962,7 @@
 		account: SocialAccount,
 		operation: Extract<ProviderReadinessOperation, 'publish_immediate' | 'publish_scheduled'>
 	): ProviderReadinessPresentation {
-		const resolved = resolvedCapabilities[account.id];
+		const resolved = capabilityResolver.resolvedCapabilities[account.id];
 		const decision =
 			operation === 'publish_immediate'
 				? resolved?.immediate_readiness
@@ -1828,13 +1978,14 @@
 	}
 
 	function accountReadinessMessages(account: SocialAccount): string[] {
-		if (!capabilityReadinessCurrent) return [];
+		if (!capabilityResolver.capabilityReadinessKnown) return [];
 		const immediate = accountReadiness(account, 'publish_immediate');
 		const scheduled = accountReadiness(account, 'publish_scheduled');
 		return uniqueIssueMessages([
 			...(immediate.quiet
 				? []
 				: [m.compose_publish_now_readiness({ reason: readinessReason(account, immediate) })]),
+
 			...(scheduled.quiet
 				? []
 				: [m.compose_schedule_readiness({ reason: readinessReason(account, scheduled) })])
@@ -1844,7 +1995,7 @@
 	function operationReadinessBlocker(
 		operation: Extract<ProviderReadinessOperation, 'publish_immediate' | 'publish_scheduled'>
 	): string {
-		if (!capabilityReadinessCurrent) return m.compose_load_readiness_failed();
+		if (!capabilityResolver.capabilityReadinessKnown) return m.compose_load_readiness_failed();
 		for (const account of selectedAccounts) {
 			const presentation = accountReadiness(account, operation);
 			if (presentation.canProceed) continue;
@@ -1859,21 +2010,33 @@
 	function accountIssueMessages(account: SocialAccount): string[] {
 		const provider = getPlatformKey(account.platform);
 		const sourcePosts = isThread ? posts : activePost ? [activePost] : [];
-		const mediaWarnings = sourcePosts.flatMap((post) => {
-			const mediaIds = getVariantMediaIds(account.id, post.key) ?? post.mediaIds;
-			return providerMediaWarningMessages(
-				provider,
-				mediaCapabilityItemsFromIds(mediaIds, mediaMimeTypes, mediaSizes)
-			);
-		});
+		// The server validates generated cards with the complete delivery media.
+		const mediaWarnings = cardRequestForAccount(account)
+			? []
+			: sourcePosts.flatMap((post) => {
+					const mediaIds = getVariantMediaIds(account.id, post.key) ?? post.mediaIds;
+					return providerMediaWarningMessages(
+						provider,
+						mediaCapabilityItemsFromIds(
+							mediaIds,
+							composerMedia.mediaMimeTypes,
+							composerMedia.mediaSizes
+						)
+					);
+				});
 		return uniqueIssueMessages([
 			...accountBlockers(account, false),
 			...accountReadinessMessages(account),
-			...(resolvedCapabilities[account.id]?.issues ?? [])
+			...(capabilityResolver.resolvedCapabilities[account.id]?.issues ?? [])
 				.filter((issue) => isAccountSpecificIssue(issue) && isActionableAccountIssue(issue))
 				.map((issue) => issue.message),
 			...validationIssues
-				.filter((issue) => isAccountSpecificIssue(issue) && issueMatchesProvider(issue, provider))
+				.filter(
+					(issue) =>
+						isActionableAccountIssue(issue) &&
+						isAccountSpecificIssue(issue) &&
+						issueMatchesProvider(issue, provider)
+				)
 				.map((issue) => issue.message),
 			...mediaWarnings
 		]);
@@ -1901,6 +2064,8 @@
 	}
 
 	async function focusComposerIssue(issue: ComposerIssue) {
+		if (issue.mediaId) composerMedia.previewMediaOpen = true;
+
 		const postIndex = composerIssuePostIndex(issue);
 		if (postIndex >= 0) activePostIndex = postIndex;
 
@@ -1916,7 +2081,7 @@
 		);
 		if (account && destinationSetting) {
 			activeVariantAccountId = account.id;
-			openDestinationSettings(account);
+			capabilityResolver.openDestinationSettings(account);
 		} else if (account && targetsTextField && postIndex >= 0) {
 			activeVariantAccountId = variants.has(account.id) ? account.id : null;
 		} else if (account) {
@@ -1929,14 +2094,17 @@
 			target = document.getElementById(`destination-setting-${destinationSetting.key}`);
 		} else if (issue.mediaId) {
 			target = document.querySelector<HTMLElement>(
-				`[data-composer-media-id="${CSS.escape(issue.mediaId)}"]`
+				`${composerMedia.previewMediaOpen && activeVariantAccountId ? '[data-testid="composer-media-editor"] ' : ''}[data-composer-media-id="${CSS.escape(issue.mediaId)}"]`
 			);
 		} else if (postIndex >= 0) {
 			target = document.getElementById(`post-textarea-${postIndex}`);
 		} else if (account) {
 			target = document.getElementById(`composer-destination-${account.id}`);
 		}
-		target?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+		target?.scrollIntoView({
+			block: 'center',
+			behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
+		});
 		target?.focus({ preventScroll: true });
 	}
 
@@ -1962,8 +2130,8 @@
 	function publicationMedia(mediaIDs: string[]): PublicationMediaInput[] {
 		return mediaIDs.map((id) => ({
 			id,
-			mimeType: mediaMimeTypes.get(id) ?? 'application/octet-stream',
-			altText: mediaAltTexts.get(id),
+			mimeType: composerMedia.mediaMimeTypes.get(id) ?? 'application/octet-stream',
+			altText: composerMedia.mediaAltTexts.get(id),
 			settingsByAccount: Object.fromEntries(
 				selectedAccounts.map((account) => [
 					account.id,
@@ -1971,6 +2139,12 @@
 				])
 			)
 		}));
+	}
+
+	function providerSettingKeys(provider: string): string[] {
+		return capabilities
+			.filter((capability) => capability.provider === provider)
+			.flatMap((capability) => (capability.settings ?? []).map((setting) => setting.key));
 	}
 
 	function publicationPayload(targetPublicationID: string): ComposerPublicationPayload {
@@ -1990,6 +2164,7 @@
 			segments: posts.map((post, index) => ({
 				id: `legacy-segment:${targetPublicationID}:${index}`,
 				content: post.content,
+				mentions: post.mentions,
 				poll: post.poll,
 				link: post.link,
 				url: index === 0 ? linkUrl : '',
@@ -2005,14 +2180,16 @@
 			formatLockedByAccount,
 			scheduleOverridesByAccount,
 			resolvedByAccount: Object.fromEntries(
-				Object.entries(resolvedCapabilities).map(([accountID, capability]) => [
+				Object.entries(capabilityResolver.resolvedCapabilities).map(([accountID, capability]) => [
 					accountID,
 					{
 						profile: capability.profile,
 						outputProfile: capability.output_profile,
 						segmentStrategy: capability.segment_strategy,
 						revision: capability.capability_revision,
-						compatible: capability.compatible
+						compatible: capability.compatible,
+						settingKeys: (capability.settings ?? []).map((setting) => setting.key),
+						providerSettingKeys: providerSettingKeys(capability.provider)
 					} satisfies ResolvedComposerTarget
 				])
 			)
@@ -2025,11 +2202,13 @@
 				const joinsSegments =
 					index === 0 &&
 					posts.length > 1 &&
-					resolvedCapabilities[rendition.social_account_id]?.segment_strategy === 'join';
+					capabilityResolver.resolvedCapabilities[rendition.social_account_id]?.segment_strategy ===
+						'join';
 				if (
 					index > 0 &&
 					posts.length > 1 &&
-					resolvedCapabilities[rendition.social_account_id]?.segment_strategy === 'join'
+					capabilityResolver.resolvedCapabilities[rendition.social_account_id]?.segment_strategy ===
+						'join'
 				)
 					return segment;
 				const sourcePosts = joinsSegments ? posts : posts[index] ? [posts[index]] : [];
@@ -2040,12 +2219,13 @@
 				const mediaInherited = sourceVariants.every((variant) => variant.mediaInherited);
 				const body = sourcePosts
 					.map((post) => getVariantContent(rendition.social_account_id, post.key) ?? post.content)
-					.map((value) => value.trim())
+					.map((value) => (joinsSegments ? value.trim() : value))
 					.filter(Boolean)
 					.join(joinsSegments ? '\n\n' : '');
 				const mediaIds = sourcePosts.flatMap(
 					(post) => getVariantMediaIds(rendition.social_account_id, post.key) ?? post.mediaIds
 				);
+
 				const media = publicationMedia(mediaIds).map((item) => {
 					const accountSettings = item.settingsByAccount?.[rendition.social_account_id] ?? {};
 					const altText =
@@ -2058,7 +2238,7 @@
 						media_id: item.id,
 						role: item.role || 'attachment'
 					};
-					if (altText) mediaPayload.alt_text = altText;
+					if (altText !== undefined) mediaPayload.alt_text = altText;
 					if (Object.keys(settings).length > 0) mediaPayload.settings = settings;
 					return mediaPayload;
 				});
@@ -2085,11 +2265,22 @@
 									}
 							)
 						};
-						if (variant && !variant.contentInherited) override.body_override = variant.content;
+						if (variant && !variant.contentInherited) {
+							override.body_override = variant.content;
+							override.mentions = variant.mentions;
+						}
 						return override;
 					});
 				}
-				if (!contentInherited) renditionSegment.body_override = body;
+				if (!contentInherited) {
+					renditionSegment.body_override = body;
+					if (!joinsSegments && sourcePosts[0]) {
+						const metadata = source[sourcePosts[0].key]?.mentions;
+						renditionSegment.settings = { ...renditionSegment.settings };
+						delete renditionSegment.settings.mentions;
+						if (metadata) renditionSegment.settings.mentions = metadata;
+					}
+				}
 				return renditionSegment;
 			});
 			const first = rendition.segments[0];
@@ -2109,28 +2300,54 @@
 				: posts[0]
 					? (getVariantContent(account.id, posts[0].key) ?? posts[0].content)
 					: '';
-			const description = explicit || body;
+			const description =
+				explicit !== undefined && (explicit || captionMentionsByAccount[account.id])
+					? explicit
+					: body;
 			rendition.description = description;
 			if (rendition.segments[0]) rendition.segments[0].description = description;
 		}
 
-		if (aiAppliedStrategies.length > 0) {
+		for (const rendition of payload.renditions) {
+			const first = rendition.segments?.[0];
+			if (first)
+				first.settings = {
+					...first.settings,
+					caption_mentions: captionMentionsByAccount[rendition.social_account_id] ?? null
+				};
+			if (!first) continue;
+			const settings = { ...first.settings };
+			delete settings.attachment_requirement;
+			const requirement = ai.aiAttachmentRequirements[rendition.social_account_id];
+			if (requirement) settings.attachment_requirement = requirement;
+			first.settings = settings;
+		}
+		if (ai.aiAppliedStrategies.length > 0) {
 			payload.metadata[AI_BUILD_METADATA_KEY] = {
 				version: 1,
-				strategies: aiAppliedStrategies
+				strategies: ai.aiAppliedStrategies
 			};
 		}
-		return payload;
+		return $state.snapshot(payload);
 	}
 
 	function hydrateCanonicalSettings(publication: Publication) {
 		publicationId = publication.id;
 		revision = publication.revision;
+		reviewState = publication.review_state ?? '';
 		repostOverride = publication.repost_override ?? { mode: 'inherit' };
 		const builderMetadata = aiBuildMetadataSchema.safeParse(
 			publication.metadata?.[AI_BUILD_METADATA_KEY]
 		);
-		aiAppliedStrategies = builderMetadata.success ? builderMetadata.data.strategies : [];
+		ai.aiAppliedStrategies = builderMetadata.success ? builderMetadata.data.strategies : [];
+		ai.aiAttachmentRequirements = Object.fromEntries(
+			(publication.renditions ?? []).flatMap((rendition) => {
+				const requirement = attachmentRequirementSchema.safeParse(
+					rendition.segments?.[0]?.settings?.attachment_requirement
+				);
+				return requirement.success ? [[rendition.social_account_id, requirement.data]] : [];
+			})
+		);
 		selectedSocialSetId = publication.social_set_id ?? '';
 		requestedOutputProfiles = Object.fromEntries(
 			(publication.renditions ?? [])
@@ -2149,12 +2366,35 @@
 				.map((rendition) => [rendition.social_account_id, rendition.schedule_override!])
 		);
 		linkUrl = firstComposerURL(posts[0]?.content ?? '') || publication.source_url || '';
-		settingsByAccount = Object.fromEntries(
-			(publication.renditions ?? []).map((rendition) => [
-				rendition.social_account_id,
-				parseComposerSettingsRecord(rendition.settings ?? {})
-			])
+		captionMentionsByAccount = Object.fromEntries(
+			(publication.renditions ?? []).map((rendition) => {
+				const parsed = z
+					.object({
+						field: z.enum(['description', 'video_description']),
+						body: z.string(),
+						mentions: z.unknown()
+					})
+					.safeParse(rendition.segments?.[0]?.settings?.caption_mentions);
+				const caption = parsed.success ? parsed.data : undefined;
+				const metadata = caption ? readMentionMetadata(caption.body, caption.mentions) : undefined;
+				return [
+					rendition.social_account_id,
+					caption && metadata
+						? { field: caption.field, body: caption.body, mentions: metadata }
+						: null
+				];
+			})
 		);
+		settingsByAccount = Object.fromEntries(
+			(publication.renditions ?? []).map((rendition) => {
+				const settings = parseComposerSettingsRecord(rendition.settings ?? {});
+				if (supportsTextCards(rendition.platform) && settings.text_card === undefined) {
+					settings.text_card = 'off';
+				}
+				return [rendition.social_account_id, settings];
+			})
+		);
+
 		const canonicalSegments = [...(publication.segments ?? [])].sort(
 			(left, right) => left.position - right.position
 		);
@@ -2198,6 +2438,7 @@
 								renditionSegment?.body_override ??
 								renditionSegment?.body ??
 								''),
+
 					mediaIds: suppressLegacyMedia
 						? []
 						: mediaInherited
@@ -2205,6 +2446,15 @@
 							: joinedSource
 								? (joinedSource.media ?? []).map((item) => item.media_id)
 								: (renditionSegment?.media ?? []).map((item) => item.id),
+					mentions: contentInherited
+						? post.mentions
+						: readMentionMetadata(
+								joinedSource?.body_override ??
+									renditionSegment?.body_override ??
+									renditionSegment?.body ??
+									'',
+								joinedSource?.mentions ?? renditionSegment?.settings?.mentions
+							),
 					contentInherited,
 					mediaInherited
 				};
@@ -2220,6 +2470,7 @@
 			const renditionSegments = [...(rendition.segments ?? [])].sort(
 				(left, right) => left.position - right.position
 			);
+
 			for (const [index, segment] of renditionSegments.entries()) {
 				const canonicalIndex = canonicalSegments.findIndex(
 					(candidate) => candidate.id === segment.publication_segment_id
@@ -2245,16 +2496,23 @@
 				};
 				for (const media of segment.media ?? []) {
 					const mediaSettings = parseComposerSettingsRecord(media.settings ?? {});
-					if ((media.alt_text ?? '') !== (mediaAltTexts.get(media.id) ?? '')) {
+					if (
+						posts.some((source) =>
+							getVariantMediaIds(rendition.social_account_id, source.key)?.includes(media.id)
+						) ||
+						(media.alt_text ?? '') !== (composerMedia.mediaAltTexts.get(media.id) ?? '')
+					) {
 						mediaSettings.alt_text = media.alt_text ?? '';
 					}
 					if (media.thumbnail_timestamp_ms) {
 						mediaSettings.thumbnail_timestamp_ms = media.thumbnail_timestamp_ms;
 					}
-					nextMediaSettings[media.id] = {
-						...(nextMediaSettings[media.id] ?? {}),
-						[rendition.social_account_id]: mediaSettings
-					};
+					if (Object.keys(mediaSettings).length > 0) {
+						nextMediaSettings[media.id] = {
+							...(nextMediaSettings[media.id] ?? {}),
+							[rendition.social_account_id]: mediaSettings
+						};
+					}
 				}
 			}
 		}
@@ -2262,248 +2520,20 @@
 		mediaSettingsByAccount = nextMediaSettings;
 	}
 
-	function scheduleCapabilityResolve() {
-		if (capabilityResolveTimer) clearTimeout(capabilityResolveTimer);
-		capabilityResolveAbortController?.abort();
-		capabilityResolveTimer = setTimeout(() => {
-			capabilityResolveTimer = null;
-			void resolveCapabilities();
-		}, 300);
-	}
-
-	async function resolveCapabilities() {
-		const inputSnapshot = capabilityInputSnapshot;
-		if (!selectedWorkspaceId || selectedAccountIds.length === 0) {
-			resolvedCapabilities = {};
-			capabilityResolveError = '';
-			lastResolvedCapabilityInputSnapshot = inputSnapshot;
-			return;
-		}
-		capabilityResolveAbortController?.abort();
-		const abortController = new AbortController();
-		capabilityResolveAbortController = abortController;
-		const requestSequence = ++capabilityResolveRequestSequence;
-		capabilityResolveLoading = true;
-		capabilityResolveError = '';
-		const [, region = 'US'] = getLocaleTag().split('-');
-		try {
-			const { data, error: resolveError } = await client.POST('/capabilities/resolve', {
-				signal: abortController.signal,
-				body: {
-					account_ids: selectedAccountIds,
-					creation_preset: textComposerMode,
-					requested_output_profiles: Object.fromEntries(
-						selectedAccountIds
-							.filter((accountId) => Boolean(requestedOutputProfiles[accountId]))
-							.map((accountId) => [accountId, requestedOutputProfiles[accountId]])
-					),
-					source_url: linkUrl,
-					locale: getLocaleTag(),
-					region,
-					account_settings: Object.fromEntries(
-						selectedAccounts.map((account) => [account.id, settingsForAccount(account)])
-					),
-					account_segments: Object.fromEntries(
-						selectedAccountIds.map((accountId) => [
-							accountId,
-							posts.map((post) => ({
-								id: post.key,
-								content: pollProjection(
-									post,
-									selectedAccounts.find((account) => account.id === accountId)!
-								).body,
-								url: post === posts[0] ? linkUrl : '',
-								media: (getVariantMediaIds(accountId, post.key) ?? post.mediaIds).map(
-									(mediaId) => ({
-										media_id: mediaId,
-										alt_text: mediaAltTextForAccount(mediaId, accountId)
-									})
-								)
-							}))
-						])
-					),
-					segments: posts.map((post) => ({
-						id: post.key,
-						content: post.content,
-						url: post === posts[0] ? linkUrl : '',
-						media: post.mediaIds.map((mediaID) => ({
-							media_id: mediaID,
-							alt_text: mediaAltTexts.get(mediaID) ?? ''
-						}))
-					}))
-				}
-			});
-			if (resolveError) {
-				throw new Error(resolveError.detail || m.compose_load_capabilities_failed());
-			}
-			if (requestSequence !== capabilityResolveRequestSequence) return;
-			const resolvedAccounts = data?.accounts ?? [];
-			resolvedCapabilities = Object.fromEntries(
-				resolvedAccounts.map((capability) => [capability.account_id, capability])
-			);
-			if (
-				resolvedAccounts.some(
-					(capability) =>
-						presentProviderReadiness(capability.immediate_readiness, 'publish_immediate').action ===
-							'retry' ||
-						presentProviderReadiness(capability.scheduled_readiness, 'publish_scheduled').action ===
-							'retry'
-				)
-			) {
-				capabilityResolveError = m.compose_load_readiness_failed();
-			}
-			for (const capability of resolvedAccounts) {
-				const dynamic = capability.dynamic_options ?? {};
-				if (Object.keys(dynamic).length === 0) continue;
-				destinationOptionsByAccount = {
-					...destinationOptionsByAccount,
-					[capability.account_id]: {
-						...(destinationOptionsByAccount[capability.account_id] ?? {}),
-						...Object.fromEntries(
-							Object.entries(dynamic).map(([source, options]) => [
-								source,
-								(options ?? []).map((option) => ({
-									value: option.value,
-									label: option.label
-								}))
-							])
-						)
-					}
-				};
-			}
-			validationIssues = resolvedAccounts.flatMap((capability) => capability.issues ?? []);
-			lastResolvedCapabilityInputSnapshot = inputSnapshot;
-			void loadRequiredDestinationOptions();
-		} catch (resolveError) {
-			if (abortController.signal.aborted) return;
-			if (requestSequence !== capabilityResolveRequestSequence) return;
-			capabilityResolveError =
-				resolveError instanceof Error ? resolveError.message : m.compose_load_capabilities_failed();
-		} finally {
-			if (capabilityResolveAbortController === abortController) {
-				capabilityResolveAbortController = null;
-			}
-			if (requestSequence === capabilityResolveRequestSequence) {
-				capabilityResolveLoading = false;
-			}
-		}
-	}
-
-	async function loadRequiredDestinationOptions() {
-		for (const account of selectedAccounts) {
-			const requiredSources = visibleSettings(account)
-				.filter((setting) => setting.required && Boolean(setting.options_source))
-				.map((setting) => setting.options_source!)
-				.filter((source) => destinationOptionsByAccount[account.id]?.[source] === undefined);
-			for (const source of new Set(requiredSources)) {
-				await loadDestinationOptions(account, false, source);
-			}
-		}
-	}
-
-	function openDestinationSettings(account: SocialAccount) {
-		settingsByAccount = {
-			...settingsByAccount,
-			[account.id]: settingsForAccount(account)
-		};
-		settingsAccountId = account.id;
-		settingsDialogOpen = true;
-		void loadDestinationOptions(account);
-	}
-
-	async function loadDestinationOptions(
-		account: SocialAccount,
-		force = false,
-		onlySource = '',
-		search = '',
-		append = false
-	) {
-		let sources = loadableDestinationOptionSources(
-			visibleSettings(account),
-			onlySource,
-			settingsForAccount(account)
+	function accountNeedsOwnSegmentCopy(accountID: string): boolean {
+		if (
+			posts.some((post) =>
+				post.mentions?.spans.some((span) => span.target.provider === 'workspace')
+			)
+		)
+			return true;
+		return accountNeedsSegmentCopy(
+			accountID,
+			variants,
+			ai.aiAttachmentRequirements,
+			posts.some((post) => post.poll),
+			mediaSettingsByAccount
 		);
-		if (!force && !search) {
-			sources = sources.filter(
-				(source) => destinationOptionsByAccount[account.id]?.[source] === undefined
-			);
-		}
-		if (sources.length === 0) return;
-		const requestSequence = ++destinationOptionsRequestSequence;
-		destinationOptionsLoadingAccountId = account.id;
-		destinationOptionsErrors = { ...destinationOptionsErrors, [account.id]: '' };
-		const [, region = 'US'] = getLocaleTag().split('-');
-		const accountSearches = destinationOptionSearchByAccount[account.id] ?? {};
-		const effectiveSearch = onlySource && append ? (accountSearches[onlySource] ?? '') : search;
-		if (onlySource && !append) {
-			destinationOptionSearchByAccount = {
-				...destinationOptionSearchByAccount,
-				[account.id]: { ...accountSearches, [onlySource]: search }
-			};
-		}
-		try {
-			const results = await Promise.all(
-				sources.map(async (source) => {
-					const options = publishingOptionsQueryOptions(schedulingQueryAPI, selectedWorkspaceId, {
-						accountId: account.id,
-						source,
-						region,
-						locale: getLocaleTag(),
-						limit: 25,
-						search: effectiveSearch,
-						cursor: append ? (destinationOptionCursorsByAccount[account.id]?.[source] ?? '') : '',
-						context: JSON.stringify(settingsForAccount(account))
-					});
-					if (force && !onlySource && !search && !append) {
-						await queryClient.invalidateQueries({
-							queryKey: options.queryKey,
-							exact: true,
-							refetchType: 'none'
-						});
-					}
-					const data = await queryClient.query(options);
-					return [source, data?.options ?? [], data?.next_cursor ?? ''] as const;
-				})
-			);
-			if (requestSequence !== destinationOptionsRequestSequence) return;
-			destinationOptionsByAccount = {
-				...destinationOptionsByAccount,
-				[account.id]: {
-					...(destinationOptionsByAccount[account.id] ?? {}),
-					...Object.fromEntries(
-						results.map(([source, options]) => [
-							source,
-							append
-								? mergeDestinationOptions(
-										destinationOptionsByAccount[account.id]?.[source] ?? [],
-										options
-									)
-								: options
-						])
-					)
-				}
-			};
-			destinationOptionCursorsByAccount = {
-				...destinationOptionCursorsByAccount,
-				[account.id]: {
-					...(destinationOptionCursorsByAccount[account.id] ?? {}),
-					...Object.fromEntries(results.map(([source, , cursor]) => [source, cursor]))
-				}
-			};
-		} catch (optionsError) {
-			if (requestSequence !== destinationOptionsRequestSequence) return;
-			destinationOptionsErrors = {
-				...destinationOptionsErrors,
-				[account.id]:
-					optionsError instanceof Error
-						? optionsError.message
-						: m.compose_load_provider_options_failed()
-			};
-		} finally {
-			if (requestSequence === destinationOptionsRequestSequence) {
-				destinationOptionsLoadingAccountId = '';
-			}
-		}
 	}
 
 	function getVariantPost(accountId: string, postKey: string): VariantPost | null {
@@ -2564,7 +2594,7 @@
 	}
 
 	function isVideoMedia(mediaId: string): boolean {
-		return mediaMimeTypes.get(mediaId)?.startsWith('video/') ?? false;
+		return composerMedia.mediaMimeTypes.get(mediaId)?.startsWith('video/') ?? false;
 	}
 
 	function mergeMediaIds(current: string[], incoming: string[]): string[] {
@@ -2585,72 +2615,27 @@
 		if (!post) return;
 		const next = mergeMediaIds([], mediaIds);
 		if (next.length > 0) void startFirstComposition('media');
-		if (activeVariantAccountId && activeVariantIsUnsynced) {
-			setVariantMediaIds(activeVariantAccountId, postIndex, next);
+		if (activeVariantAccountId) {
+			composerMedia.setVariantMediaIds(activeVariantAccountId, postIndex, next);
 		} else {
 			posts = posts.map((item, index) =>
 				index === postIndex ? { ...item, mediaIds: next } : item
 			);
+			sharedEdit = { ...sharedEdit, media: true };
 		}
 		scheduleAutoSave();
-		scheduleCapabilityResolve();
-	}
-
-	function finishVideoEditorMediaHandoff() {
-		const clean = new URL($page.url);
-		clean.searchParams.delete('media_id');
-		clean.searchParams.delete('workspace_id');
-		replaceState(resolveAppPath(`${clean.pathname}${clean.search}${clean.hash}`), {});
-	}
-
-	async function applyInitialMediaHandoff(mediaIds: string[]) {
-		const incoming = mergeMediaIds([], mediaIds);
-		if (!selectedWorkspaceId || incoming.length === 0) return;
-		const handoffKey = `${selectedWorkspaceId}|${incoming.join(',')}`;
-		if (handoffKey === appliedInitialMediaKey) return;
-		appliedInitialMediaKey = handoffKey;
-
-		const targetIndex = Math.max(0, Math.min(activePostIndex, posts.length - 1));
-		const targetPost = posts[targetIndex];
-		if (!targetPost) return;
-		const current = getEditorMediaIdsForPost(targetPost);
-		const next = mergeMediaIds(current, incoming);
-		const added = next.filter((id) => !current.includes(id));
-		if (incoming.some((id) => !next.includes(id))) {
-			error = m.media_upload_too_many({ maximum: composerMediaLimit });
-		}
-		if (added.length > 0) {
-			setEditorMediaIds(targetIndex, next);
-			await hydrateMediaMetadata(selectedWorkspaceId, added, true);
-			void generateMissingMediaAltText(added, getEditorContentForPost(targetPost));
-		}
-		finishVideoEditorMediaHandoff();
+		capabilityResolver.scheduleCapabilityResolve();
 	}
 
 	function openMediaPicker(postIndex: number) {
 		const post = posts[postIndex];
-		const target = post ? pasteMediaTargetForPost(post) : null;
-		if (target && pasteMediaUploadsForTarget(target).length > 0) return;
+		const target = post ? composerMedia.pasteMediaTargetForPost(post) : null;
+		if (target && composerMedia.pasteMediaUploadsForTarget(target).length > 0) return;
 		mediaPickerInitialFiles = [];
 		mediaPickerInitialMode = 'upload';
-		mediaPickerMemeIdea = '';
-		mediaPickerMemeCandidate = undefined;
-		mediaPickerMemePreview = '';
+		ai.clearPickerMeme();
 		mediaPickerPostIndex = postIndex;
 		mediaPickerOpen = true;
-	}
-
-	function composerHandoffReturnURL(): URL {
-		const returnURL = new URL(
-			publicationId
-				? resolveAppPath(`/publications/${encodeURIComponent(publicationId)}`)
-				: $page.url,
-			$page.url
-		);
-		for (const key of ['image_editor_return', 'editor_handoff_cancelled']) {
-			returnURL.searchParams.delete(key);
-		}
-		return returnURL;
 	}
 
 	function composerHandoffPayload(): ComposerHandoffPayload {
@@ -2669,9 +2654,9 @@
 			settings_by_account: $state.snapshot(settingsByAccount),
 			segment_settings_by_post: $state.snapshot(segmentSettingsByPost),
 			media_settings_by_account: $state.snapshot(mediaSettingsByAccount),
-			media_alt_texts: Array.from(mediaAltTexts.entries()),
-			media_mime_types: Array.from(mediaMimeTypes.entries()),
-			media_sizes: Array.from(mediaSizes.entries()),
+			media_alt_texts: Array.from(composerMedia.mediaAltTexts.entries()),
+			media_mime_types: Array.from(composerMedia.mediaMimeTypes.entries()),
+			media_sizes: Array.from(composerMedia.mediaSizes.entries()),
 			selected_date: selectedDate?.toString(),
 			selected_time: selectedTime,
 			random_delay_override: randomDelayOverride,
@@ -2725,10 +2710,10 @@
 		settingsByAccount = structuredClone(payload.settings_by_account);
 		segmentSettingsByPost = structuredClone(payload.segment_settings_by_post);
 		mediaSettingsByAccount = structuredClone(payload.media_settings_by_account);
-		mediaAltTexts = new SvelteMap(payload.media_alt_texts ?? []);
-		mediaMimeTypes = new SvelteMap(payload.media_mime_types ?? []);
-		mediaPreviewMetadata.clear();
-		mediaSizes = new SvelteMap(payload.media_sizes ?? []);
+		composerMedia.mediaAltTexts = new SvelteMap(payload.media_alt_texts ?? []);
+		composerMedia.mediaMimeTypes = new SvelteMap(payload.media_mime_types ?? []);
+		composerMedia.mediaPreviewMetadata.clear();
+		composerMedia.mediaSizes = new SvelteMap(payload.media_sizes ?? []);
 		selectedDate = undefined;
 		if (payload.selected_date) {
 			const [year, month, day] = payload.selected_date.split('-').map(Number);
@@ -2738,229 +2723,9 @@
 		randomDelayOverride = payload.random_delay_override ?? 'default';
 		repostOverride = structuredClone(payload.repost_override ?? { mode: 'inherit' });
 		await loadAccounts(selectedWorkspaceId, selectedAccountIds);
-		await resolveCapabilities();
+		await capabilityResolver.resolveCapabilities();
 		lastSavedSnapshot = getSaveSnapshot();
 		return payload;
-	}
-
-	function finishEditorHandoff(token: string): void {
-		clearEditorHandoff(token);
-		const clean = new URL($page.url);
-		clean.searchParams.delete('image_editor_return');
-		clean.searchParams.delete('editor_handoff_cancelled');
-		replaceState(resolveAppPath(`${clean.pathname}${clean.search}${clean.hash}`), {});
-	}
-
-	async function requireSavedComposerBeforeHandoff(): Promise<void> {
-		const saved = await saveDraft({ allowEmpty: true });
-		if (!saved) throw new Error(error || m.compose_save_draft_failed());
-	}
-
-	async function openImageEditorFromComposer() {
-		return openStillEditorFromComposer('image');
-	}
-
-	async function openTemplateEditorFromComposer() {
-		return openStillEditorFromComposer('template');
-	}
-
-	async function editDestinationCover(
-		setting: SettingDefinition,
-		file: File,
-		metadata: { sourceMediaId: string; timestampMs: number }
-	) {
-		const account = settingsAccount;
-		const post = activePost;
-		if (!account || !post) return;
-		if (setting.key !== 'thumbnail_media_id' && setting.key !== 'cover_media_id') return;
-		mediaPickerPostIndex = activePostIndex;
-		await openStillEditorFromComposer('image', {
-			file,
-			target: {
-				account_id: account.id,
-				post_key: post.key,
-				setting_key: setting.key,
-				source_media_id: metadata.sourceMediaId
-			}
-		});
-	}
-
-	async function openStillEditorFromComposer(
-		editor: 'image' | 'template',
-		cover?: { file: File; target: ComposerCoverTarget }
-	) {
-		if (!selectedWorkspaceId) return;
-		const workspaceId = selectedWorkspaceId;
-		const generation = saveGeneration;
-		const mutationSession = captureQueryMutationSession();
-		mediaPickerOpen = false;
-		await requireSavedComposerBeforeHandoff();
-		if (!saveMutationViewIsCurrent(mutationSession, generation, workspaceId)) return;
-		const returnURL = composerHandoffReturnURL();
-		let designID = '';
-		if (cover) {
-			const source = posts.find((post) => post.key === cover.target.post_key);
-			if (
-				!source ||
-				!(getVariantMediaIds(cover.target.account_id, source.key) ?? source.mediaIds).includes(
-					cover.target.source_media_id
-				)
-			) {
-				throw new Error(m.compose_cover_target_changed());
-			}
-			const uploaded = await uploadMediaFile({
-				workspaceId,
-				file: cover.file,
-				parentMediaId: cover.target.source_media_id
-			});
-			if (!saveMutationViewIsCurrent(mutationSession, generation, workspaceId)) return;
-			const bitmap = await createImageBitmap(cover.file);
-			const size = { width_px: bitmap.width, height_px: bitmap.height };
-			bitmap.close();
-			const design = await createImageEditorDesign(workspaceId, {
-				title: m.compose_cover_design_title(),
-				preset_key: 'custom',
-				...size,
-				source_media_id: uploaded.id
-			});
-			if (!saveMutationViewIsCurrent(mutationSession, generation, workspaceId)) return;
-			designID = design.id;
-		}
-		const purpose = cover ? 'destination_cover' : isThread ? 'thread_segment' : 'post_media';
-		const token = await createImageEditorReturnToken({
-			workspace_id: workspaceId,
-			return_url: `${returnURL.pathname}${returnURL.search}`,
-			purpose,
-			max_selection: cover ? 1 : composerMediaLimit,
-			constraints: {
-				max_count: cover ? 1 : composerMediaLimit,
-				allowed_mimes: cover
-					? ['image/png', 'image/jpeg']
-					: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
-				thread_segment: mediaPickerPostIndex
-			}
-		});
-		if (!saveMutationViewIsCurrent(mutationSession, generation, workspaceId)) return;
-		const binding = (await sessionFor(workspaceId, publicationId)).bindEditorHandoff(token.token);
-		if (!saveMutationViewIsCurrent(mutationSession, generation, workspaceId)) return;
-		storeEditorHandoff(token.token, {
-			version: 2,
-			editor: 'image',
-			workspace_id: binding.workspaceId,
-			publication_id: binding.publicationId,
-			publication_revision: binding.revision,
-			return_token: binding.returnToken,
-			return_url: `${returnURL.pathname}${returnURL.search}`,
-			purpose,
-			created_at: new Date().toISOString(),
-			expires_at: token.expires_at,
-			payload: { ...composerHandoffPayload(), ...(cover && { cover_target: cover.target }) }
-		});
-		await goto(
-			resolveAppPath(
-				`${designID ? `/image-editor/${encodeURIComponent(designID)}` : editor === 'template' ? '/templates' : '/image-editor/new'}?workspace=${encodeURIComponent(workspaceId)}&return_token=${encodeURIComponent(token.token)}`
-			)
-		);
-	}
-
-	async function restoreImageEditorReturn() {
-		if (!$page?.url) return;
-		const token = $page.url.searchParams.get('image_editor_return');
-		if (!token) return;
-		const generation = saveGeneration;
-		const mutationSession = captureQueryMutationSession();
-		try {
-			const snapshot = loadEditorHandoff(token, 'image');
-			if (!snapshot) throw new ComposerSessionError('image_editor_return_inactive');
-			if (snapshot.purpose === 'destination_cover') {
-				const current = await canonicalPublicationForHandoff();
-				if (!saveMutationViewIsCurrent(mutationSession, generation, snapshot.workspace_id)) return;
-				if (
-					!current ||
-					current.id !== snapshot.publication_id ||
-					current.revision !== snapshot.publication_revision
-				) {
-					throw new Error(m.compose_cover_target_changed());
-				}
-			}
-			const payload = await restoreComposerHandoff(snapshot, token);
-			if (!saveMutationViewIsCurrent(mutationSession, generation, snapshot.workspace_id)) return;
-			if ($page.url.searchParams.get('editor_handoff_cancelled') === '1') {
-				finishEditorHandoff(token);
-				if (payload.cover_target) {
-					settingsAccountId = payload.cover_target.account_id;
-					settingsDialogOpen = true;
-				}
-				return;
-			}
-			const result = await consumeImageEditorReturnToken(token);
-			if (!saveMutationViewIsCurrent(mutationSession, generation, snapshot.workspace_id)) return;
-			if (snapshot.workspace_id !== result.workspace_id) {
-				throw new ComposerSessionError('image_editor_return_workspace_mismatch');
-			}
-			if (snapshot.purpose === 'destination_cover' && !payload.cover_target)
-				throw new Error(m.compose_cover_target_changed());
-			if (payload.cover_target) {
-				const target = payload.cover_target;
-				const account = selectedAccounts.find((account) => account.id === target.account_id);
-				const source = posts.find((post) => post.key === target.post_key);
-				const definition =
-					account && visibleSettings(account).find((field) => field.key === target.setting_key);
-				if (
-					snapshot.purpose !== 'destination_cover' ||
-					result.purpose !== snapshot.purpose ||
-					result.media_ids.length !== 1 ||
-					!account ||
-					!source ||
-					!definition ||
-					definition.control !== 'media_picker' ||
-					definition.unavailable_reason ||
-					!(getVariantMediaIds(account.id, source.key) ?? source.mediaIds).includes(
-						target.source_media_id
-					)
-				) {
-					throw new Error(m.compose_cover_target_changed());
-				}
-				activePostIndex = posts.indexOf(source);
-				updateAccountSetting(account, target.setting_key, result.media_ids[0]);
-				finishEditorHandoff(token);
-				settingsAccountId = account.id;
-				settingsDialogOpen = true;
-				return;
-			}
-			const targetIndex = Math.max(
-				0,
-				Math.min(
-					Number(result.constraints.thread_segment ?? activePostIndex),
-					Math.max(0, posts.length - 1)
-				)
-			);
-			setEditorMediaIds(targetIndex, [
-				...getEditorMediaIdsForPost(posts[targetIndex]),
-				...result.media_ids
-			]);
-			await hydrateMediaMetadata(result.workspace_id, result.media_ids, true);
-			void generateMissingMediaAltText(
-				result.media_ids,
-				getEditorContentForPost(posts[targetIndex])
-			);
-			scheduleAutoSave();
-			finishEditorHandoff(token);
-			notifyImageEditorReturn(result.media_ids.length);
-		} catch (cause) {
-			if (
-				composerDestroyed ||
-				generation !== saveGeneration ||
-				!queryMutationSessionIsCurrent(mutationSession)
-			) {
-				return;
-			}
-			finishEditorHandoff(token);
-			error =
-				cause instanceof Error
-					? m.compose_image_editor_return_error({ detail: composerErrorMessage(cause) })
-					: m.compose_image_editor_return_recovery();
-		}
 	}
 
 	async function canonicalPublicationForHandoff(): Promise<Publication | null> {
@@ -2969,27 +2734,9 @@
 			params: { path: { id: publicationId } }
 		});
 		if (publicationError || !data) {
-			throw new Error(publicationError?.detail || m.compose_load_composer_failed());
+			throw new UserFacingError(toUserMessage(publicationError, m.compose_load_composer_failed()));
 		}
 		return data;
-	}
-
-	async function openVideoEditorFromComposer(selectedVideo?: MediaPickerVideoSelection) {
-		if (!selectedWorkspaceId) return;
-		mediaPickerOpen = false;
-		await requireSavedComposerBeforeHandoff();
-		await resolveCapabilities();
-		const publication = await canonicalPublicationForHandoff();
-		const query = new URLSearchParams({
-			return: publication?.id ?? publicationId
-		});
-		if (selectedVideo) query.set('source', `media:${selectedVideo.id}`);
-		await goto(resolveAppPath(`/video-editor/new?${query.toString()}`));
-	}
-
-	function notifyImageEditorReturn(count: number) {
-		error = '';
-		if (count > 0) soundPreferences.play('success');
 	}
 
 	function normalizeVariantsMap(
@@ -3010,13 +2757,14 @@
 	// Initialization
 	// --------------------------------------------------------------------------
 	async function initializeNewComposer(resolveAfter = true) {
-		pasteMediaUploadQueue.reset();
+		composerMedia.pasteMediaUploadQueue.reset();
 		clearAutoSaveTimer();
-		generationUndo = null;
-		latestGenerationUndo = null;
-		aiAppliedResult = null;
-		aiAppliedStrategies = [];
-		postBuilderError = '';
+		ai.generationUndo = null;
+		ai.latestGenerationUndo = null;
+		ai.aiAppliedResult = null;
+		ai.aiAppliedStrategies = [];
+		ai.aiAttachmentRequirements = {};
+		ai.postBuilderError = '';
 		publicationId = '';
 		selectedSocialSetId = '';
 		requestedOutputProfiles = {};
@@ -3029,15 +2777,13 @@
 		variants = new Map();
 		activeVariantAccountId = null;
 		selectedAccountIds = [];
-		mediaAltTexts = new Map();
-		mediaMimeTypes = new Map();
-		mediaPreviewMetadata.clear();
-		mediaSizes = new Map();
+		composerMedia.clearMetadata();
 		linkUrl = '';
 		settingsByAccount = {};
+		captionMentionsByAccount = {};
 		segmentSettingsByPost = {};
 		mediaSettingsByAccount = {};
-		resolvedCapabilities = {};
+		capabilityResolver.resolvedCapabilities = {};
 		validationIssues = [];
 		selectedDate = undefined;
 		selectedTime = null;
@@ -3051,7 +2797,10 @@
 				initialAccountIds.length ? initialAccountIds : undefined,
 				initialAccountIds.length > 0
 			);
-			if (resolveAfter) await resolveCapabilities();
+			if (resolveAfter) await capabilityResolver.resolveCapabilities();
+			if (!initialToolDraft && !ui.pendingRepurposeHandoff && initialMediaIds.length === 0) {
+				await restoreUnsavedDraft(selectedWorkspaceId, '');
+			}
 		}
 	}
 
@@ -3061,25 +2810,29 @@
 			publication,
 			draft: publicationDraft(publication)
 		});
-		pasteMediaUploadQueue.reset();
+		composerMedia.pasteMediaUploadQueue.reset();
 		clearAutoSaveTimer();
-		generationUndo = null;
-		latestGenerationUndo = null;
-		aiAppliedResult = null;
-		postBuilderError = '';
+		ai.generationUndo = null;
+		ai.latestGenerationUndo = null;
+		ai.aiAppliedResult = null;
+		ai.postBuilderError = '';
 		publicationId = publication.id;
 		revision = publication.revision;
+		reviewState = publication.review_state ?? '';
 		lastInitializedPublicationId = publication.id;
 		selectedWorkspaceId = publication.workspace_id;
 		selectedAccountIds = (publication.renditions ?? []).map(
 			(rendition) => rendition.social_account_id
 		);
+
 		const canonicalSegments = [...(publication.segments ?? [])].sort(
 			(left, right) => left.position - right.position
 		);
+
 		posts = canonicalSegments.map((segment) => ({
 			key: segment.id,
 			content: segment.body,
+			mentions: readMentionMetadata(segment.body, segment.settings?.mentions),
 			poll: readSharedPoll(segment.settings),
 			link: readLinkDraft(segment.settings),
 			mediaIds: (segment.media ?? []).map((media) => media.id)
@@ -3096,7 +2849,7 @@
 		activePostIndex = 0;
 		activeVariantAccountId = null;
 		variants = new Map();
-		mediaAltTexts = new Map();
+		composerMedia.mediaAltTexts = new Map();
 		const publicationMedia = [
 			...canonicalSegments.flatMap((segment) => segment.media ?? []),
 			...(publication.media ?? []),
@@ -3105,9 +2858,11 @@
 				...(rendition.segments ?? []).flatMap((segment) => segment.media ?? [])
 			])
 		];
-		mediaMimeTypes = new Map(publicationMedia.map((media) => [media.id, media.mime_type] as const));
-		mediaSizes = new Map();
-		mediaPreviewMetadata.clear();
+		composerMedia.mediaMimeTypes = new Map(
+			publicationMedia.map((media) => [media.id, media.mime_type] as const)
+		);
+		composerMedia.mediaSizes = new Map();
+		composerMedia.mediaPreviewMetadata.clear();
 		const mediaIDs = publicationMedia.map((media) => media.id);
 		await ensureComposerWorkspace(publication.workspace_id);
 		if (publication.scheduled_at && publication.scheduled_at !== '0001-01-01T00:00:00Z') {
@@ -3124,19 +2879,25 @@
 				: '';
 		await Promise.all([
 			mediaIDs.length > 0
-				? hydrateMediaMetadata(publication.workspace_id, mediaIDs)
+				? composerMedia.hydrateMediaMetadata(publication.workspace_id, mediaIDs)
 				: Promise.resolve(),
 			loadAccounts(selectedWorkspaceId, selectedAccountIds)
 		]);
-		mediaAltTexts = new SvelteMap(
+
+		composerMedia.mediaAltTexts = new SvelteMap(
 			[
 				...(publication.media ?? []),
 				...canonicalSegments.flatMap((segment) => segment.media ?? [])
 			].map((media) => [media.id, media.alt_text ?? ''])
 		);
 		hydrateCanonicalSettings(publication);
-		if (resolveAfter) await resolveCapabilities();
+		if ((publication.renditions ?? []).length === 0)
+			await applyDefaultSocialSet(publication.workspace_id);
+		savedCardRenditions = publication.renditions;
+		refreshSavedTextCardPreviews();
+		if (resolveAfter) await capabilityResolver.resolveCapabilities();
 		lastSavedSnapshot = getSaveSnapshot();
+		await restoreUnsavedDraft(publication.workspace_id, publication.id, publication.revision);
 	}
 
 	async function initializeComposer() {
@@ -3157,7 +2918,8 @@
 					: initializeNewComposer(false)
 			]);
 			capabilities = capabilityData.capabilities ?? [];
-			await resolveCapabilities();
+			pruneMediaOnlyDestinations();
+			await capabilityResolver.resolveCapabilities();
 		} catch (e) {
 			if (composerDestroyed || requestSequence !== workspaceRequestSequence) return;
 			console.error('Failed to load workspaces:', e);
@@ -3182,7 +2944,8 @@
 			dirty: composerWorkspaceStateDirty,
 			adapters: {
 				save: async () => {
-					if (hasPendingPasteMediaUploads) return { ok: false, error: pasteMediaUploadBlocker() };
+					if (hasPendingPasteMediaUploads)
+						return { ok: false, error: composerMedia.pasteMediaUploadBlocker() };
 					const saved = autoSavesDraft
 						? await flushPendingTextDraft()
 						: await saveEditedPost(false);
@@ -3196,7 +2959,7 @@
 					clearAutoSaveTimer();
 					saveGeneration += 1;
 					invalidatePendingComposerRequests();
-					pasteMediaUploadQueue.reset();
+					composerMedia.pasteMediaUploadQueue.reset();
 				},
 				resume: () => {
 					if (autoSavesDraft && hasContent) scheduleAutoSave();
@@ -3227,7 +2990,7 @@
 		};
 		const unregisterComposerResetGuard = ui.registerComposerResetGuard(() => {
 			if (!hasPendingPasteMediaUploads) return true;
-			error = pasteMediaUploadBlocker();
+			error = composerMedia.pasteMediaUploadBlocker();
 			return false;
 		});
 		const unregisterWorkspaceSwitchGuard = workspaceCtx.registerWorkspaceSwitchGuard(
@@ -3235,6 +2998,7 @@
 		);
 		document.addEventListener('visibilitychange', handleVisibilityChange);
 		window.addEventListener('pagehide', handlePageHide);
+		const stopSaveRecovery = onSaveRecovery(resumePendingSave);
 		void (async () => {
 			await initializeComposer();
 			// Pick up a workspace-switch notice stashed by the pre-remount instance.
@@ -3242,50 +3006,47 @@
 				const pending = ui.takePendingComposerWorkspaceNotice(selectedWorkspaceId);
 				if (pending) workspaceChangeNotice = pending;
 			}
-			await restoreImageEditorReturn();
-			await restoreActivePublicationBuild();
+			await editorHandoff.restoreImageEditorReturn();
+			await ai.restoreActivePublicationBuild();
 		})();
 		return () => {
 			document.removeEventListener('visibilitychange', handleVisibilityChange);
 			window.removeEventListener('pagehide', handlePageHide);
+			stopSaveRecovery();
 			unregisterComposerResetGuard();
 			unregisterWorkspaceSwitchGuard();
 		};
 	});
 
 	function invalidatePendingComposerRequests() {
+		composerMedia.invalidateImagePreparation();
 		workspaceRequestSequence++;
 		accountRequestSequence++;
 		nextSlotRequestSequence++;
-		destinationOptionsRequestSequence++;
-		capabilityResolveRequestSequence++;
+		capabilityResolver.invalidate();
 	}
 
 	onDestroy(() => {
 		composerDestroyed = true;
 		void composerSession?.decideWorkspaceSwitch('stay');
 		invalidatePendingComposerRequests();
-		pasteMediaUploadQueue.reset();
+		composerMedia.pasteMediaUploadQueue.reset();
 		clearAutoSaveTimer();
 		clearSavedIndicator();
-		if (capabilityResolveTimer) clearTimeout(capabilityResolveTimer);
-		if (aiPollTimer) clearTimeout(aiPollTimer);
-		if (aiOpportunitySlowTimer) clearTimeout(aiOpportunitySlowTimer);
-		aiRequestController?.abort();
-		aiVoiceRequestController?.abort();
-		capabilityResolveAbortController?.abort();
-		for (const controller of captionRequests.values()) controller.abort();
-		captionRequests.clear();
-		captionPostContexts.clear();
+		ai.dispose();
+		capabilityResolver.dispose();
+		composerMedia.dispose();
 		for (const session of previewSessions.values()) session.close();
 		previewSessions.clear();
 		unsubscribeComposerSession?.();
 	});
 
 	beforeNavigate((navigation) => {
+		if (navigation.shallow && navigation.type === 'goto') return;
+
 		if (hasPendingPasteMediaUploads) {
 			navigation.cancel();
-			error = pasteMediaUploadBlocker();
+			error = composerMedia.pasteMediaUploadBlocker();
 			return;
 		}
 		if (allowNavigationOnce) {
@@ -3373,9 +3134,13 @@
 		activePostIndex = 0;
 		variants = new Map();
 		activeVariantAccountId = null;
-		mediaAltTexts = new SvelteMap(draft.media.map((item) => [item.id, item.alt_text]));
-		mediaMimeTypes = new SvelteMap(draft.media.map((item) => [item.id, item.mime_type]));
-		mediaSizes = new SvelteMap(draft.media.map((item) => [item.id, item.size]));
+		composerMedia.mediaAltTexts = new SvelteMap(
+			draft.media.map((item) => [item.id, item.alt_text])
+		);
+		composerMedia.mediaMimeTypes = new SvelteMap(
+			draft.media.map((item) => [item.id, item.mime_type])
+		);
+		composerMedia.mediaSizes = new SvelteMap(draft.media.map((item) => [item.id, item.size]));
 		void startFirstComposition(draft.media.length ? 'media' : 'text');
 		scheduleAutoSave();
 	});
@@ -3386,13 +3151,14 @@
 		if (loadingWorkspaces || mediaIds.length === 0 || !selectedWorkspaceId) return;
 		if (initialPublication && lastInitializedPublicationId !== initialPublication.id) return;
 		if (workspaceParam && workspaceParam !== selectedWorkspaceId) return;
-		void applyInitialMediaHandoff(mediaIds);
+		void editorHandoff.applyInitialMediaHandoff(mediaIds);
 	});
 
 	$effect(() => {
 		const workspaceId = workspaceCtx.currentWorkspace?.id ?? '';
 		if (isEditMode && leaveEditorForWorkspaceID && workspaceId === leaveEditorForWorkspaceID) {
 			leaveEditorForWorkspaceID = '';
+			unsavedChanges?.clear(unsavedChangesKey);
 			onSuccess?.();
 		} else if (
 			!isEditMode &&
@@ -3416,37 +3182,28 @@
 	});
 
 	$effect(() => {
-		String(editorResizeSignature);
-		tick().then(() => {
-			textareaRefs.forEach((el) => {
-				if (el) autoResize(el);
-			});
-		});
-	});
-
-	$effect(() => {
 		const prompt = ui.pendingPrompt;
 		if (prompt && !initialPublication && !loadingWorkspaces) {
 			ui.clearPrompt();
-			const content = prompt.example.trim() || prompt.text;
-			posts = [{ ...posts[0], content }];
-			linkUrl = firstComposerURL(content);
+			// The prompt guides the writer; its example is someone else's post, so
+			// neither becomes the post text.
+			writingPrompt = prompt;
+			posts = [{ ...posts[0], content: '' }];
+			linkUrl = '';
 			activePostIndex = 0;
 			variants = new Map();
 			activeVariantAccountId = null;
-			if (content.trim()) void startFirstComposition('text');
-			scheduleAutoSave();
 		}
 	});
 
 	$effect(() => {
-		const inputSnapshot = capabilityInputSnapshot;
+		const inputSnapshot = capabilityResolver.capabilityInputSnapshot;
 		if (
 			!loadingWorkspaces &&
 			!loadingAccounts &&
-			inputSnapshot !== lastResolvedCapabilityInputSnapshot
+			inputSnapshot !== capabilityResolver.lastResolvedCapabilityInputSnapshot
 		) {
-			scheduleCapabilityResolve();
+			capabilityResolver.scheduleCapabilityResolve();
 		}
 	});
 
@@ -3474,122 +3231,12 @@
 	// --------------------------------------------------------------------------
 	// Data loading
 	// --------------------------------------------------------------------------
-	async function hydrateMediaMetadata(workspaceId: string, mediaIds: string[], force = false) {
-		const requestedIds = Array.from(new Set(mediaIds.filter(Boolean)));
-		const missingIds = force
-			? requestedIds
-			: requestedIds.filter(
-					(id) => !mediaMimeTypes.has(id) || !mediaSizes.has(id) || !mediaPreviewMetadata.has(id)
-				);
-		if (!workspaceId || missingIds.length === 0) return;
-
-		try {
-			const mediaData = (await queryMediaMetadata(workspaceId, missingIds, { force })).media;
-			if (composerDestroyed || workspaceId !== selectedWorkspaceId) return;
-			const nextMimeTypes = new SvelteMap(mediaMimeTypes);
-			const nextAltTexts = new SvelteMap(mediaAltTexts);
-			const nextSizes = new SvelteMap(mediaSizes);
-			for (const media of mediaData) {
-				const ratio =
-					media.mime_type?.startsWith('image/') && (media.width ?? 0) > 0 && (media.height ?? 0) > 0
-						? media.width! / media.height!
-						: undefined;
-				mediaPreviewMetadata.set(media.id, {
-					aspectRatio: ratio,
-					poster: media.poster_thumbnail_url || undefined
-				});
-				if (media.mime_type) {
-					nextMimeTypes.set(media.id, media.mime_type);
-				}
-				if (media.size !== undefined) {
-					nextSizes.set(media.id, media.size);
-				}
-				if (media.alt_text) {
-					nextAltTexts.set(media.id, media.alt_text);
-				} else {
-					nextAltTexts.delete(media.id);
-				}
-			}
-			mediaMimeTypes = nextMimeTypes;
-			mediaAltTexts = nextAltTexts;
-			mediaSizes = nextSizes;
-		} catch (cause) {
-			if (!composerDestroyed && workspaceId === selectedWorkspaceId) {
-				console.error('Failed to load media metadata:', cause);
-			}
-		}
-	}
-
-	function captionPostContextForRetry(mediaId: string): string {
-		const post = posts.find((candidate) => getEditorMediaIdsForPost(candidate).includes(mediaId));
-		return resolveImageCaptionRetryContext(
-			captionPostContexts.get(mediaId),
-			post ? getEditorContentForPost(post) : ''
-		);
-	}
-
-	async function generateMissingMediaAltText(mediaIds: string[], postContext: string) {
-		const boundedPostContext = boundImageCaptionPostContext(postContext);
-		const candidates = Array.from(new Set(mediaIds.filter(Boolean))).filter(
-			(mediaId) =>
-				mediaMimeTypes.get(mediaId)?.startsWith('image/') &&
-				!mediaAltTexts.get(mediaId)?.trim() &&
-				!captioningMediaIds.has(mediaId) &&
-				!suppressedCaptionMediaIds.has(mediaId)
-		);
-		await Promise.all(
-			candidates.map((mediaId) => {
-				captionPostContexts.set(mediaId, boundedPostContext);
-				return generateMediaAltText(mediaId, boundedPostContext);
-			})
-		);
-	}
-
-	async function generateMediaAltText(mediaId: string, postContext: string) {
-		const controller = new AbortController();
-		captionRequests.set(mediaId, controller);
-		captioningMediaIds.add(mediaId);
-		failedCaptionMediaIds.delete(mediaId);
-
-		try {
-			const result = await generateImageAltText(mediaId, {
-				locale: getLocaleTag(),
-				postContext,
-				signal: controller.signal
-			});
-			if (!result || suppressedCaptionMediaIds.has(mediaId)) return;
-			if (!mediaAltTexts.get(mediaId)?.trim()) {
-				const nextAltTexts = new SvelteMap(mediaAltTexts);
-				nextAltTexts.set(mediaId, result.alt_text);
-				mediaAltTexts = nextAltTexts;
-				scheduleAutoSave();
-			}
-		} catch (cause) {
-			if (cause instanceof Error && cause.name === 'AbortError') return;
-			failedCaptionMediaIds.add(mediaId);
-			captionGenerationError = m.compose_alt_text_generation_failed();
-		} finally {
-			if (captionRequests.get(mediaId) === controller) captionRequests.delete(mediaId);
-			captioningMediaIds.delete(mediaId);
-		}
-	}
-
-	function retryFailedMediaAltText() {
-		const mediaIds = [...failedCaptionMediaIds];
-		captionGenerationError = '';
-		void Promise.all(
-			mediaIds.map((mediaId) => {
-				const postContext = captionPostContextForRetry(mediaId);
-				captionPostContexts.set(mediaId, postContext);
-				return generateMediaAltText(mediaId, postContext);
-			})
-		);
-	}
-
 	async function loadAccounts(
 		workspaceId: string,
 		preferredAccountIds: string[] | undefined = undefined,
-		force = false
+		force = false,
+		// A forced reload with a selection is an OAuth handoff unless the caller says otherwise.
+		announceSelection = force
 	) {
 		const requestSequence = ++accountRequestSequence;
 		if (!workspaceId) {
@@ -3633,7 +3280,7 @@
 			if (selectionToPreserve && selectionToPreserve.length > 0) {
 				const validIds = nextCompatibleAccounts.map((account) => account.id);
 				selectedAccountIds = selectionToPreserve.filter((id) => validIds.includes(id));
-				if (force && selectedAccountIds.length === selectionToPreserve.length) {
+				if (announceSelection && selectedAccountIds.length === selectionToPreserve.length) {
 					onHandoffSelected?.();
 				}
 			} else {
@@ -3660,7 +3307,7 @@
 	function handleWorkspaceChange(value: string) {
 		if (!value || value === selectedWorkspaceId) return;
 		if (hasPendingPasteMediaUploads) {
-			error = pasteMediaUploadBlocker();
+			error = composerMedia.pasteMediaUploadBlocker();
 			return;
 		}
 		const resetWorkspaceState = Boolean(
@@ -3670,36 +3317,12 @@
 			selectedTime ||
 			posts.some((post) => post.mediaIds.length > 0)
 		);
-		pasteMediaUploadQueue.reset();
+		composerMedia.pasteMediaUploadQueue.reset();
 		unsubscribeComposerSession?.();
 		unsubscribeComposerSession = null;
 		composerSession = null;
 		clearAutoSaveTimer();
-		aiRequestController?.abort();
-		aiVoiceRequestController?.abort();
-		if (aiPollTimer) clearTimeout(aiPollTimer);
-		aiPollTimer = null;
-		if (aiOpportunitySlowTimer) clearTimeout(aiOpportunitySlowTimer);
-		aiOpportunitySlowTimer = null;
-		aiOpportunitySlow = false;
-		aiMemeRequestGeneration += 1;
-		buildingPost = false;
-		aiOpportunityLoading = false;
-		aiFindingMore = false;
-		aiWorkspaceOpen = false;
-		aiActiveBuild = null;
-		aiPendingResult = null;
-		aiAppliedResult = null;
-		aiAppliedStrategies = [];
-		aiApplyPending = false;
-		aiBuildCreateRejected = false;
-		aiBuildPublicationID = '';
-		aiVoiceName = m.compose_ai_default_voice();
-		aiVoiceProfileID = '';
-		aiMemeCandidates = [];
-		aiMemeTargetAccountIDs = [];
-		aiMemeWorkspaceID = '';
-		aiMemeError = '';
+		ai.resetForWorkspaceChange();
 		saveGeneration += 1;
 		nextSlotRequestSequence += 1;
 		suggestingSlot = false;
@@ -3720,25 +3343,16 @@
 		posts = [makeEmptyPost()];
 		activePostIndex = 0;
 		onThreadStateChange?.(false);
-		mediaAltTexts = new Map();
-		mediaMimeTypes = new Map();
-		mediaPreviewMetadata.clear();
-		mediaSizes = new Map();
+		composerMedia.clearMetadata();
 		linkUrl = '';
 		settingsByAccount = {};
+		captionMentionsByAccount = {};
 		segmentSettingsByPost = {};
 		mediaSettingsByAccount = {};
-		resolvedCapabilities = {};
 		validationIssues = [];
-		generationUndo = null;
-		latestGenerationUndo = null;
-		postBuilderError = '';
 		settingsDialogOpen = false;
 		settingsAccountId = '';
-		destinationOptionsByAccount = {};
-		destinationOptionCursorsByAccount = {};
-		destinationOptionSearchByAccount = {};
-		destinationOptionsErrors = {};
+		capabilityResolver.resetForWorkspaceChange();
 		selectedWorkspaceId = value;
 		accounts = [];
 		selectedAccountIds = [];
@@ -3755,17 +3369,20 @@
 				message: m.compose_workspace_context_reset(),
 				workspaceId: value
 			});
-			replaceState(resolve('/'), {});
+			goto(resolve('/'), { shallow: true, replace: true });
 		}
 		void loadAccounts(value);
 	}
 
 	function toggleAccount(id: string) {
+		pruneAutomaticSelection = false;
 		const account = accounts.find((candidate) => candidate.id === id);
 		if (!account) return;
 		selectedSocialSetId = '';
 		if (selectedAccountIds.includes(id)) {
-			pasteMediaUploadQueue.discardWhere((upload) => upload.target.variantAccountId === id);
+			composerMedia.pasteMediaUploadQueue.discardWhere(
+				(upload) => upload.target.variantAccountId === id
+			);
 			selectedAccountIds = selectedAccountIds.filter((a) => a !== id);
 			if (variants.has(id)) {
 				const nextVariants = new SvelteMap(variants);
@@ -3779,25 +3396,72 @@
 			selectedAccountIds = [...selectedAccountIds, id];
 		}
 		scheduleAutoSave();
-		scheduleCapabilityResolve();
+		capabilityResolver.scheduleCapabilityResolve();
 	}
 
 	function selectAllAccounts() {
 		selectedAccountIds = compatibleAccounts.map((account) => account.id);
 		selectedSocialSetId = '';
 		scheduleAutoSave();
-		scheduleCapabilityResolve();
+		capabilityResolver.scheduleCapabilityResolve();
 	}
 
 	function clearAllAccounts() {
-		pasteMediaUploadQueue.discardWhere((upload) => upload.target.variantAccountId !== null);
+		composerMedia.pasteMediaUploadQueue.discardWhere(
+			(upload) => upload.target.variantAccountId !== null
+		);
 		selectedAccountIds = [];
 		selectedSocialSetId = '';
 		scheduleAutoSave();
-		scheduleCapabilityResolve();
+		capabilityResolver.scheduleCapabilityResolve();
 	}
 
-	function applySocialSet(set: SocialSet | null) {
+	function mediaRequirement(account: SocialAccount) {
+		return destinationMediaRequirement(getPlatformKey(account.platform), capabilities);
+	}
+	const accountConstraints = $derived.by((): Record<string, string> => {
+		if (posts.some((post) => post.mediaIds.length > 0)) return {};
+		return Object.fromEntries(
+			accounts.flatMap((account) => {
+				const requirement = mediaRequirement(account);
+				if (!requirement) return [];
+				return [
+					[account.id, requirement === 'video' ? m.compose_needs_video() : m.compose_needs_media()]
+				];
+			})
+		);
+	});
+
+	// The automatic default set leaves out destinations that need media until the post has some.
+	let pruneAutomaticSelection = false;
+	function pruneMediaOnlyDestinations() {
+		if (!pruneAutomaticSelection || capabilities.length === 0) return;
+		pruneAutomaticSelection = false;
+		if (posts.some((post) => post.mediaIds.length > 0)) return;
+		const keep = selectedAccountIds.filter((id) => {
+			const account = accounts.find((candidate) => candidate.id === id);
+			return !account || !mediaRequirement(account);
+		});
+		if (keep.length > 0 && keep.length < selectedAccountIds.length) selectedAccountIds = keep;
+	}
+
+	// A saved post without destinations starts from the default Social Set, as a new post does.
+	async function applyDefaultSocialSet(workspaceId: string) {
+		let sets: SocialSet[];
+		try {
+			sets = await loadWorkspaceSocialSets(workspaceId);
+		} catch {
+			// The destination control reports the failure and keeps the account fallback.
+			return;
+		}
+		const defaultSet = sets.find((set) => set.is_default);
+		if (defaultSet && selectedWorkspaceId === workspaceId) {
+			applySocialSet(defaultSet, { automatic: true });
+		}
+	}
+
+	function applySocialSet(set: SocialSet | null, options: { automatic?: boolean } = {}) {
+		pruneAutomaticSelection = Boolean(options.automatic);
 		if (!set) {
 			selectedSocialSetId = '';
 			scheduleAutoSave();
@@ -3807,22 +3471,25 @@
 		const nextAccountIds = (set.accounts ?? [])
 			.map((membership) => membership.social_account_id)
 			.filter((id) => accounts.some((account) => account.id === id));
-		pasteMediaUploadQueue.discardWhere(
+		composerMedia.pasteMediaUploadQueue.discardWhere(
 			(upload) =>
 				upload.target.variantAccountId !== null &&
 				!nextAccountIds.includes(upload.target.variantAccountId)
 		);
 		selectedAccountIds = nextAccountIds;
+
 		requestedOutputProfiles = Object.fromEntries(
 			(set.accounts ?? [])
 				.filter((membership) => membership.default_output_profile)
 				.map((membership) => [membership.social_account_id, membership.default_output_profile!])
 		);
+
 		formatLockedByAccount = Object.fromEntries(
 			(set.accounts ?? [])
 				.filter((membership) => membership.default_output_profile)
 				.map((membership) => [membership.social_account_id, true])
 		);
+
 		settingsByAccount = Object.fromEntries(
 			(set.accounts ?? []).map((membership) => [
 				membership.social_account_id,
@@ -3847,16 +3514,22 @@
 			])
 		);
 		activeVariantAccountId = null;
+		pruneMediaOnlyDestinations();
 		scheduleAutoSave();
-		scheduleCapabilityResolve();
+		capabilityResolver.scheduleCapabilityResolve();
 	}
 
 	function accountLabel(account: SocialAccount): string {
 		return (
-			formatSocialAccountName(account.account_username, account.platform) ||
+			formatSocialAccountName(account.account_username, account.platform, account.alias) ||
 			account.slug ||
 			getPlatformName(account.platform)
 		);
+	}
+
+	function blockingIssueSummary(issue: ComposerIssue | null): string {
+		if (!issue) return '';
+		return issue.targetLabel ? `${issue.targetLabel}: ${issue.message}` : issue.message;
 	}
 
 	function accountContextLabel(account: SocialAccount): string {
@@ -3868,7 +3541,7 @@
 	}
 
 	function destinationFormatOptions(account: SocialAccount) {
-		const resolved = resolvedCapabilities[account.id];
+		const resolved = capabilityResolver.resolvedCapabilities[account.id];
 		const current = requestedOutputProfiles[account.id] || resolved?.output_profile || '';
 		const options = (resolved?.available_formats ?? []).map((format) => ({
 			value: format.output_profile,
@@ -3891,7 +3564,7 @@
 		formatLockedByAccount = { ...formatLockedByAccount, [account.id]: true };
 		validationIssues = [];
 		scheduleAutoSave();
-		scheduleCapabilityResolve();
+		capabilityResolver.scheduleCapabilityResolve();
 	}
 
 	// --------------------------------------------------------------------------
@@ -3938,12 +3611,17 @@
 		allowEmpty?: boolean;
 	}): Promise<string | null> {
 		if (!selectedWorkspaceId || (!hasContent && !options.allowEmpty)) return null;
+
 		const generation = saveGeneration;
 		const operationSequence = ++saveOperationSequence;
 		const workspaceId = selectedWorkspaceId;
 		const mutationSession = captureQueryMutationSession();
 		const startingPublicationId = options.saveAsCopy ? '' : publicationId;
 		const snapshot = getSaveSnapshot();
+		const actorId = get(auth).user?.id ?? '';
+		if (!options.saveAsCopy) void backUpUnsavedDraft(actorId, workspaceId, startingPublicationId);
+		// The session-expired dialog owns this failure; the save resumes after sign-in.
+		if (get(auth).sessionExpired) return null;
 		clearSavedIndicator();
 		isSaving = true;
 		error = '';
@@ -3970,8 +3648,14 @@
 
 			if (!saveMutationViewIsCurrent(mutationSession, generation, workspaceId)) return null;
 			const createdPublication = !startingPublicationId;
+			if (!options.saveAsCopy && getSaveSnapshot() === snapshot) {
+				void removeUnsavedDraft(actorId, workspaceId, startingPublicationId);
+			}
 			publicationId = savedPublicationId;
 			revision = saved.revision;
+			reviewState = saved.review_state ?? '';
+			savedCardRenditions = saved.renditions;
+			refreshSavedTextCardPreviews();
 			draftConflict = null;
 			lastSavedSnapshot = snapshot;
 			showSavedIndicator();
@@ -3989,13 +3673,87 @@
 			return savedPublicationId;
 		} catch (cause) {
 			console.error('Failed to save text post draft:', cause);
-			if (saveMutationViewIsCurrent(mutationSession, generation, workspaceId)) {
-				error = cause instanceof Error ? cause.message : m.compose_save_draft_failed();
+			if (
+				saveMutationViewIsCurrent(mutationSession, generation, workspaceId) &&
+				!get(auth).sessionExpired
+			) {
+				error = toUserMessage(cause, m.compose_save_draft_failed());
 			}
 			return null;
 		} finally {
 			if (operationSequence === saveOperationSequence) isSaving = false;
 		}
+	}
+
+	// Unconfirmed text is kept on this device until the server saves it, so a
+	// lost session, a reload or a closed tab never loses typing.
+	async function backUpUnsavedDraft(actor: string, workspace: string, id: string) {
+		await writeUnsavedDraft({
+			actor,
+			workspace,
+			publicationId: id,
+			revision: id ? revision : undefined,
+			segments: posts.map((post) => ({
+				key: post.key,
+				content: post.content,
+				mediaIds: [...post.mediaIds]
+			}))
+		});
+	}
+
+	async function restoreUnsavedDraft(workspace: string, id: string, savedRevision?: number) {
+		const actor = get(auth).user?.id ?? '';
+		const draft = await readUnsavedDraft(actor, workspace, id);
+		if (!draft || composerDestroyed || publicationId !== id || selectedWorkspaceId !== workspace)
+			return;
+		// The server moved on since this backup; its newer content wins.
+		if (id && draft.revision !== savedRevision) {
+			await removeUnsavedDraft(actor, workspace, id);
+			return;
+		}
+		const unchanged =
+			draft.segments.length === posts.length &&
+			draft.segments.every(
+				(segment, index) =>
+					segment.content === posts[index].content &&
+					segment.mediaIds.join() === posts[index].mediaIds.join()
+			);
+		if (
+			unchanged ||
+			draft.segments.every((segment) => !segment.content.trim() && !segment.mediaIds.length)
+		) {
+			await removeUnsavedDraft(actor, workspace, id);
+			return;
+		}
+		posts = draft.segments.map((segment, index) => {
+			const existing = posts.find((post) => post.key === segment.key) ?? posts[index];
+			if (!existing)
+				return {
+					...makeEmptyPost(),
+					key: segment.key,
+					content: segment.content,
+					mediaIds: segment.mediaIds
+				};
+			if (existing.content === segment.content) return { ...existing, mediaIds: segment.mediaIds };
+			return {
+				...existing,
+				content: segment.content,
+				mentions: undefined,
+				mediaIds: segment.mediaIds
+			};
+		});
+		activePostIndex = 0;
+		success = m.compose_unsaved_restored();
+		scheduleAutoSave();
+	}
+
+	function resumePendingSave() {
+		if (composerDestroyed || !autoSavesDraft || !hasContent || draftConflict) return;
+		if (getSaveSnapshot() === lastSavedSnapshot) {
+			if (error && !isSaving) error = '';
+			return;
+		}
+		void saveDraft();
 	}
 
 	function publicationDateKeys(...timestamps: Array<string | null | undefined>) {
@@ -4014,7 +3772,7 @@
 			params: { path: { id: publicationId || draftConflict.conflict.aggregate_id } }
 		});
 		if (loadError || !data) {
-			throw new Error(loadError?.detail || m.compose_update_draft_failed());
+			throw new UserFacingError(toUserMessage(loadError, m.compose_update_draft_failed()));
 		}
 		await initializeFromPublication(data);
 		error = '';
@@ -4023,12 +3781,48 @@
 
 	async function saveConflictedTextDraftAsCopy() {
 		const saved = await saveDraft({ saveAsCopy: true });
-		if (!saved) throw new Error(error || m.compose_save_draft_failed());
+		if (!saved) throw new UserFacingError(error || m.compose_save_draft_failed());
 		lastSavedSnapshot = getSaveSnapshot();
 		draftConflict = null;
 		conflictDialogOpen = false;
 		success = m.compose_draft_saved();
 		error = '';
+	}
+
+	let reviewBaseline: { id: string; workspaceId: string; snapshot: string } | undefined;
+	async function applyClientReview(post: Publication) {
+		if (
+			composerDestroyed ||
+			!reviewBaseline ||
+			post.id !== publicationId ||
+			post.id !== reviewBaseline.id ||
+			selectedWorkspaceId !== reviewBaseline.workspaceId ||
+			getSaveSnapshot() !== reviewBaseline.snapshot
+		)
+			throw new UserFacingError(m.compose_ai_build_failed());
+		await initializeFromPublication(post);
+		reviewBaseline = { id: post.id, workspaceId: selectedWorkspaceId, snapshot: getSaveSnapshot() };
+	}
+	async function prepareClientReview(): Promise<Publication> {
+		clearAutoSaveTimer();
+		if (!(await flushPendingTextDraft())) throw new UserFacingError(m.compose_save_draft_failed());
+		const id = publicationId || (await saveDraft({ allowEmpty: true }));
+		if (!id) throw new UserFacingError(m.compose_save_draft_failed());
+		const baseline = { id, workspaceId: selectedWorkspaceId, snapshot: getSaveSnapshot() };
+		const post = await queryClient.query({
+			...publicationDetailQueryOptions(queryAPI, baseline.workspaceId, id),
+			staleTime: 0
+		});
+		if (!post) throw new UserFacingError(m.compose_save_draft_failed());
+		if (
+			composerDestroyed ||
+			publicationId !== id ||
+			selectedWorkspaceId !== baseline.workspaceId ||
+			getSaveSnapshot() !== baseline.snapshot
+		)
+			throw new UserFacingError(m.compose_ai_build_failed());
+		reviewBaseline = baseline;
+		return post;
 	}
 
 	async function overwriteSavedTextDraft() {
@@ -4037,6 +3831,9 @@
 		const saved = await session.overwriteConflict();
 		publicationId = saved.id;
 		revision = saved.revision;
+		reviewState = saved.review_state ?? '';
+		savedCardRenditions = saved.renditions;
+		refreshSavedTextCardPreviews();
 		lastSavedSnapshot = getSaveSnapshot();
 		draftConflict = null;
 		success = m.compose_changes_saved();
@@ -4073,7 +3870,7 @@
 				},
 				{ immediate: true }
 			);
-			pasteMediaUploadQueue.reset();
+			composerMedia.pasteMediaUploadQueue.reset();
 			posts = [makeEmptyPost()];
 			activePostIndex = 0;
 			publicationId = '';
@@ -4085,6 +3882,7 @@
 			selectedTime = null;
 			randomDelayOverride = 'default';
 			showDeleteConfirm = false;
+			unsavedChanges?.clear(unsavedChangesKey);
 			await onDeleted?.();
 			return {
 				ok: true,
@@ -4095,7 +3893,7 @@
 			soundPreferences.play('error');
 			return {
 				ok: false,
-				message: cause instanceof Error ? cause.message : m.compose_delete_post_failed()
+				message: toUserMessage(cause, m.compose_delete_post_failed())
 			};
 		} finally {
 			isDeleting = false;
@@ -4104,6 +3902,72 @@
 
 	function requestDraftDelete(event: MouseEvent) {
 		void requestDestructiveAction(event, () => (showDeleteConfirm = true), deleteDraft);
+	}
+
+	let composerContentElement: HTMLDivElement | null = $state(null);
+
+	// Mod+Enter adds a post to the thread; Mod+Shift+Enter runs the primary action.
+	function handleComposerShortcut(event: KeyboardEvent) {
+		if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.altKey) return;
+		if (event.defaultPrevented || event.isComposing) return;
+		const target = event.target;
+		if (!(target instanceof HTMLElement) || !composerContentElement?.contains(target)) return;
+		if (!target.isContentEditable && target.tagName !== 'TEXTAREA') return;
+		event.preventDefault();
+		event.stopPropagation();
+		if (!event.shiftKey) {
+			if (!activeVariantAccountId && !isSubmitting) addPost();
+			return;
+		}
+		if (isSubmitting || isSaving) return;
+		if (isEditMode && !autoSavesDraft) {
+			if (canSaveEditedPost) void saveEditedPost();
+		} else if (canSchedulePublication && selectedWorkspaceSettingsReady) {
+			void quickSchedule();
+		} else {
+			focusFirstBlocker();
+		}
+	}
+
+	function focusFirstBlocker() {
+		if (!hasContent) {
+			document.getElementById('post-textarea-0')?.focus();
+			return;
+		}
+		const issue = globalIssues.find((candidate) => candidate.severity === 'error');
+		if (issue) void focusComposerIssue(issue);
+	}
+
+	async function moveToDrafts() {
+		if (!publicationId || isSaving || isSubmitting) return;
+		error = '';
+		success = '';
+		const affectedDateKeys = publicationDateKeys(lastSavedScheduleAt);
+		try {
+			if (getSaveSnapshot() !== lastSavedSnapshot) {
+				const savedID = await saveDraft({ scheduledAt: lastSavedScheduleAt || null });
+				if (!savedID) throw new UserFacingError(m.compose_save_changes_failed());
+			}
+			isSaving = true;
+			await (await sessionFor(selectedWorkspaceId, publicationId)).cancel();
+			lastSavedSnapshot = getSaveSnapshot();
+			success = m.compose_moved_to_drafts();
+			ui.invalidatePublications(
+				{
+					workspaceId: selectedWorkspaceId,
+					scopes: ['activity', 'calendar', 'drafts'],
+					dateKeys: affectedDateKeys,
+					activities: ['draft', 'scheduled']
+				},
+				{ immediate: true }
+			);
+			if (onSuccess) setTimeout(() => onSuccess(), 500);
+		} catch (cause) {
+			error = toUserMessage(cause, m.compose_move_to_drafts_failed());
+			soundPreferences.play('error');
+		} finally {
+			isSaving = false;
+		}
 	}
 
 	async function saveEditedPost(navigateOnSuccess = true): Promise<boolean> {
@@ -4119,7 +3983,7 @@
 			error = m.compose_please_enter_content();
 			return false;
 		}
-		const pasteUploadBlocker = pasteMediaUploadBlocker();
+		const pasteUploadBlocker = composerMedia.pasteMediaUploadBlocker();
 		if (pasteUploadBlocker) {
 			error = pasteUploadBlocker;
 			return false;
@@ -4151,30 +4015,28 @@
 		try {
 			const targetPublicationID = await saveDraft({ scheduledAt: scheduledAt ?? null });
 			if (!targetPublicationID) {
-				throw new Error(error || m.compose_save_publication_failed());
+				throw new UserFacingError(error || m.compose_save_publication_failed());
 			}
 			if (scheduledAt) {
 				try {
 					await (await sessionFor(selectedWorkspaceId, targetPublicationID)).schedule();
 				} catch (scheduleError) {
-					await resolveCapabilities();
-					const readinessFailure = capabilityResolveError
-						? ''
-						: operationReadinessBlocker('publish_scheduled');
+					const resolvedCurrent = await capabilityResolver.resolveCapabilitiesCurrent();
+					const readinessFailure = resolvedCurrent
+						? operationReadinessBlocker('publish_scheduled')
+						: capabilityResolver.capabilityResolveError || m.compose_load_readiness_failed();
 					if (readinessFailure) {
 						const blockingIssue =
 							globalIssues.find((candidate) => candidate.severity === 'error') ?? null;
 						if (blockingIssue) await focusComposerIssue(blockingIssue);
-						throw new Error(readinessFailure);
+						throw new UserFacingError(readinessFailure);
 					}
 					const blockingIssue = await refreshPublicationValidation(targetPublicationID);
 					if (blockingIssue) await focusComposerIssue(blockingIssue);
-					throw new Error(
+					throw new UserFacingError(
 						blockingIssue
-							? m.compose_fix_before_scheduling()
-							: scheduleError instanceof Error
-								? scheduleError.message
-								: m.compose_schedule_failed()
+							? m.compose_fix_before_scheduling({ issue: blockingIssueSummary(blockingIssue) })
+							: toUserMessage(scheduleError, m.compose_schedule_failed())
 					);
 				}
 			}
@@ -4197,7 +4059,7 @@
 			}
 			return true;
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.compose_save_changes_failed();
+			error = toUserMessage(cause, m.compose_save_changes_failed());
 			soundPreferences.play('error');
 			return false;
 		} finally {
@@ -4213,6 +4075,7 @@
 		error = '';
 		success = '';
 		deliveryFeedback = [];
+		publishedNotices = [];
 		deliveryPublicationID = '';
 
 		if (!selectedWorkspaceId) {
@@ -4223,7 +4086,7 @@
 			error = m.compose_please_enter_content();
 			return;
 		}
-		const pasteUploadBlocker = pasteMediaUploadBlocker();
+		const pasteUploadBlocker = composerMedia.pasteMediaUploadBlocker();
 		if (pasteUploadBlocker) {
 			error = pasteUploadBlocker;
 			return;
@@ -4255,8 +4118,10 @@
 						: m.compose_select_date_time();
 				return;
 			}
-			if (new Date(scheduledAt).getTime() <= Date.now()) {
-				error = m.compose_schedule_future();
+			if (!isSchedulableInstant(scheduledAt, effectiveRandomDelayMinutes)) {
+				// Moving to the next slot changes the time on the button; scheduling
+				// waits for another press so the post never goes out at an unseen time.
+				if (!(await advanceStaleSchedule())) error = scheduleTooSoonMessage();
 				return;
 			}
 		}
@@ -4270,24 +4135,30 @@
 					(post) => post.content.trim().length > 0 || post.mediaIds.length > 0
 				);
 				if (validPosts.length < 2) {
-					throw new Error(m.compose_thread_minimum());
+					throw new UserFacingError(m.compose_thread_minimum());
 				}
 			}
-			await resolveCapabilities();
-			if (capabilityResolveError) throw new Error(capabilityResolveError);
+
+			if (!(await capabilityResolver.resolveCapabilitiesCurrent())) {
+				throw new UserFacingError(
+					capabilityResolver.capabilityResolveError || m.compose_load_readiness_failed()
+				);
+			}
 			const readinessBlocker = operationReadinessBlocker(
 				publishNow ? 'publish_immediate' : 'publish_scheduled'
 			);
 			if (readinessBlocker) {
 				issueToFocusAfterSubmit =
 					globalIssues.find((candidate) => candidate.severity === 'error') ?? null;
-				throw new Error(readinessBlocker);
+				throw new UserFacingError(readinessBlocker);
 			}
+
 			const targetPublicationID = await saveDraft({
 				scheduledAt: publishNow ? null : (scheduledAt ?? null)
 			});
+
 			if (!targetPublicationID) {
-				throw new Error(error || m.compose_save_publication_failed());
+				throw new UserFacingError(error || m.compose_save_publication_failed());
 			}
 			let action;
 			try {
@@ -4297,27 +4168,26 @@
 			} catch (actionError) {
 				const blocker = validationIssues.find((issue) => issue.severity === 'error');
 				if (blocker) issueToFocusAfterSubmit = firstValidationIssue();
-				await resolveCapabilities();
-				const readinessFailure = capabilityResolveError
-					? ''
-					: operationReadinessBlocker(publishNow ? 'publish_immediate' : 'publish_scheduled');
+				const resolvedCurrent = await capabilityResolver.resolveCapabilitiesCurrent();
+				const readinessFailure = resolvedCurrent
+					? operationReadinessBlocker(publishNow ? 'publish_immediate' : 'publish_scheduled')
+					: capabilityResolver.capabilityResolveError || m.compose_load_readiness_failed();
 				if (readinessFailure) {
 					issueToFocusAfterSubmit =
 						globalIssues.find((candidate) => candidate.severity === 'error') ?? null;
-					throw new Error(readinessFailure);
+					throw new UserFacingError(readinessFailure);
 				}
 				const blockingIssue = await refreshPublicationValidation(targetPublicationID);
 				issueToFocusAfterSubmit = blockingIssue;
-				throw new Error(
+				throw new UserFacingError(
 					blockingIssue
 						? publishNow
-							? m.compose_fix_before_publishing()
-							: m.compose_fix_before_scheduling()
-						: actionError instanceof Error
-							? actionError.message
-							: publishNow
-								? m.compose_publish_failed()
-								: m.compose_schedule_failed()
+							? m.compose_fix_before_publishing({ issue: blockingIssueSummary(blockingIssue) })
+							: m.compose_fix_before_scheduling({ issue: blockingIssueSummary(blockingIssue) })
+						: toUserMessage(
+								actionError,
+								publishNow ? m.compose_publish_failed() : m.compose_schedule_failed()
+							)
 				);
 			}
 			if (action?.workspace_activated && action.activation_publication_id) {
@@ -4325,6 +4195,14 @@
 			}
 			deliveryPublicationID = action?.publication_id || targetPublicationID;
 			deliveryFeedback = action?.renditions ?? [];
+			publishedNotices = publishNow
+				? destinationNotices(
+						selectedAccountIds,
+						capabilityResolver.resolvedCapabilities,
+						requiredValuesByAccount,
+						'published'
+					)
+				: [];
 
 			if (publishNow) {
 				captureTelemetryEvent('publication publish requested', {
@@ -4361,7 +4239,7 @@
 				setTimeout(() => (success = ''), 3000);
 			}
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.compose_publish_failed();
+			error = toUserMessage(cause, m.compose_publish_failed());
 			soundPreferences.play('error');
 		} finally {
 			isSubmitting = false;
@@ -4384,7 +4262,7 @@
 			deliveryFeedback = action.renditions ?? [];
 			success = m.publication_delivery_retry_queued();
 		} catch (cause: unknown) {
-			error = cause instanceof Error ? cause.message : m.publication_delivery_retry_failed();
+			error = toUserMessage(cause, m.publication_delivery_retry_failed());
 		} finally {
 			retryingDeliveryRenditionID = '';
 		}
@@ -4392,6 +4270,7 @@
 
 	function resetAfterDeliveryFeedback() {
 		deliveryFeedback = [];
+		publishedNotices = [];
 		deliveryPublicationID = '';
 		activationPublicationID = '';
 		if (isEditMode) {
@@ -4421,7 +4300,9 @@
 		if (posts.length <= 1) return;
 		const removedPostKey = posts[index]?.key;
 		if (removedPostKey) {
-			pasteMediaUploadQueue.discardWhere((upload) => upload.target.postKey === removedPostKey);
+			composerMedia.pasteMediaUploadQueue.discardWhere(
+				(upload) => upload.target.postKey === removedPostKey
+			);
 		}
 		posts = posts.filter((_, i) => i !== index);
 		variants = normalizeVariantsMap(variants, posts);
@@ -4458,1024 +4339,14 @@
 	}
 
 	// --------------------------------------------------------------------------
-	// Media
-	// --------------------------------------------------------------------------
-	function pasteMediaTargetForPost(post: PostItem): PasteMediaUploadTarget | null {
-		if (!selectedWorkspaceId) return null;
-		return {
-			workspaceId: selectedWorkspaceId,
-			postKey: post.key,
-			variantAccountId:
-				activeVariantAccountId && activeVariantIsUnsynced ? activeVariantAccountId : null
-		};
-	}
-
-	function pasteMediaUploadsForTarget(target: PasteMediaUploadTarget): PasteMediaUploadItem[] {
-		return pasteMediaUploads.filter(
-			(upload) =>
-				upload.target.workspaceId === target.workspaceId &&
-				upload.target.postKey === target.postKey &&
-				upload.target.variantAccountId === target.variantAccountId
-		);
-	}
-
-	function visiblePasteMediaUploads(post: PostItem): PasteMediaUploadItem[] {
-		const target = pasteMediaTargetForPost(post);
-		return target ? pasteMediaUploadsForTarget(target) : [];
-	}
-
-	function visiblePasteMediaFeedback(post: PostItem): string[] {
-		const target = pasteMediaTargetForPost(post);
-		if (!target || pasteMediaFeedback?.targetKey !== pasteMediaTargetKey(target)) return [];
-		return pasteMediaFeedback.messages;
-	}
-
-	function pastedImageRejectionMessage(reason: PastedImageRejectionReason, file: File): string {
-		switch (reason) {
-			case 'empty':
-				return m.media_upload_empty_file({ name: file.name });
-			case 'too_large':
-				return m.media_upload_file_too_large({ name: file.name });
-			case 'duplicate':
-				return m.media_upload_duplicates();
-			case 'capacity':
-				return m.media_upload_too_many({ maximum: composerMediaLimit });
-		}
-	}
-
-	function mediaIdsForPasteTarget(target: PasteMediaUploadTarget): string[] {
-		const post = posts.find((candidate) => candidate.key === target.postKey);
-		if (!post) return [];
-		if (!target.variantAccountId) return post.mediaIds;
-		return getVariantMediaIds(target.variantAccountId, post.key) ?? post.mediaIds;
-	}
-
-	function pasteMediaTargetIsCurrent(target: PasteMediaUploadTarget): boolean {
-		if (selectedWorkspaceId !== target.workspaceId) return false;
-		if (!posts.some((post) => post.key === target.postKey)) return false;
-		return (
-			!target.variantAccountId ||
-			(selectedAccountIds.includes(target.variantAccountId) &&
-				variants.has(target.variantAccountId))
-		);
-	}
-
-	function setPasteTargetMediaIds(target: PasteMediaUploadTarget, mediaIds: string[]): void {
-		const postIndex = posts.findIndex((post) => post.key === target.postKey);
-		if (postIndex < 0) return;
-		if (mediaIds.length > 0) void startFirstComposition('media');
-		if (target.variantAccountId) {
-			setVariantMediaIds(target.variantAccountId, postIndex, mediaIds);
-		} else {
-			posts = posts.map((post, index) => (index === postIndex ? { ...post, mediaIds } : post));
-		}
-		validationIssues = [];
-		scheduleAutoSave();
-		scheduleCapabilityResolve();
-	}
-
-	function completePastedMediaUpload(
-		upload: PasteMediaUploadItem,
-		result: MediaUploadResult
-	): boolean {
-		if (!pasteMediaTargetIsCurrent(upload.target)) return false;
-		const currentMediaIds = mediaIdsForPasteTarget(upload.target);
-		if (!currentMediaIds.includes(result.id)) {
-			const nextMediaIds = mergeMediaIds(currentMediaIds, [result.id]);
-			if (!nextMediaIds.includes(result.id)) {
-				throw new Error(m.media_upload_too_many({ maximum: composerMediaLimit }));
-			}
-			setPasteTargetMediaIds(upload.target, nextMediaIds);
-		}
-
-		const nextMimeTypes = new SvelteMap(mediaMimeTypes);
-		nextMimeTypes.set(
-			result.id,
-			result.mime_type || upload.file.type || 'application/octet-stream'
-		);
-		mediaMimeTypes = nextMimeTypes;
-		const nextSizes = new SvelteMap(mediaSizes);
-		nextSizes.set(result.id, result.size || upload.file.size);
-		mediaSizes = nextSizes;
-		if (result.alt_text) {
-			mediaAltTexts = new SvelteMap(mediaAltTexts).set(result.id, result.alt_text);
-		}
-		pasteMediaAnnouncement = `${upload.file.name}: ${m.media_upload_complete()}`;
-
-		const post = posts.find((candidate) => candidate.key === upload.target.postKey);
-		const postContext = upload.target.variantAccountId
-			? (getVariantContent(upload.target.variantAccountId, upload.target.postKey) ??
-				post?.content ??
-				'')
-			: (post?.content ?? '');
-		void generateMissingMediaAltText([result.id], postContext);
-		return true;
-	}
-
-	function queueMediaFiles(files: FileList | File[], targetPostIndex = activePostIndex): void {
-		if (!selectedWorkspaceId || isSubmitting) return;
-		const targetPost = posts[targetPostIndex];
-		if (!targetPost || getEditorMediaIdsForPost(targetPost).length >= composerMediaLimit) return;
-		const pasteTarget = pasteMediaTargetForPost(targetPost);
-		if (pasteTarget && pasteMediaUploadsForTarget(pasteTarget).length > 0) return;
-		mediaPickerPostIndex = targetPostIndex;
-		mediaPickerInitialMode = 'upload';
-		mediaPickerMemeIdea = '';
-		mediaPickerMemeCandidate = undefined;
-		mediaPickerMemePreview = '';
-		mediaPickerInitialFiles = Array.from(files).slice(
-			0,
-			Math.max(0, composerMediaLimit - getEditorMediaIdsForPost(targetPost).length)
-		);
-		mediaPickerOpen = true;
-	}
-
-	function handlePaste(e: ClipboardEvent, postIndex: number = activePostIndex) {
-		const items = e.clipboardData?.items;
-		const post = posts[postIndex];
-		if (
-			!items ||
-			!post ||
-			!selectedWorkspaceId ||
-			isSubmitting ||
-			(activeVariantAccountId !== null && !activeVariantIsUnsynced)
-		) {
-			return;
-		}
-
-		const target = pasteMediaTargetForPost(post);
-		if (!target) return;
-		const targetUploads = pasteMediaUploadsForTarget(target);
-		const capacity = availablePasteMediaSlots(
-			mediaIdsForPasteTarget(target).length,
-			targetUploads.length,
-			composerMediaLimit
-		);
-		const selection = selectPastedImageFiles(
-			Array.from(items),
-			capacity,
-			targetUploads.map((upload) => pastedImageFileSignature(upload.file))
-		);
-		if (selection.hasImageFiles && selection.rejected.length > 0) {
-			pasteMediaFeedback = {
-				targetKey: pasteMediaTargetKey(target),
-				messages: uniqueIssueMessages(
-					selection.rejected.map(({ file, reason }) => pastedImageRejectionMessage(reason, file))
-				)
-			};
-		} else if (
-			selection.hasImageFiles &&
-			pasteMediaFeedback?.targetKey === pasteMediaTargetKey(target)
-		) {
-			pasteMediaFeedback = null;
-		}
-		if (selection.accepted.length === 0) return;
-
-		e.preventDefault();
-		error = '';
-		pasteMediaAnnouncement = '';
-		pasteMediaUploadQueue.enqueue(selection.accepted, target);
-	}
-
-	function handleDragOver(e: DragEvent) {
-		e.preventDefault();
-		isDraggingFile = true;
-	}
-
-	function handleDragLeave(e: DragEvent) {
-		e.preventDefault();
-		isDraggingFile = false;
-	}
-
-	function handleDrop(e: DragEvent, postIndex: number = activePostIndex) {
-		e.preventDefault();
-		isDraggingFile = false;
-		const files = e.dataTransfer?.files;
-		if (files && files.length > 0) {
-			queueMediaFiles(files, postIndex);
-		}
-	}
-
-	function removeMedia(postIndex: number, mediaIndex: number) {
-		const post = posts[postIndex];
-		if (!post) return;
-		const mediaIds = getEditorMediaIdsForPost(post);
-		const mediaId = mediaIds[mediaIndex];
-		if (activeVariantAccountId && activeVariantIsUnsynced) {
-			setVariantMediaIds(
-				activeVariantAccountId,
-				postIndex,
-				mediaIds.filter((_, mi) => mi !== mediaIndex)
-			);
-		} else {
-			posts = posts.map((p, i) =>
-				i === postIndex ? { ...p, mediaIds: p.mediaIds.filter((_, mi) => mi !== mediaIndex) } : p
-			);
-		}
-		if (mediaId) {
-			captionRequests.get(mediaId)?.abort();
-			captionRequests.delete(mediaId);
-			captioningMediaIds.delete(mediaId);
-			failedCaptionMediaIds.delete(mediaId);
-			suppressedCaptionMediaIds.delete(mediaId);
-			captionPostContexts.delete(mediaId);
-			const newAlts = new SvelteMap(mediaAltTexts);
-			newAlts.delete(mediaId);
-			mediaAltTexts = newAlts;
-			const newMimeTypes = new SvelteMap(mediaMimeTypes);
-			newMimeTypes.delete(mediaId);
-			mediaMimeTypes = newMimeTypes;
-			const newSizes = new SvelteMap(mediaSizes);
-			newSizes.delete(mediaId);
-			mediaSizes = newSizes;
-		}
-		scheduleAutoSave();
-	}
-
-	function addMediaToPost(postIndex: number, mediaId: string) {
-		const post = posts[postIndex];
-		if (!post) return;
-		if (activeVariantAccountId && activeVariantIsUnsynced) {
-			setVariantMediaIds(activeVariantAccountId, postIndex, [
-				...getEditorMediaIdsForPost(post),
-				mediaId
-			]);
-			return;
-		}
-		posts = posts.map((p, i) =>
-			i === postIndex ? { ...p, mediaIds: [...p.mediaIds, mediaId] } : p
-		);
-	}
-
-	function setVariantMediaIds(accountId: string, index: number, mediaIds: string[]) {
-		const postKey = posts[index]?.key;
-		if (!postKey) return;
-		const newVariants = new SvelteMap(variants);
-		const current = {
-			...normalizeVariantRecord(newVariants.get(accountId), posts),
-			[postKey]: {
-				...(normalizeVariantRecord(newVariants.get(accountId), posts)[postKey] ?? {
-					content: posts[index].content,
-					mediaIds: [...posts[index].mediaIds]
-				}),
-				mediaIds,
-				mediaInherited: false
-			}
-		};
-		newVariants.set(accountId, current);
-		variants = newVariants;
-	}
-
-	function mediaAltTextForAccount(mediaId: string, accountId: string): string {
-		const override = mediaSettingsByAccount[mediaId]?.[accountId]?.alt_text;
-		return parseComposerSettingOptionalString(override) ?? mediaAltTexts.get(mediaId) ?? '';
-	}
-
-	function setMediaAltText(mediaId: string, alt: string) {
-		captionRequests.get(mediaId)?.abort();
-		suppressedCaptionMediaIds.add(mediaId);
-		failedCaptionMediaIds.delete(mediaId);
-		if (activeVariantAccountId) {
-			mediaSettingsByAccount = {
-				...mediaSettingsByAccount,
-				[mediaId]: {
-					...mediaSettingsByAccount[mediaId],
-					[activeVariantAccountId]: {
-						...mediaSettingsByAccount[mediaId]?.[activeVariantAccountId],
-						alt_text: alt.trim()
-					}
-				}
-			};
-			scheduleAutoSave();
-			return;
-		}
-		mediaAltTexts = new SvelteMap(mediaAltTexts).set(mediaId, alt.trim());
-		scheduleAutoSave();
-	}
-
-	// --------------------------------------------------------------------------
-	// AI post builder
-	// --------------------------------------------------------------------------
-	function aiBuildStorageKey(workspaceID: string): string {
-		return `openpost:publication-build:${workspaceID}`;
-	}
-
-	function composerAISnapshot(): string {
-		return composerBuildFingerprint({
-			posts,
-			variants,
-			linkUrl,
-			accountIds: selectedAccountIds,
-			requestedOutputProfiles,
-			formatLockedByAccount
-		});
-	}
-
-	function selectedAIPlatforms(): string[] {
-		return [...new Set(selectedAccounts.map((account) => getPlatformKey(account.platform)))];
-	}
-
-	function selectedAIAssets(): NonNullable<PublicationBuildRequest['assets']> {
-		return [...new Set(posts.flatMap((post) => post.mediaIds))].slice(0, 10).map((mediaID) => ({
-			media_id: mediaID,
-			role: 'context' as const,
-			may_publish: true
-		}));
-	}
-
-	function parsedAIContextURLs(): string[] {
-		return [
-			...new Set(
-				aiContextURLs
-					.split(/\s+/)
-					.map((value) => value.trim())
-					.filter(Boolean)
-			)
-		].slice(0, 10);
-	}
-
-	function publicationBuildRequest(
-		idea: string,
-		angle?: PublicationBuildAngle
-	): PublicationBuildRequest {
-		const buildDirection = angle?.build_direction;
-		const request: PublicationBuildRequest = {
-			workspace_id: selectedWorkspaceId,
-			idea,
-			account_ids: [...selectedAccountIds],
-			direction: {
-				outcome: aiObjective.trim() || buildDirection?.outcome,
-				audience: buildDirection?.audience,
-				angle: buildDirection?.angle,
-				tone_adjustment: aiChangeRequest.trim() || undefined,
-				media_preference: buildDirection?.media_preference
-			},
-			destination_policy: 'require_all'
-		};
-		if (selectedSocialSetId) request.social_set_id = selectedSocialSetId;
-		if (aiVoiceProfileID) request.voice_profile_id = aiVoiceProfileID;
-		const contextURLs = parsedAIContextURLs();
-		if (contextURLs.length > 0) request.context_urls = contextURLs;
-		const privateContextNotes = repurposePrivateContextNotes.trim();
-		const contextNotes = [privateContextNotes, aiContextNotes.trim()].filter(Boolean).join('\n\n');
-		if (contextNotes) {
-			request.context_notes = contextNotes;
-			request.context_may_publish = privateContextNotes ? false : aiContextMayPublish;
-		}
-		const assets = selectedAIAssets();
-		if (assets.length > 0) request.assets = assets;
-		return request;
-	}
-
-	async function loadAIWorkspaceVoice(workspaceID: string): Promise<void> {
-		if (!workspaceID) return;
-		aiVoiceRequestController?.abort();
-		const controller = new AbortController();
-		aiVoiceRequestController = controller;
-		if (workspaceID === selectedWorkspaceId) {
-			aiVoiceName = m.compose_ai_default_voice();
-			aiVoiceProfileID = '';
-		}
-		try {
-			const profiles = await queryVoiceProfiles(workspaceID, controller.signal);
-			if (workspaceID !== selectedWorkspaceId) return;
-			const profile = profiles.find((candidate) => candidate.is_default) ?? profiles[0];
-			if (profile) {
-				aiVoiceName = profile.name;
-				aiVoiceProfileID = profile.id;
-			}
-		} catch (cause) {
-			if (cause instanceof DOMException && cause.name === 'AbortError') return;
-			if (workspaceID !== selectedWorkspaceId) return;
-			aiVoiceName = m.compose_ai_default_voice();
-			aiVoiceProfileID = '';
-		} finally {
-			if (aiVoiceRequestController === controller) aiVoiceRequestController = null;
-		}
-	}
-
-	async function loadPublicationOpportunities(findMore = false): Promise<void> {
-		if (!selectedWorkspaceId || selectedAIPlatforms().length === 0) return;
-		aiBuildCreateRejected = false;
-		aiRequestController?.abort();
-		const controller = new AbortController();
-		aiRequestController = controller;
-		if (aiOpportunitySlowTimer) clearTimeout(aiOpportunitySlowTimer);
-		aiOpportunitySlow = false;
-		aiOpportunitySlowTimer = setTimeout(() => {
-			if (aiRequestController === controller) aiOpportunitySlow = true;
-		}, AI_OPPORTUNITY_SLOW_DELAY_MS);
-		if (findMore) aiFindingMore = true;
-		else aiOpportunityLoading = true;
-		postBuilderError = '';
-		try {
-			const result = await discoverPublicationOpportunities(
-				{
-					workspace_id: selectedWorkspaceId,
-					focus: aiIdeationBrief.trim() || undefined,
-					voice_profile_id: aiVoiceProfileID || undefined,
-					platforms: selectedAIPlatforms().slice(0, 5),
-					limit: 4
-				},
-				controller.signal
-			);
-			aiOpportunities = findMore
-				? [
-						...aiOpportunities,
-						...result.opportunities.filter(
-							(candidate) => !aiOpportunities.some((current) => current.id === candidate.id)
-						)
-					].slice(0, 12)
-				: result.opportunities;
-		} catch (cause) {
-			if (cause instanceof DOMException && cause.name === 'AbortError') return;
-			postBuilderError =
-				cause instanceof Error && cause.message ? cause.message : m.compose_ai_find_ideas_failed();
-		} finally {
-			if (aiRequestController === controller) {
-				if (aiOpportunitySlowTimer) clearTimeout(aiOpportunitySlowTimer);
-				aiOpportunitySlowTimer = null;
-				aiOpportunitySlow = false;
-				aiOpportunityLoading = false;
-				aiFindingMore = false;
-			}
-		}
-	}
-
-	async function discoverPublicationIdeas(): Promise<void> {
-		aiWorkspaceStep = 'opportunities';
-		aiSelectedOpportunityID = '';
-		aiGenerationIdea = '';
-		await loadPublicationOpportunities();
-	}
-
-	async function loadPublicationAngles(idea: string): Promise<void> {
-		aiBuildCreateRejected = false;
-		aiRequestController?.abort();
-		aiRequestController = new AbortController();
-		buildingPost = true;
-		postBuilderError = '';
-		aiWorkspaceStep = 'angles';
-		aiAngles = [];
-		aiSelectedAngleID = '';
-		try {
-			const result = await planPublicationAngles(
-				publicationBuildRequest(idea),
-				aiRequestController.signal
-			);
-			aiAngles = result.angles;
-			const selectedAngle = result.angles.find((angle) => angle.id === 'recommended');
-			aiSelectedAngleID = selectedAngle?.id ?? '';
-			aiObjective = selectedAngle?.objective ?? '';
-		} catch (cause) {
-			if (cause instanceof DOMException && cause.name === 'AbortError') return;
-			postBuilderError =
-				cause instanceof Error && cause.message ? cause.message : m.compose_ai_plan_angles_failed();
-		} finally {
-			buildingPost = false;
-		}
-	}
-
-	function selectPublicationOpportunity(opportunity: AIOpportunity): void {
-		const selected = aiOpportunities.find((candidate) => candidate.id === opportunity.id);
-		if (!selected) return;
-		aiSelectedOpportunityID = selected.id;
-		aiGenerationIdea = [selected.title, selected.hook, selected.why_now]
-			.filter(Boolean)
-			.join('\n\n');
-	}
-
-	async function continuePublicationOpportunity(): Promise<void> {
-		if (!aiSelectedOpportunityID || !aiGenerationIdea.trim()) return;
-		await loadPublicationAngles(aiGenerationIdea);
-	}
-
-	async function buildPostWithAI() {
-		if (buildingPost || isThread || activeVariantAccountId) return;
-		const sourcePost = posts[0];
-		if (!selectedWorkspaceId || selectedAccountIds.length === 0) {
-			postBuilderError = m.compose_ai_destinations_required();
-			return;
-		}
-		if (!sourcePost || hasPendingPasteMediaUploads) {
-			postBuilderError = hasPendingPasteMediaUploads
-				? pasteMediaUploadBlocker()
-				: m.compose_ai_build_failed();
-			return;
-		}
-
-		const workspaceID = selectedWorkspaceId;
-		repurposeReviewActive = false;
-		aiWorkspaceOpen = true;
-		aiWorkspaceEntry = sourcePost.content.trim() ? 'build' : 'ideate';
-		aiWorkspaceStep = aiWorkspaceEntry === 'build' ? 'angles' : 'brief';
-		aiGenerationIdea = sourcePost.content.trim();
-		if (aiWorkspaceEntry === 'ideate') aiIdeationBrief = '';
-		aiSelectedOpportunityID = '';
-		aiSelectedAngleID = '';
-		aiAngles = [];
-		aiBuildCreateRejected = false;
-		postBuilderError = '';
-		if (aiWorkspaceEntry === 'build') buildingPost = true;
-		else aiOpportunityLoading = false;
-		await loadAIWorkspaceVoice(workspaceID);
-		if (workspaceID !== selectedWorkspaceId) return;
-		if (aiWorkspaceEntry === 'build') {
-			await loadPublicationAngles(aiGenerationIdea);
-		}
-	}
-
-	function persistActivePublicationBuild(
-		build: PublicationBuild,
-		publicationID = aiBuildPublicationID,
-		baseline = aiGenerationBaseline
-	): void {
-		if (!publicationID) return;
-		localStorage.setItem(
-			aiBuildStorageKey(build.workspace_id),
-			JSON.stringify({ id: build.id, publication_id: publicationID, baseline })
-		);
-	}
-
-	function clearActivePublicationBuild(): void {
-		if (selectedWorkspaceId) localStorage.removeItem(aiBuildStorageKey(selectedWorkspaceId));
-		if (aiPollTimer) clearTimeout(aiPollTimer);
-		aiPollTimer = null;
-		aiBuildPublicationID = '';
-		aiActiveBuild = null;
-	}
-
-	async function ensureAIBuildPublicationID(workspaceID: string): Promise<string | null> {
-		if (publicationId) return publicationId;
-		const savedPublicationID = await saveDraft({ allowEmpty: true });
-		if (savedPublicationID) return savedPublicationID;
-		if (selectedWorkspaceId !== workspaceID) return null;
-		postBuilderError = error || m.compose_save_draft_failed();
-		return null;
-	}
-
-	async function startSelectedPublicationBuild(): Promise<void> {
-		if (buildingPost) return;
-		const angle = aiAngles.find((candidate) => candidate.id === aiSelectedAngleID);
-		if (!angle || !aiGenerationIdea.trim()) return;
-		const buildWorkspaceID = selectedWorkspaceId;
-		buildingPost = true;
-		postBuilderError = '';
-		aiBuildCreateRejected = false;
-		aiApplyPending = false;
-		aiPendingResult = null;
-		const buildPublicationID = await ensureAIBuildPublicationID(buildWorkspaceID);
-		if (!buildPublicationID) {
-			if (selectedWorkspaceId === buildWorkspaceID) {
-				buildingPost = false;
-				aiBuildCreateRejected = true;
-			}
-			return;
-		}
-		if (selectedWorkspaceId !== buildWorkspaceID) return;
-		const buildBaseline = composerAISnapshot();
-		try {
-			const build = await createPublicationBuild(
-				publicationBuildRequest(aiGenerationIdea, angle),
-				`composer-${crypto.randomUUID()}`
-			);
-			if (
-				build.workspace_id !== buildWorkspaceID ||
-				selectedWorkspaceId !== buildWorkspaceID ||
-				publicationId !== buildPublicationID
-			) {
-				return;
-			}
-			aiWorkspaceStep = 'generating';
-			aiBuildPublicationID = buildPublicationID;
-			aiGenerationBaseline = buildBaseline;
-			aiActiveBuild = build;
-			persistActivePublicationBuild(build, buildPublicationID, buildBaseline);
-			await handlePublicationBuildState(build);
-		} catch (cause) {
-			if (selectedWorkspaceId !== buildWorkspaceID || publicationId !== buildPublicationID) {
-				return;
-			}
-			buildingPost = false;
-			aiWorkspaceStep = 'angles';
-			aiBuildCreateRejected = true;
-			aiBuildPublicationID = '';
-			aiActiveBuild = null;
-			postBuilderError =
-				cause instanceof Error && cause.message ? cause.message : m.compose_ai_build_failed();
-			soundPreferences.play('error');
-		}
-	}
-
-	async function pollPublicationBuild(id: string): Promise<void> {
-		if (aiPollTimer) clearTimeout(aiPollTimer);
-		aiPollTimer = setTimeout(async () => {
-			try {
-				await handlePublicationBuildState(await getPublicationBuild(id));
-			} catch (cause) {
-				buildingPost = false;
-				postBuilderError =
-					cause instanceof Error && cause.message
-						? cause.message
-						: m.compose_ai_check_build_failed();
-			}
-		}, 1200);
-	}
-
-	async function handlePublicationBuildState(build: PublicationBuild): Promise<void> {
-		if (
-			build.workspace_id !== selectedWorkspaceId ||
-			!aiBuildPublicationID ||
-			aiBuildPublicationID !== publicationId
-		) {
-			return;
-		}
-		aiActiveBuild = build;
-		if (build.state === 'queued' || build.state === 'building') {
-			buildingPost = true;
-			persistActivePublicationBuild(build);
-			await pollPublicationBuild(build.id);
-			return;
-		}
-		buildingPost = false;
-		if (build.state === 'ready' && build.result) {
-			aiPendingResult = build.result;
-			if (aiGenerationBaseline && composerAISnapshot() !== aiGenerationBaseline) {
-				aiApplyPending = true;
-				aiWorkspaceOpen = true;
-				aiWorkspaceStep = 'generating';
-				return;
-			}
-			applyReadyPublicationBuild();
-			return;
-		}
-		if (build.state === 'failed') {
-			postBuilderError = build.error_message || m.compose_ai_build_failed();
-			soundPreferences.play('error');
-			return;
-		}
-		if (build.state === 'cancelled') {
-			clearActivePublicationBuild();
-			aiWorkspaceOpen = false;
-		}
-	}
-
-	function captureAIComposerCheckpoint(): AIComposerCheckpoint {
-		return {
-			posts: posts.map((post) => ({ ...post, mediaIds: [...post.mediaIds] })),
-			variants: Array.from(variants.entries()).map(([accountID, record]) => [
-				accountID,
-				structuredClone(record)
-			]),
-			linkUrl,
-			requestedOutputProfiles: { ...requestedOutputProfiles },
-			formatLockedByAccount: { ...formatLockedByAccount },
-			strategies: structuredClone(aiAppliedStrategies)
-		};
-	}
-
-	function restoreAIComposerCheckpoint(checkpoint: AIComposerCheckpoint): void {
-		posts = checkpoint.posts.map((post) => ({ ...post, mediaIds: [...post.mediaIds] }));
-		variants = new SvelteMap(
-			checkpoint.variants.map(([accountID, record]) => [accountID, structuredClone(record)])
-		);
-		linkUrl = checkpoint.linkUrl;
-		requestedOutputProfiles = { ...checkpoint.requestedOutputProfiles };
-		formatLockedByAccount = { ...checkpoint.formatLockedByAccount };
-		aiAppliedStrategies = structuredClone(checkpoint.strategies);
-		aiAppliedResult = null;
-		aiMemeCandidates = [];
-		aiMemeError = '';
-		postBuilderError = '';
-		activePostIndex = 0;
-		activeVariantAccountId = null;
-		void resolveCapabilities();
-		scheduleAutoSave();
-	}
-
-	function applyReadyPublicationBuild(): void {
-		const result = aiPendingResult;
-		const sourcePost = posts[0];
-		if (!result || !sourcePost) return;
-		const checkpoint = captureAIComposerCheckpoint();
-		if (!generationUndo) generationUndo = checkpoint;
-		latestGenerationUndo = checkpoint;
-		const applied = applyPublicationBuildResult(result, sourcePost);
-		posts = applied.posts;
-		variants = new SvelteMap(Object.entries(applied.variants));
-		requestedOutputProfiles = {
-			...requestedOutputProfiles,
-			...applied.requestedOutputProfiles
-		};
-		formatLockedByAccount = { ...formatLockedByAccount, ...applied.formatLockedByAccount };
-		activePostIndex = 0;
-		activeVariantAccountId = null;
-		linkUrl = firstComposerURL(posts[0]?.content ?? '');
-		aiAppliedResult = result;
-		aiAppliedStrategies = result.destinations.map((destination) => ({
-			account_id: destination.account_id,
-			platform: destination.platform,
-			objective: destination.objective,
-			archetype: destination.archetype,
-			media: structuredClone(destination.media),
-			warnings: destination.warnings ? [...destination.warnings] : undefined
-		}));
-		aiApplyPending = false;
-		aiPendingResult = null;
-		aiWorkspaceOpen = false;
-		clearActivePublicationBuild();
-		postBuilderError = (result.skipped ?? [])
-			.map((destination) => `${getPlatformName(destination.platform)}: ${destination.reason}`)
-			.join(' ');
-		void loadAIMemeRecommendations(result);
-		void startFirstComposition('text');
-		void resolveCapabilities();
-		soundPreferences.play('success');
-		scheduleAutoSave();
-	}
-
-	function aiMemeRecipe(candidate: AIMemeRecommendationCandidate) {
-		return {
-			workspaceId: selectedWorkspaceId,
-			templateId: candidate.suggestion.template_id,
-			captions: candidate.suggestion.caption_lines,
-			overlayMediaIds: [],
-			format: 'png' as const,
-			altText: candidate.suggestion.alt_text
-		};
-	}
-
-	async function previewAIMemeCandidate(
-		candidate: AIMemeRecommendationCandidate,
-		generation = aiMemeRequestGeneration,
-		workspaceID = aiMemeWorkspaceID
-	): Promise<void> {
-		if (generation !== aiMemeRequestGeneration || workspaceID !== selectedWorkspaceId) return;
-		aiMemeCandidates = aiMemeCandidates.map((current) =>
-			current.id === candidate.id ? { ...current, previewState: 'loading' } : current
-		);
-		try {
-			const preview = await previewMeme(aiMemeRecipe(candidate));
-			if (generation !== aiMemeRequestGeneration || workspaceID !== selectedWorkspaceId) return;
-			aiMemeCandidates = aiMemeCandidates.map((current) =>
-				current.id === candidate.id
-					? { ...current, previewUrl: memePreviewDataURL(preview), previewState: 'ready' }
-					: current
-			);
-		} catch {
-			if (generation !== aiMemeRequestGeneration || workspaceID !== selectedWorkspaceId) return;
-			aiMemeCandidates = aiMemeCandidates.map((current) =>
-				current.id === candidate.id ? { ...current, previewState: 'failed' } : current
-			);
-		}
-	}
-
-	async function loadAIMemeRecommendations(result: PublicationBuildResult): Promise<void> {
-		const generation = ++aiMemeRequestGeneration;
-		const workspaceID = selectedWorkspaceId;
-		const memeDestinations = result.destinations.filter(
-			(destination) => destination.media.treatment === 'meme'
-		);
-		aiMemeCandidates = [];
-		aiMemeTargetAccountIDs = [];
-		aiMemeWorkspaceID = '';
-		aiMemeError = '';
-		if (memeDestinations.length === 0) {
-			return;
-		}
-		const targetAccountIDs = memeDestinations.map((destination) => destination.account_id);
-		aiMemeTargetAccountIDs = targetAccountIDs;
-		aiMemeWorkspaceID = workspaceID;
-		try {
-			const suggestions = await suggestMemes({
-				workspaceId: workspaceID,
-				idea: [result.direction.angle, memeDestinations[0]?.media.brief]
-					.filter(Boolean)
-					.join('\n\n'),
-				tone: 'balanced',
-				language: getLocaleTag(),
-				count: 3
-			});
-			if (generation !== aiMemeRequestGeneration || workspaceID !== selectedWorkspaceId) return;
-			aiMemeCandidates = suggestions.candidates.slice(0, 3).map((suggestion, index) => ({
-				id: `${suggestion.template_id}:${index}`,
-				suggestion,
-				previewState: 'loading'
-			}));
-			aiMemeSelectedID = aiMemeCandidates[0]?.id ?? '';
-			for (let index = 0; index < aiMemeCandidates.length; index += 2) {
-				await Promise.all(
-					aiMemeCandidates
-						.slice(index, index + 2)
-						.map((candidate) => previewAIMemeCandidate(candidate, generation, workspaceID))
-				);
-			}
-		} catch (cause) {
-			if (generation !== aiMemeRequestGeneration || workspaceID !== selectedWorkspaceId) return;
-			aiMemeError = cause instanceof Error ? cause.message : m.compose_ai_meme_unavailable();
-		}
-	}
-
-	function canAttachAIMemeToTargets(
-		targetAccountIDs = aiMemeTargetAccountIDs,
-		workspaceID = aiMemeWorkspaceID,
-		mediaID = ''
-	): boolean {
-		aiMemeError = '';
-		const post = posts[0];
-		if (
-			!post ||
-			targetAccountIDs.length === 0 ||
-			workspaceID !== selectedWorkspaceId ||
-			targetAccountIDs.some((accountID) => !selectedAccountIds.includes(accountID))
-		) {
-			aiMemeError = aiMemeCopy.actionFailed;
-			return false;
-		}
-		for (const accountID of targetAccountIDs) {
-			const record = normalizeVariantRecord(variants.get(accountID), posts);
-			const current = record[post.key];
-			const currentMediaIDs = current?.mediaInherited === false ? current.mediaIds : post.mediaIds;
-			if (!currentMediaIDs.includes(mediaID) && currentMediaIDs.length >= composerMediaLimit) {
-				const account = accounts.find((candidate) => candidate.id === accountID);
-				aiMemeError = m.compose_ai_meme_remove_media({
-					account: account ? accountContextLabel(account) : m.compose_ai_this_destination()
-				});
-				return false;
-			}
-		}
-		return true;
-	}
-
-	async function attachAIMemeToTargets(
-		mediaID: string,
-		targetAccountIDs = aiMemeTargetAccountIDs,
-		workspaceID = aiMemeWorkspaceID
-	): Promise<boolean> {
-		if (!mediaID || !canAttachAIMemeToTargets(targetAccountIDs, workspaceID, mediaID)) return false;
-		const post = posts[0];
-		if (!post) return false;
-		const nextVariants = new SvelteMap(variants);
-		for (const accountID of targetAccountIDs) {
-			const record = normalizeVariantRecord(nextVariants.get(accountID), posts);
-			const current = record[post.key];
-			const currentMediaIDs = current?.mediaInherited === false ? current.mediaIds : post.mediaIds;
-			record[post.key] = {
-				...current,
-				mediaIds: [...new Set([...currentMediaIDs, mediaID])],
-				mediaInherited: false
-			};
-			nextVariants.set(accountID, record);
-		}
-		variants = nextVariants;
-		await hydrateMediaMetadata(selectedWorkspaceId, [mediaID], true);
-		void generateMissingMediaAltText([mediaID], post.content);
-		scheduleAutoSave();
-		return true;
-	}
-
-	async function useAIMeme(candidate: AIMemeRecommendationCandidate): Promise<void> {
-		const generation = aiMemeRequestGeneration;
-		const workspaceID = aiMemeWorkspaceID;
-		const targetAccountIDs = [...aiMemeTargetAccountIDs];
-		if (!canAttachAIMemeToTargets(targetAccountIDs, workspaceID)) return;
-		const rendered = await renderMeme(aiMemeRecipe(candidate));
-		if (generation !== aiMemeRequestGeneration || workspaceID !== selectedWorkspaceId) return;
-		if (!(await attachAIMemeToTargets(rendered.media.id, targetAccountIDs, workspaceID))) return;
-		aiMemeCandidates = [];
-		soundPreferences.play('success');
-	}
-
-	function editAIMeme(candidate: AIMemeRecommendationCandidate): void {
-		if (!canAttachAIMemeToTargets(aiMemeTargetAccountIDs, aiMemeWorkspaceID)) return;
-		mediaPickerPostIndex = 0;
-		mediaPickerInitialFiles = [];
-		mediaPickerInitialMode = 'meme';
-		mediaPickerMemeIdea = aiGenerationIdea;
-		mediaPickerMemeCandidate = candidate.suggestion;
-		mediaPickerMemePreview = candidate.previewUrl ?? '';
-		mediaPickerMemeTargetAccountIDs = [...aiMemeTargetAccountIDs];
-		mediaPickerMemeRequestGeneration = aiMemeRequestGeneration;
-		mediaPickerOpen = true;
-	}
-
-	function keepCurrentComposerEdits(): void {
-		aiApplyPending = false;
-		aiPendingResult = null;
-		aiWorkspaceOpen = false;
-		clearActivePublicationBuild();
-	}
-
-	async function cancelActivePublicationBuild(): Promise<void> {
-		if (!aiActiveBuild) return;
-		aiCancelling = true;
-		try {
-			await handlePublicationBuildState(await cancelPublicationBuild(aiActiveBuild.id));
-		} catch (cause) {
-			postBuilderError =
-				cause instanceof Error ? cause.message : m.compose_ai_cancel_build_failed();
-		} finally {
-			aiCancelling = false;
-		}
-	}
-
-	async function retryActivePublicationBuild(): Promise<void> {
-		if (!aiActiveBuild) return;
-		postBuilderError = '';
-		buildingPost = true;
-		try {
-			await handlePublicationBuildState(await retryPublicationBuild(aiActiveBuild.id));
-		} catch (cause) {
-			buildingPost = false;
-			postBuilderError = cause instanceof Error ? cause.message : m.compose_ai_build_failed();
-		}
-	}
-
-	async function restoreActivePublicationBuild(): Promise<void> {
-		if (!selectedWorkspaceId) return;
-		const saved = localStorage.getItem(aiBuildStorageKey(selectedWorkspaceId));
-		if (!saved) return;
-		try {
-			const parsed = z
-				.object({
-					id: z.string().min(1),
-					publication_id: z.string().min(1),
-					baseline: z.string().optional()
-				})
-				.safeParse(JSON.parse(saved));
-			if (!parsed.success) {
-				localStorage.removeItem(aiBuildStorageKey(selectedWorkspaceId));
-				return;
-			}
-			if (parsed.data.publication_id !== publicationId) return;
-			aiBuildPublicationID = parsed.data.publication_id;
-			aiGenerationBaseline = parsed.data.baseline ?? '';
-			aiWorkspaceEntry = posts[0]?.content.trim() ? 'build' : 'ideate';
-			aiWorkspaceStep = 'generating';
-			aiWorkspaceOpen = true;
-			await handlePublicationBuildState(await getPublicationBuild(parsed.data.id));
-		} catch {
-			clearActivePublicationBuild();
-		}
-	}
-
-	function restoreIdea() {
-		if (!generationUndo) return;
-		restoreAIComposerCheckpoint(generationUndo);
-		generationUndo = null;
-		latestGenerationUndo = null;
-	}
-
-	function undoLatestGenerationApply() {
-		if (!latestGenerationUndo) return;
-		const restoresOriginalIdea = latestGenerationUndo === generationUndo;
-		restoreAIComposerCheckpoint(latestGenerationUndo);
-		latestGenerationUndo = null;
-		if (restoresOriginalIdea) generationUndo = null;
-	}
-
-	function convertGeneratedThreadToPost(): void {
-		if (!generationUndo || posts.length < 2) return;
-		if (posts.slice(1).some((post) => post.poll)) {
-			error = m.compose_poll_join_conflict();
-			return;
-		}
-		const source = posts[0];
-		const joinedSource: PostItem = {
-			...source,
-			content: posts
-				.map((post) => post.content.trim())
-				.filter(Boolean)
-				.join('\n\n'),
-			mediaIds: [...new Set(posts.flatMap((post) => post.mediaIds))]
-		};
-		const nextVariants = new SvelteMap<string, Record<string, VariantPost>>();
-		for (const [accountID, record] of variants.entries()) {
-			const values = posts.map((post) => record[post.key]).filter(Boolean);
-			nextVariants.set(accountID, {
-				[joinedSource.key]: {
-					content: values
-						.map((value) => value.content.trim())
-						.filter(Boolean)
-						.join('\n\n'),
-					mediaIds: [...new Set(values.flatMap((value) => value.mediaIds))],
-					contentInherited: false,
-					mediaInherited: values.every((value) => value.mediaInherited)
-				}
-			});
-		}
-		posts = [joinedSource];
-		variants = nextVariants;
-		activePostIndex = 0;
-		linkUrl = firstComposerURL(joinedSource.content);
-		void resolveCapabilities();
-		scheduleAutoSave();
-	}
-
-	// --------------------------------------------------------------------------
 	// Variants
 	// --------------------------------------------------------------------------
-	function handleVariantChange(accountId: string, index: number, value: string) {
+	function handleVariantChange(
+		accountId: string,
+		index: number,
+		value: string,
+		mentions?: MentionMetadata
+	) {
 		const newVariants = new SvelteMap(variants);
 		const postKey = posts[index]?.key;
 		if (!postKey) return;
@@ -5487,6 +4358,13 @@
 					mediaIds: [...posts[index].mediaIds]
 				}),
 				content: value,
+				mentions:
+					mentions ??
+					remapMentionMetadata(
+						getVariantContent(accountId, postKey) ?? posts[index].content,
+						value,
+						normalizeVariantRecord(newVariants.get(accountId), posts)[postKey]?.mentions
+					),
 				contentInherited: false
 			}
 		};
@@ -5497,7 +4375,7 @@
 
 	function activateVariantTab(accountId: string | null) {
 		activeVariantAccountId = accountId;
-		previewMediaOpen = false;
+		composerMedia.previewMediaOpen = false;
 		previewPollEditingKeys.clear();
 	}
 
@@ -5525,6 +4403,7 @@
 			variant.mediaIds = [...(getVariantMediaIds(accountId, post.key) ?? post.mediaIds)];
 			variant.contentInherited = false;
 			variant.mediaInherited = false;
+			composerMedia.snapshotAccountMediaAltTexts(accountId, variant.mediaIds);
 		}
 		variants = new SvelteMap(variants).set(accountId, record);
 		scheduleAutoSave();
@@ -5532,13 +4411,19 @@
 
 	function restoreSharedContent(account: SocialAccount) {
 		const key = nativeDescriptionKey(account);
-		if (key) updateAccountSetting(account, key, '');
+		if (key) {
+			captionMentionsByAccount = { ...captionMentionsByAccount, [account.id]: null };
+			updateAccountSetting(account, key, '');
+		}
 		resyncAccount(account.id);
 	}
 
 	function resyncAccount(accountId: string) {
+		composerMedia.resetAccountMediaAltTexts(accountId);
 		if (!variants.has(accountId)) return;
-		pasteMediaUploadQueue.discardWhere((upload) => upload.target.variantAccountId === accountId);
+		composerMedia.pasteMediaUploadQueue.discardWhere(
+			(upload) => upload.target.variantAccountId === accountId
+		);
 		const nextVariants = new SvelteMap(variants);
 		nextVariants.delete(accountId);
 		variants = nextVariants;
@@ -5551,6 +4436,41 @@
 		);
 	}
 
+	function skippedFields(accountId: string): ('content' | 'media')[] {
+		const fields: ('content' | 'media')[] = [];
+		if (sharedEdit.text && variantFieldDiffers(accountId, 'content')) fields.push('content');
+		if (sharedEdit.media && variantFieldDiffers(accountId, 'media')) fields.push('media');
+		return fields;
+	}
+
+	function variantFieldDiffers(accountId: string, field: 'content' | 'media'): boolean {
+		return posts.some((post) => {
+			if (field === 'content') {
+				const content = getVariantContent(accountId, post.key);
+				return content !== null && content.trim() !== post.content.trim();
+			}
+			if (composerMedia.isFitDerived(accountId, post.key)) return false;
+			const mediaIds = getVariantMediaIds(accountId, post.key);
+			return mediaIds !== null && mediaIds.join('\n') !== post.mediaIds.join('\n');
+		});
+	}
+
+	function applySharedToCustomVariants() {
+		for (const account of skippedCustomAccounts) {
+			for (const field of skippedFields(account.id)) resetNativeField(account, field);
+		}
+		sharedEdit = { text: false, media: false };
+		scheduleAutoSave();
+	}
+
+	function keepCustomVariantsSeparate() {
+		keptSeparateAccountIds = [
+			...keptSeparateAccountIds,
+			...skippedCustomAccounts.map((account) => account.id)
+		];
+		sharedEdit = { text: false, media: false };
+	}
+
 	function variantHasMediaOverride(accountId: string): boolean {
 		return Object.values(variants.get(accountId) ?? {}).some((variant) => !variant.mediaInherited);
 	}
@@ -5559,7 +4479,10 @@
 		const existing = variants.get(accountId);
 		if (!existing) return;
 		if (field === 'media') {
-			pasteMediaUploadQueue.discardWhere((upload) => upload.target.variantAccountId === accountId);
+			composerMedia.resetAccountMediaAltTexts(accountId);
+			composerMedia.pasteMediaUploadQueue.discardWhere(
+				(upload) => upload.target.variantAccountId === accountId
+			);
 		}
 		const nextRecord = normalizeVariantRecord(existing, posts);
 		for (const post of posts) {
@@ -5582,94 +4505,6 @@
 			return;
 		}
 		variants = new SvelteMap(variants).set(accountId, nextRecord);
-		scheduleAutoSave();
-	}
-
-	function openDestinationAction(action: 'copy' | 'media') {
-		if (!activeVariantAccountId) return;
-		if (hasPendingPasteMediaUploads) {
-			error = pasteMediaUploadBlocker();
-			return;
-		}
-		destinationAction = action;
-		destinationActionTargetIds = selectedAccountIds.filter(
-			(accountId) => accountId !== activeVariantAccountId
-		);
-		destinationActionOpen = true;
-	}
-
-	function toggleDestinationActionTarget(accountId: string) {
-		if (hasPendingPasteMediaUploads || !selectedAccountIds.includes(accountId)) return;
-		destinationActionTargetIds = destinationActionTargetIds.includes(accountId)
-			? destinationActionTargetIds.filter((id) => id !== accountId)
-			: [...destinationActionTargetIds, accountId];
-	}
-
-	function inheritedVariantRecord(): Record<string, VariantPost> {
-		return makeVariantRecord(posts);
-	}
-
-	function applyDestinationAction() {
-		const sourceAccountId = activeVariantAccountId;
-		if (hasPendingPasteMediaUploads) {
-			error = pasteMediaUploadBlocker();
-			return;
-		}
-		if (!sourceAccountId || !selectedAccountIds.includes(sourceAccountId)) {
-			destinationActionOpen = false;
-			return;
-		}
-		const currentTargetIds = destinationActionTargetIds.filter(
-			(accountId) => accountId !== sourceAccountId && selectedAccountIds.includes(accountId)
-		);
-		destinationActionTargetIds = currentTargetIds;
-		if (currentTargetIds.length === 0) return;
-		const source = normalizeVariantRecord(
-			variants.get(sourceAccountId) ?? inheritedVariantRecord(),
-			posts
-		);
-		const nextVariants = new SvelteMap(variants);
-		const nextSchedules = { ...scheduleOverridesByAccount };
-
-		for (const targetId of currentTargetIds) {
-			const target = normalizeVariantRecord(
-				nextVariants.get(targetId) ?? inheritedVariantRecord(),
-				posts
-			);
-			for (const post of posts) {
-				const sourceVariant = source[post.key];
-				const targetVariant = target[post.key];
-				if (!sourceVariant || !targetVariant) continue;
-				if (destinationAction === 'copy') {
-					targetVariant.content = sourceVariant.contentInherited
-						? post.content
-						: sourceVariant.content;
-					targetVariant.contentInherited = sourceVariant.contentInherited;
-				}
-				targetVariant.mediaIds = sourceVariant.mediaInherited
-					? [...post.mediaIds]
-					: [...sourceVariant.mediaIds];
-				targetVariant.mediaInherited = sourceVariant.mediaInherited;
-			}
-			if (
-				Object.values(target).every((variant) => variant.contentInherited && variant.mediaInherited)
-			) {
-				nextVariants.delete(targetId);
-			} else {
-				nextVariants.set(targetId, target);
-			}
-			if (destinationAction === 'copy') {
-				if (scheduleOverridesByAccount[sourceAccountId]) {
-					nextSchedules[targetId] = scheduleOverridesByAccount[sourceAccountId];
-				} else {
-					delete nextSchedules[targetId];
-				}
-			}
-		}
-
-		variants = nextVariants;
-		scheduleOverridesByAccount = nextSchedules;
-		destinationActionOpen = false;
 		scheduleAutoSave();
 	}
 
@@ -5758,6 +4593,58 @@
 		await fillNextSlot(false);
 	}
 
+	function selectedScheduleIsReachable(): boolean {
+		const scheduledAt = getScheduledAt();
+		return !scheduledAt || isSchedulableInstant(scheduledAt, effectiveRandomDelayMinutes);
+	}
+
+	function scheduleTooSoonMessage(): string {
+		return effectiveRandomDelayMinutes > 0
+			? m.compose_schedule_too_soon_for_delay({ minutes: effectiveRandomDelayMinutes })
+			: m.compose_schedule_future();
+	}
+
+	// A draft's selected time goes stale while the composer stays open. Once the
+	// random delay could run it before now, the server refuses it, so move it to
+	// the next open slot and say so. Scheduled posts keep their time.
+	async function advanceStaleSchedule(): Promise<boolean> {
+		if (advancingStaleSchedule || !autoSavesDraft || !selectedDate || !selectedTime) return false;
+		if (!selectedWorkspaceSettingsReady || selectedScheduleIsReachable()) return false;
+		advancingStaleSchedule = true;
+		const missed = formatScheduledDisplay();
+		try {
+			if (!(await fillNextSlot(false))) return false;
+			scheduleNotice = m.compose_schedule_moved_to_next_slot({
+				missed,
+				schedule: formatScheduledDisplay()
+			});
+			return selectedScheduleIsReachable();
+		} finally {
+			advancingStaleSchedule = false;
+		}
+	}
+
+	$effect(() => {
+		if (!autoSavesDraft || !selectedDate || !selectedTime || !selectedWorkspaceSettingsReady) {
+			return;
+		}
+		void effectiveRandomDelayMinutes;
+		const check = () =>
+			untrack(() => {
+				if (!isSubmitting && !isSaving && !suggestingSlot) void advanceStaleSchedule();
+			});
+		const checkWhenVisible = () => {
+			if (document.visibilityState === 'visible') check();
+		};
+		check();
+		const timer = setInterval(check, 30_000);
+		document.addEventListener('visibilitychange', checkWhenVisible);
+		return () => {
+			clearInterval(timer);
+			document.removeEventListener('visibilitychange', checkWhenVisible);
+		};
+	});
+
 	async function quickSchedule() {
 		if (selectedDate && selectedTime) {
 			showScheduleDialog = false;
@@ -5773,19 +4660,49 @@
 
 	function formatScheduledDisplay(): string {
 		if (!selectedDate) return m.compose_schedule();
+		return formatScheduleLabel(selectedDate, selectedTime);
+	}
+
+	function formatScheduleLabel(day: CalendarDate, time: string | null): string {
 		const now = workspaceClock(scheduleTimezoneLabel).date;
-		const diffDays = selectedDate.compare(now);
-		const timeSuffix = selectedTime ? ` ${selectedTime}` : '';
+		const diffDays = day.compare(now);
+		const timeSuffix = time ? ` ${formatWallClockTime(time)}` : '';
 
 		if (diffDays === 0) return `${m.common_today()}${timeSuffix}`;
 		if (diffDays === 1) return `${m.common_tomorrow()}${timeSuffix}`;
-		const date = selectedDate.toDate(scheduleTimezoneLabel);
+		const date = day.toDate(scheduleTimezoneLabel);
 		return `${date.toLocaleDateString(getLocaleTag(), {
+			weekday: 'short',
 			month: 'short',
 			day: 'numeric',
 			timeZone: scheduleTimezoneLabel
 		})}${timeSuffix}`;
 	}
+
+	// The next free queue slot, shown on the primary action before anyone presses it.
+	// A failed read keeps the generic label; pressing the primary reports the failure.
+	const queueSlotQuery = createQuery(() => ({
+		...nextPostingSlotQueryOptions(schedulingQueryAPI, selectedWorkspaceId),
+		// The open slot changes as time passes, so the label follows it.
+		refetchInterval: 60_000,
+		enabled:
+			!isEditMode &&
+			Boolean(selectedWorkspaceId) &&
+			workspaceCtx.settingsReady &&
+			workspaceCtx.currentWorkspace?.id === selectedWorkspaceId
+	}));
+	const queueSlotLabel = $derived.by(() => {
+		const slot = isEditMode ? '' : (queueSlotQuery.data?.slot_time ?? '');
+		if (!slot) return '';
+		const [datePart, timePart = ''] = slot.split('T');
+		const [year, month, day] = datePart.split('-').map(Number);
+		const time = timePart.slice(0, 5);
+		if (!year || !month || !day || !/^\d{2}:\d{2}$/.test(time)) return '';
+		let date = new CalendarDate(year, month, day);
+		const instant = workspaceScheduleToISO(date, time, scheduleTimezoneLabel);
+		if (instant && new Date(instant).getTime() <= Date.now()) date = date.add({ days: 1 });
+		return formatScheduleLabel(date, time);
+	});
 
 	// --------------------------------------------------------------------------
 	// Snippets
@@ -5812,15 +4729,21 @@
 		return undefined;
 	}
 	function joinedDescriptionKey(account: SocialAccount): string | undefined {
-		return posts.length > 1 && resolvedCapabilities[account.id]?.segment_strategy === 'join'
+		return posts.length > 1 &&
+			capabilityResolver.resolvedCapabilities[account.id]?.segment_strategy === 'join'
 			? nativeDescriptionKey(account)
 			: undefined;
 	}
-	function nativeHasCustomText(account: SocialAccount): boolean {
+	function nativeHasCaptionOverride(account: SocialAccount): boolean {
 		const key = nativeDescriptionKey(account);
+
 		return (
-			variantHasContentOverride(account.id) || Boolean(key && settingsByAccount[account.id]?.[key])
+			Boolean(captionMentionsByAccount[account.id]) ||
+			Boolean(key && settingsByAccount[account.id]?.[key])
 		);
+	}
+	function nativeHasCustomText(account: SocialAccount): boolean {
+		return variantHasContentOverride(account.id) || nativeHasCaptionOverride(account);
 	}
 	function nativeEditableText(post: PostItem): string {
 		if (activeVariantAccount && posts.indexOf(post) === 0) {
@@ -5828,7 +4751,8 @@
 			const value = key
 				? parseComposerSettingOptionalString(settingsByAccount[activeVariantAccount.id]?.[key])
 				: undefined;
-			if (value) return value;
+			if (value !== undefined && (value || captionMentionsByAccount[activeVariantAccount.id]))
+				return value;
 		}
 		if (activeVariantAccount && joinedDescriptionKey(activeVariantAccount))
 			return authoredJoinedBody(activeVariantAccount);
@@ -5837,9 +4761,12 @@
 	function resetNativeField(account: SocialAccount, field: 'content' | 'media') {
 		if (field === 'content') {
 			const key = nativeDescriptionKey(account);
-			const hasCaptionOverride = Boolean(key && settingsByAccount[account.id]?.[key]);
+			const hasCaptionOverride = nativeHasCaptionOverride(account);
 			const resetCaptionOnly = Boolean(joinedDescriptionKey(account) && hasCaptionOverride);
-			if (key && hasCaptionOverride) updateAccountSetting(account, key, '');
+			if (key && hasCaptionOverride) {
+				captionMentionsByAccount = { ...captionMentionsByAccount, [account.id]: null };
+				updateAccountSetting(account, key, '');
+			}
 			if (resetCaptionOnly) return;
 		}
 		resetVariantField(account.id, field);
@@ -5896,13 +4823,18 @@
 		if (
 			activeVariantAccount &&
 			posts.length > 1 &&
-			resolvedCapabilities[activeVariantAccount.id]?.segment_strategy === 'join'
+			capabilityResolver.resolvedCapabilities[activeVariantAccount.id]?.segment_strategy === 'join'
 		)
 			return posts;
 		const post = posts.find((item) => item.key === segment.id);
 		return post ? [post] : [];
 	}
-	function handleNativeTextChange(post: PostItem, index: number, value: string) {
+	function handleNativeTextChange(
+		post: PostItem,
+		index: number,
+		value: string,
+		mentions?: MentionMetadata
+	) {
 		if (!activeVariantAccountId) return;
 		const id = activeVariantAccountId;
 		if (!post.link && accountTextURL(value))
@@ -5911,7 +4843,13 @@
 			);
 		const account = activeVariantAccount;
 		if (account && joinedDescriptionKey(account)) {
-			updateAccountSetting(account, joinedDescriptionKey(account)!, value);
+			// A native caption replaces the delivered description, not authored source text.
+			const field = joinedDescriptionKey(account)!;
+			captionMentionsByAccount = {
+				...captionMentionsByAccount,
+				[id]: { field, body: value, mentions: mentions ?? { version: 1, spans: [] } }
+			};
+			updateAccountSetting(account, field, value);
 			return;
 		}
 		if (account) {
@@ -5919,7 +4857,7 @@
 			if (key) updateAccountSetting(account, key, value);
 		}
 		unsyncAccount(id);
-		handleVariantChange(id, index, value);
+		handleVariantChange(id, index, value, mentions);
 	}
 	function pollDestinationFor(post: PostItem, account: SocialAccount) {
 		return {
@@ -5954,7 +4892,7 @@
 		);
 		validationIssues = [];
 		scheduleAutoSave();
-		scheduleCapabilityResolve();
+		capabilityResolver.scheduleCapabilityResolve();
 	}
 	function customizePollText(post: PostItem, account: SocialAccount, index: number) {
 		activeVariantAccountId = account.id;
@@ -5970,29 +4908,167 @@
 		}
 	}
 
-	function setPostContent(index: number, value: string) {
+	function setPostContent(index: number, value: string, mentions?: MentionMetadata) {
 		posts = posts.map((p, pi) =>
 			pi === index
 				? {
 						...p,
 						content: value,
+						mentions: mentions ?? remapMentionMetadata(p.content, value, p.mentions),
 						link: p.link ?? (firstComposerURL(value) ? initialLinkDraft(p) : undefined)
 					}
 				: p
 		);
 		if (index === 0) linkUrl = firstComposerURL(value);
-		postBuilderError = '';
+		ai.postBuilderError = '';
 		scheduleAutoSave();
 	}
 
-	function setEditorContent(index: number, value: string) {
+	function setEditorContent(index: number, value: string, mentions?: MentionMetadata) {
 		if (value.trim()) void startFirstComposition('text');
 		if (activeVariantAccountId && activeVariantIsUnsynced) {
-			handleVariantChange(activeVariantAccountId, index, value);
+			handleVariantChange(activeVariantAccountId, index, value, mentions);
 			return;
 		}
-		setPostContent(index, value);
+		if (!activeVariantAccountId) sharedEdit = { ...sharedEdit, text: true };
+		setPostContent(index, value, mentions);
 	}
+
+	function destinationSettingsForAccount(account: SocialAccount): ComposerSettings {
+		const destinationSettings = { ...settingsForAccount(account) };
+		const provider = getPlatformKey(account.platform);
+		const descriptionKey =
+			provider === 'youtube' || provider === 'peertube'
+				? 'description'
+				: provider === 'facebook'
+					? 'video_description'
+					: undefined;
+		const description = descriptionKey
+			? parseComposerSettingOptionalString(destinationSettings[descriptionKey])
+			: undefined;
+		if (
+			descriptionKey &&
+			description !== undefined &&
+			posts[0] &&
+			!captionMentionsByAccount[account.id]
+		) {
+			destinationSettings[descriptionKey] = postTextForDestination(
+				accountEditorValue(posts[0], account, description, true),
+				account.platform,
+				account.instance_url
+			).body;
+		}
+		return destinationSettings;
+	}
+	function accountEditorValue(
+		post: PostItem,
+		account: SocialAccount | undefined | null,
+		body: string,
+		native: boolean
+	): PostTextValue {
+		const caption = native && account ? captionMentionsByAccount[account.id] : undefined;
+		if (caption && caption.body === body) return { body, mentions: caption.mentions.spans };
+		const variant = account ? variants.get(account.id)?.[post.key] : undefined;
+		const metadata = variant && !variant.contentInherited ? variant.mentions : post.mentions;
+		if (
+			native &&
+			account &&
+			posts.length > 1 &&
+			capabilityResolver.resolvedCapabilities[account.id]?.segment_strategy === 'join'
+		) {
+			try {
+				const joined = joinPostText(
+					posts.map((source) => {
+						const version = variants.get(account.id)?.[source.key];
+						return {
+							body: version && !version.contentInherited ? version.content : source.content,
+							mentions: (version && !version.contentInherited ? version.mentions : source.mentions)
+								?.spans
+						};
+					})
+				);
+				if (body === joined.body) return joined;
+			} catch {
+				/* The destination readiness owner reports invalid joined metadata. */
+			}
+		}
+		return { body, mentions: metadata ? validTextMentions(body, metadata.spans) : undefined };
+	}
+	function editorValue(post: PostItem, native = false): PostTextValue {
+		const body = native ? nativeEditableText(post) : getEditorContentForPost(post);
+		return accountEditorValue(post, activeVariantAccount, body, native);
+	}
+	function editorChanged(post: PostItem, index: number, value: PostTextValue, native = false) {
+		const metadata: MentionMetadata | undefined =
+			value.mentions === undefined ? undefined : { version: 1, spans: value.mentions };
+		if (native && activeVariantAccount) {
+			if (nativeDescriptionKey(activeVariantAccount)) {
+				handleNativeTextChange(post, index, value.body, metadata);
+				return;
+			}
+			if (!activeVariantIsUnsynced) unsyncAccount(activeVariantAccount.id);
+		}
+		setEditorContent(index, value.body, metadata);
+	}
+	const mentionMinimumQueryLength = $derived(
+		activeVariantAccount
+			? accountMentionMinimumQueryLength(
+					activeVariantAccount.platform,
+					activeVariantAccount.account_kind
+				)
+			: 0
+	);
+	function mentionLookup(
+		native = false
+	): ((query: string, signal: AbortSignal) => Promise<MentionCandidate[]>) | undefined {
+		const account = activeVariantAccount;
+		const workspaceId = selectedWorkspaceId;
+		if (!account) return (query, signal) => searchSavedMentions(workspaceId, query, signal);
+		if (
+			!account ||
+			!supportsAccountMentionLookup(account.platform, account.account_kind) ||
+			(native && nativeDescriptionKey(account))
+		)
+			return undefined;
+
+		const minimumQueryLength = accountMentionMinimumQueryLength(
+			account.platform,
+			account.account_kind
+		);
+		return (query, signal) =>
+			lookupComposerMentions(workspaceId, account.id, query, signal, minimumQueryLength);
+	}
+	function createSavedMention(query: string, complete: (candidate: MentionCandidate) => void) {
+		mentionDialog = {
+			id: ++mentionDialogSequence,
+			workspaceId: selectedWorkspaceId,
+			name: query,
+			complete,
+			session: captureQueryMutationSession()
+		};
+	}
+	function insertSavedMention(entry: SavedMention, origin: number) {
+		const target = mentionDialog;
+		if (target?.id !== origin) return;
+		mentionDialog = null;
+		if (
+			target &&
+			target.workspaceId === selectedWorkspaceId &&
+			queryMutationSessionIsCurrent(target.session)
+		)
+			target.complete(savedMentionCandidate(entry));
+	}
+	function destinationText(post: PostItem, account: SocialAccount) {
+		const variant = variants.get(account.id)?.[post.key];
+		const body = getVariantContent(account.id, post.key) ?? post.content;
+		const metadata = variant && !variant.contentInherited ? variant.mentions : post.mentions;
+		return postTextForDestination(
+			{ body, mentions: metadata?.spans },
+			account.platform,
+			account.instance_url
+		).body;
+	}
+	const textShortening = new ComposerTextShortening(composer);
 
 	function setActivePost(index: number) {
 		activePostIndex = index;
@@ -6025,9 +5101,17 @@
 	}
 
 	function resetAfterSuccessfulPublication() {
-		pasteMediaUploadQueue.reset();
+		// The published post takes the previewed queue slot.
+		if (selectedWorkspaceId) {
+			void queryClient.invalidateQueries({
+				queryKey: schedulingQueryKeys.nextPostingSlot(selectedWorkspaceId),
+				exact: true
+			});
+		}
+		composerMedia.pasteMediaUploadQueue.reset();
 		composerSession?.reset();
 		posts = [makeEmptyPost()];
+		writingPrompt = null;
 		activePostIndex = 0;
 		publicationId = '';
 		lastSavedSnapshot = '';
@@ -6036,22 +5120,42 @@
 		activeVariantAccountId = null;
 		linkUrl = '';
 		settingsByAccount = {};
+		captionMentionsByAccount = {};
 		segmentSettingsByPost = {};
 		mediaSettingsByAccount = {};
-		resolvedCapabilities = {};
+		capabilityResolver.resolvedCapabilities = {};
 		validationIssues = [];
-		generationUndo = null;
-		latestGenerationUndo = null;
-		aiAppliedResult = null;
-		aiAppliedStrategies = [];
-		repurposePrivateContextNotes = '';
-		repurposeReviewActive = false;
-		postBuilderError = '';
+		ai.generationUndo = null;
+		ai.latestGenerationUndo = null;
+		ai.aiAppliedResult = null;
+		ai.aiAppliedStrategies = [];
+		ai.aiAttachmentRequirements = {};
+		ai.repurposePrivateContextNotes = '';
+		ai.repurposeReviewActive = false;
+		ai.postBuilderError = '';
 		selectedDate = undefined;
 		selectedTime = null;
 		randomDelayOverride = 'default';
 	}
 </script>
+
+{#if mentionDialog}
+	{#key mentionDialog.workspaceId}
+		<!-- Heavy, rarely opened dialogs load on first use so the composer route stays small. -->
+		{#await import('./compose/saved-mention-dialog.svelte') then { default: SavedMentionDialog }}
+			<SavedMentionDialog
+				dialogId={mentionDialog.id}
+				workspaceId={mentionDialog.workspaceId}
+				{accounts}
+				initialName={mentionDialog.name}
+				onclose={() => {
+					mentionDialog = null;
+				}}
+				oninsert={insertSavedMention}
+			/>
+		{/await}
+	{/key}
+{/if}
 
 {#snippet sharedPollControl(post: PostItem, i: number, presentation: 'summary' | 'dialog')}
 	<SharedPollEditor
@@ -6077,7 +5181,7 @@
 		onLegacySettings={(id) => {
 			activePostIndex = i;
 			const account = selectedAccounts.find((item) => item.id === id);
-			if (account) openDestinationSettings(account);
+			if (account) capabilityResolver.openDestinationSettings(account);
 		}}
 		onCustomizeText={(id) => {
 			activeVariantAccountId = id;
@@ -6096,6 +5200,48 @@
 	/>
 {/snippet}
 
+{#snippet nativePostMedia(
+	media: PreviewMedia,
+	display: Snippet,
+	segment: PreviewSegment | undefined
+)}
+	{@const sourceIndexes = posts.flatMap((post, index) =>
+		(capabilityResolver.resolvedCapabilities[activeVariantAccountId!]?.segment_strategy ===
+			'join' ||
+			post.key === (segment?.id ?? posts[0]?.key)) &&
+		getEditorMediaIdsForPost(post).includes(media.id)
+			? [index]
+			: []
+	)}
+	{#if sourceIndexes.length}
+		<div class="relative h-full w-full" tabindex="-1" data-composer-media-id={media.id}>
+			{@render display()}
+			<ComposerMediaActions
+				mediaId={media.id}
+				altTexts={editorMediaAltTexts}
+				altTextMaxLength={activeAltTextMaxLength}
+				captioningIds={composerMedia.captioningMediaIds}
+				failedCaptionIds={composerMedia.failedCaptionMediaIds}
+				editing={composerMedia.editingAltMediaId === media.id}
+				onRetryCaption={composerMedia.retryMediaAltText}
+				onRemove={() => {
+					for (const index of sourceIndexes) {
+						const ids = getEditorMediaIdsForPost(posts[index]);
+						composerMedia.removeMedia(index, ids.indexOf(media.id));
+					}
+				}}
+				onAltText={composerMedia.setMediaAltText}
+				onToggleAlt={() =>
+					(composerMedia.editingAltMediaId =
+						composerMedia.editingAltMediaId === media.id ? null : media.id)}
+				onDoneAlt={() => (composerMedia.editingAltMediaId = null)}
+			/>
+		</div>
+	{:else}
+		{@render display()}
+	{/if}
+{/snippet}
+
 {#snippet nativePostText(segment: PreviewSegment)}
 	{@const sourcePosts = previewSourcePosts(segment)}
 	{#each sourcePosts as post (post.key)}
@@ -6105,30 +5251,36 @@
 			role="region"
 			aria-label={m.compose_drop_zone({ number: index + 1 })}
 			onfocusin={() => setActivePost(index)}
-			ondragover={handleDragOver}
-			ondragleave={handleDragLeave}
-			ondrop={(event) => handleDrop(event, index)}
+			ondragover={composerMedia.handleDragOver}
+			ondragleave={composerMedia.handleDragLeave}
+			ondrop={(event) => composerMedia.handleDrop(event, index)}
 		>
-			<Textarea
-				id="post-textarea-{index}"
-				unstyled
-				dir="auto"
-				aria-label={editorTextIsYouTubeDescription
-					? m.compose_description()
-					: m.compose_post_text()}
-				value={nativeEditableText(post)}
-				{@attach textareaAttachment(index)}
-				oninput={(event) => {
-					handleNativeTextChange(post, index, event.currentTarget.value);
-					autoResize(event.currentTarget);
-				}}
-				onpaste={(event) => handlePaste(event, index)}
-				onfocus={() => setActivePost(index)}
-				placeholder={m.compose_ai_idea_placeholder()}
-				disabled={isSubmitting || buildingPost}
-				class="native-post-input w-full resize-none rounded-sm border-0 bg-transparent p-0 shadow-none outline-none focus-visible:ring-2 focus-visible:ring-ring"
-				style="min-height:44px; font:inherit; color:inherit; line-height:inherit;"
-			/>
+			{#key `${post.key}:${activeVariantAccountId ?? 'shared'}`}
+				<PostEditor
+					id="post-textarea-{index}"
+					label={editorTextIsYouTubeDescription ? m.compose_description() : m.compose_post_text()}
+					value={editorValue(post, true)}
+					onchange={(value) => editorChanged(post, index, value, true)}
+					lookup={mentionLookup(true)}
+					highlight={activeVariantAccount
+						? previewTextHighlighter(activeVariantAccount.platform)
+						: undefined}
+					minimumQueryLength={mentionMinimumQueryLength}
+					oncreate={activeVariantAccountId ? undefined : createSavedMention}
+					mentionScope={activeVariantAccount
+						? {
+								provider: activeVariantAccount.platform,
+								authority: activeVariantAccount.instance_url
+							}
+						: undefined}
+					onpaste={(event) => composerMedia.handlePaste(event, index)}
+					onfocus={() => setActivePost(index)}
+					placeholder={m.compose_ai_idea_placeholder()}
+					disabled={isSubmitting || ai.buildingPost}
+					class="native-post-input w-full rounded-sm border-0 bg-transparent p-0 shadow-none outline-none"
+					style="min-height:44px; font:inherit; color:inherit; line-height:inherit;"
+				/>
+			{/key}
 			{#if !previewPollEditingKeys.has(post.key)}
 				{@const body = nativeEditableText(post).trim()}
 				{@const output = (
@@ -6158,7 +5310,7 @@
 			value={String(settingsForAccount(activeVariantAccount)[definition.key] ?? '')}
 			placeholder={title}
 			maxlength={definition.constraints?.max_length}
-			disabled={isSubmitting || buildingPost}
+			disabled={isSubmitting || ai.buildingPost}
 			oninput={(event) =>
 				updateAccountSetting(activeVariantAccount!, definition.key, event.currentTarget.value)}
 			class="w-full border-transparent bg-transparent px-0 shadow-none"
@@ -6171,7 +5323,7 @@
 	{@const post = posts.find((item) => item.key === segment.id) ?? posts[0]}
 	{#if post && activeVariantAccount}
 		<PreviewLinkEditor
-			disabled={isSubmitting || buildingPost}
+			disabled={isSubmitting || ai.buildingPost}
 			{card}
 			{display}
 			provider={getPlatformKey(activeVariantAccount.platform)}
@@ -6197,7 +5349,7 @@
 			{display}
 			destination={pollDestinationFor(post, activeVariantAccount)}
 			settings={pollProjection(post, activeVariantAccount).settings}
-			disabled={isSubmitting || buildingPost}
+			disabled={isSubmitting || ai.buildingPost}
 			onChange={(poll) => updateSharedPoll(post, poll)}
 			onLegacyChange={(changes) => updatePreviewSettings(activeVariantAccount!, index, changes)}
 			onCustomizeText={() => customizePollText(post, activeVariantAccount!, index)}
@@ -6212,9 +5364,134 @@
 <!-- ====================================================================== -->
 <!-- Top Bar -->
 <!-- ====================================================================== -->
+<!-- Controls shared by the phone and desktop composer toolbars. -->
+{#snippet socialSetControl()}
+	{#if selectedWorkspaceId && accounts.length === 0 && !accountControlLoading && !accountLoadError && canConnectAccounts}
+		<!-- First run: the destination slot connects an account in place and keeps the draft. -->
+		<Button
+			type="button"
+			variant="default"
+			size="sm"
+			class="h-11 shrink-0 gap-1.5 md:h-8"
+			onclick={() => void openConnectDialog()}
+			data-testid="composer-connect-account"
+		>
+			<ThemeIcon role="add" class="size-3.5" />
+			{m.compose_connect_account()}
+		</Button>
+	{:else if selectedWorkspaceId && accounts.length > 0}
+		<SocialSetControl
+			workspaceId={selectedWorkspaceId}
+			{accounts}
+			{capabilities}
+			{selectedAccountIds}
+			customAccountIds={[...variants.keys()]}
+			{accountIssues}
+			{accountConstraints}
+			bind:selectedSetId={selectedSocialSetId}
+			disabled={isSaving || isSubmitting}
+			autoApplyDefault={!initialPublication && !publicationId}
+			onApply={applySocialSet}
+			onToggle={(account) => toggleAccount(account.id)}
+			onSelectAll={selectAllAccounts}
+			onClearAll={clearAllAccounts}
+		/>
+	{/if}
+{/snippet}
+
+{#snippet saveIndicator()}
+	{#if autoSavesDraft}
+		<SaveIndicator
+			saving={isSaving}
+			saved={savedIndicatorVisible}
+			savingLabel={m.common_saving()}
+			savedLabel={m.compose_saved_state()}
+			testId="composer-save-indicator"
+		/>
+	{/if}
+{/snippet}
+
+{#snippet validationMenu()}
+	{#if accounts.length > 0}
+		<ComposerValidationMenu
+			issues={visibleGlobalIssues}
+			onSelect={focusComposerIssue}
+			onShorten={textShortening.shortenFromIssue}
+			shorteningIssueId={textShortening.shorteningKey}
+		/>
+	{/if}
+{/snippet}
+
+{#snippet editActions(className?: string)}
+	<ComposerEditActions
+		class={className}
+		scheduleLabel={selectedDate && selectedTime ? formatScheduledDisplay() : ''}
+		saving={isSaving}
+		busy={isSaving || isSubmitting}
+		deleting={isDeleting}
+		canSave={canSaveEditedPost}
+		canOpenSchedule={selectedWorkspaceSettingsReady}
+		canPublish={canPublishNow}
+		{publishDisabledReason}
+		onSchedule={openScheduleDialog}
+		onSave={async () => {
+			await saveEditedPost();
+		}}
+		onPublish={() => publish(true)}
+		onMoveToDrafts={lastSavedScheduleAt ? moveToDrafts : undefined}
+		onDelete={requestDraftDelete}
+	/>
+{/snippet}
+
+{#snippet publishActions(className?: string)}
+	<ComposerPublishActions
+		class={className}
+		scheduleLabel={formatScheduledDisplay()}
+		quickScheduleLabel={selectedDate && selectedTime
+			? m.compose_schedule_selected_time({ schedule: formatScheduledDisplay() })
+			: queueSlotLabel
+				? m.compose_queue_at_slot({ schedule: queueSlotLabel })
+				: m.compose_queue_next_slot()}
+		publishLabel={m.compose_publish_now()}
+		moreLabel={m.compose_other_ways_to_publish()}
+		deleteLabel={m.common_delete()}
+		busy={isSubmitting || isSaving || deliveryFeedback.length > 0}
+		deleting={isDeleting}
+		quickScheduleBusy={suggestingSlot}
+		canOpenSchedule={selectedWorkspaceSettingsReady}
+		canQuickSchedule={canSchedulePublication && selectedWorkspaceSettingsReady}
+		canPublish={canPublishNow}
+		quickScheduleDisabledReason={scheduleDisabledReason}
+		{scheduleDisabledReason}
+		{publishDisabledReason}
+		onSchedule={openScheduleDialog}
+		onQuickSchedule={quickSchedule}
+		onPublish={() => publish(true)}
+		onDelete={publicationId ? requestDraftDelete : undefined}
+		blockedReasons={primaryBlockedReasons}
+		shortcutHint={formatShortcut('mod+shift+enter')}
+		onBlocked={focusFirstBlocker}
+	/>
+{/snippet}
+
+{#if ConnectDialog}
+	<ConnectDialog
+		bind:open={connectDialogOpen}
+		onConnected={(ids) => void handleAccountsConnected(ids)}
+	/>
+{/if}
+
+<svelte:window
+	onkeydowncapture={(event) => {
+		textShortening.handleShortenUndoShortcut(event);
+		handleComposerShortcut(event);
+	}}
+/>
+
 <div
 	class="flex min-h-0 flex-1 flex-col overflow-hidden"
 	data-testid="text-thread-composer-content"
+	bind:this={composerContentElement}
 >
 	{#if selectedWorkspaceId}
 		<WorkspaceSetupGuide
@@ -6227,106 +5504,73 @@
 	{/if}
 	{#if !desktopComposerControls.current}
 		<div
-			class="sticky top-0 z-20 border-b bg-background/94 px-3 py-2 backdrop-blur-md"
+			class="sticky top-0 z-20 border-b bg-background/94 px-3 py-1.5 backdrop-blur-md"
 			data-testid="mobile-composer-controls"
+			data-keyboard-collapse
 		>
-			<div class="flex min-w-0 flex-wrap items-center gap-1.5">
-				{#if selectedWorkspaceId && accounts.length > 0}
-					<SocialSetControl
-						workspaceId={selectedWorkspaceId}
-						{accounts}
-						{capabilities}
-						{selectedAccountIds}
-						customAccountIds={[...variants.keys()]}
-						{accountIssues}
-						bind:selectedSetId={selectedSocialSetId}
-						disabled={isSaving || isSubmitting}
-						autoApplyDefault={!initialPublication && !publicationId}
-						onApply={applySocialSet}
-						onToggle={(account) => toggleAccount(account.id)}
-						onSelectAll={selectAllAccounts}
-						onClearAll={clearAllAccounts}
-					/>
-				{/if}
+			<div class="flex min-w-0 items-center gap-1">
+				<div class="min-w-0 flex-1">
+					{@render socialSetControl()}
+				</div>
 				{#if accountControlLoading}
-					<Button
-						type="button"
-						variant="outline"
-						size="icon"
-						class="size-11 shrink-0"
-						disabled
-						aria-label={m.compose_accounts_loading()}
-						data-testid="composer-account-loading"
-					>
-						<ProtectedIcon icon="loading" class="size-4 animate-spin" />
-					</Button>
+					<Tip label={m.compose_accounts_loading()}>
+						{#snippet trigger(tipProps)}
+							<!-- A disabled button gets no pointer events, so the wrapper carries its tooltip. -->
+							<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+							<span {...tipProps} tabindex="0" class="inline-flex shrink-0">
+								<Button
+									type="button"
+									variant="outline"
+									size="icon"
+									class="size-11 shrink-0"
+									disabled
+									aria-label={m.compose_accounts_loading()}
+									data-testid="composer-account-loading"
+								>
+									<ProtectedIcon
+										icon="loading"
+										class="size-4 animate-spin motion-reduce:animate-none"
+									/>
+								</Button>
+							</span>
+						{/snippet}
+					</Tip>
 				{/if}
-				{#if autoSavesDraft}
-					<SaveIndicator
-						saving={isSaving}
-						saved={savedIndicatorVisible}
-						savingLabel={m.common_saving()}
-						savedLabel={m.compose_saved_state()}
-						testId="composer-save-indicator"
-					/>
+				{@render saveIndicator()}
+				{@render validationMenu()}
+				{#if sidePreviewAccount}
+					<Tip label={m.compose_show_preview()}>
+						{#snippet trigger(tipProps)}
+							<Button
+								{...tipProps}
+								type="button"
+								variant="ghost"
+								size="icon"
+								class="size-11 shrink-0 text-muted-foreground"
+								onclick={() => showPreview()}
+								aria-label={m.compose_show_preview()}
+								data-testid="composer-phone-preview"
+							>
+								<ThemeIcon role="eye" class="size-4" />
+							</Button>
+						{/snippet}
+					</Tip>
 				{/if}
-				{#if accounts.length > 0}
-					<ComposerValidationMenu issues={visibleGlobalIssues} onSelect={focusComposerIssue} />
-				{/if}
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon"
-					class="size-11 text-muted-foreground"
-					onclick={() => (composerSettingsOpen = true)}
-					aria-label={m.compose_post_settings()}
-				>
-					<ThemeIcon role="settings" class="size-4" />
-				</Button>
-				{#if isEditMode && !autoSavesDraft}
-					<Button
-						type="button"
-						variant="ghost"
-						size="icon"
-						class="size-11 text-muted-foreground hover:text-destructive md:size-8"
-						aria-label={m.common_delete()}
-						title={m.common_delete()}
-						onclick={requestDraftDelete}
-						disabled={isDeleting || isSaving || isSubmitting}
-					>
-						<ThemeIcon role="delete" class="size-4" />
-					</Button>
-					<Button
-						size="sm"
-						class="ml-auto h-11 shrink-0 px-3"
-						onclick={() => saveEditedPost()}
-						disabled={isSaving || isSubmitting || !canSaveEditedPost}
-					>
-						{#if isSaving}<ProtectedIcon icon="loading" class="size-3.5 animate-spin" />{/if}
-						<span>{isSaving ? m.compose_saving_changes() : m.compose_save_changes()}</span>
-					</Button>
-				{:else}
-					<ComposerPublishActions
-						class="w-full"
-						scheduleLabel={formatScheduledDisplay()}
-						quickScheduleLabel={selectedDate && selectedTime
-							? m.compose_schedule_selected_time({ schedule: formatScheduledDisplay() })
-							: m.compose_queue_next_slot()}
-						publishLabel={m.compose_publish_now()}
-						moreLabel={m.sidebar_more()}
-						deleteLabel={m.common_delete()}
-						busy={isSubmitting || isSaving || deliveryFeedback.length > 0}
-						deleting={isDeleting}
-						quickScheduleBusy={suggestingSlot}
-						canOpenSchedule={selectedWorkspaceSettingsReady}
-						canQuickSchedule={canSchedulePublication && selectedWorkspaceSettingsReady}
-						canPublish={canPublishNow}
-						onSchedule={openScheduleDialog}
-						onQuickSchedule={quickSchedule}
-						onPublish={() => publish(true)}
-						onDelete={publicationId ? requestDraftDelete : undefined}
-					/>
-				{/if}
+				<Tip label={m.compose_post_settings()}>
+					{#snippet trigger(tipProps)}
+						<Button
+							{...tipProps}
+							type="button"
+							variant="ghost"
+							size="icon"
+							class="size-11 shrink-0 text-muted-foreground"
+							onclick={() => (composerSettingsOpen = true)}
+							aria-label={m.compose_post_settings()}
+						>
+							<ThemeIcon role="settings" class="size-4" />
+						</Button>
+					{/snippet}
+				</Tip>
 			</div>
 		</div>
 	{:else}
@@ -6335,23 +5579,7 @@
 			data-testid="desktop-composer-controls"
 		>
 			<div class="flex flex-wrap items-center gap-2">
-				{#if selectedWorkspaceId && accounts.length > 0}
-					<SocialSetControl
-						workspaceId={selectedWorkspaceId}
-						{accounts}
-						{capabilities}
-						{selectedAccountIds}
-						customAccountIds={[...variants.keys()]}
-						{accountIssues}
-						bind:selectedSetId={selectedSocialSetId}
-						disabled={isSaving || isSubmitting}
-						autoApplyDefault={!initialPublication && !publicationId}
-						onApply={applySocialSet}
-						onToggle={(account) => toggleAccount(account.id)}
-						onSelectAll={selectAllAccounts}
-						onClearAll={clearAllAccounts}
-					/>
-				{/if}
+				{@render socialSetControl()}
 
 				<!-- Account selector -->
 				{#if accountControlLoading}
@@ -6363,109 +5591,98 @@
 						disabled
 						data-testid="composer-account-loading"
 					>
-						<ProtectedIcon icon="loading" class="size-3.5 animate-spin" />
+						<ProtectedIcon
+							icon="loading"
+							class="size-3.5 animate-spin motion-reduce:animate-none"
+						/>
 						{m.compose_accounts_loading()}
 					</Button>
 				{/if}
-				{#if autoSavesDraft}
-					<SaveIndicator
-						saving={isSaving}
-						saved={savedIndicatorVisible}
-						savingLabel={m.common_saving()}
-						savedLabel={m.compose_saved_state()}
-						testId="composer-save-indicator"
-					/>
-				{/if}
+				{@render saveIndicator()}
 			</div>
 
 			<div class="flex flex-wrap items-center gap-1.5 md:gap-2">
-				{#if accounts.length > 0}
-					<ComposerValidationMenu issues={visibleGlobalIssues} onSelect={focusComposerIssue} />
-				{/if}
-				<Tooltip.Root>
-					<Tooltip.Trigger>
-						{#snippet child({ props })}
-							<Button
-								{...props}
-								variant="ghost"
-								size="icon"
-								class="text-muted-foreground"
-								onclick={() => (composerSettingsOpen = true)}
-								aria-label={m.compose_post_settings()}
-							>
-								<ThemeIcon role="settings" class="size-4" />
-							</Button>
-						{/snippet}
-					</Tooltip.Trigger>
-					<Tooltip.Content><p class="text-sm">{m.compose_post_settings()}</p></Tooltip.Content>
-				</Tooltip.Root>
+				{@render validationMenu()}
+				<Tip label={m.compose_post_settings()}>
+					{#snippet trigger(tipProps)}
+						<Button
+							{...tipProps}
+							variant="ghost"
+							size="icon"
+							class="text-muted-foreground"
+							onclick={() => (composerSettingsOpen = true)}
+							aria-label={m.compose_post_settings()}
+						>
+							<ThemeIcon role="settings" class="size-4" />
+						</Button>
+					{/snippet}
+				</Tip>
+
+				<Tip
+					label={wideLayout && sidePreviewVisible
+						? m.compose_hide_preview()
+						: m.compose_show_preview()}
+				>
+					{#snippet trigger(tipProps)}
+						<Button
+							{...tipProps}
+							variant="ghost"
+							size="icon"
+							class={['text-muted-foreground', !wideLayout && !sidePreviewAccount && 'hidden']}
+							onclick={() => showPreview()}
+							aria-label={wideLayout && sidePreviewVisible
+								? m.compose_hide_preview()
+								: m.compose_show_preview()}
+							aria-pressed={wideLayout ? sidePreviewVisible : undefined}
+							data-testid="composer-side-preview-toggle"
+						>
+							<ThemeIcon role="eye" class="size-4" />
+						</Button>
+					{/snippet}
+				</Tip>
 
 				{#if isEditMode && !autoSavesDraft}
-					<Button
-						type="button"
-						variant="ghost"
-						size="icon"
-						class="size-8 text-muted-foreground hover:text-destructive"
-						aria-label={m.common_delete()}
-						title={m.common_delete()}
-						onclick={requestDraftDelete}
-						disabled={isDeleting || isSaving || isSubmitting}
-					>
-						<ThemeIcon role="delete" class="size-4" />
-					</Button>
-					<Button
-						size="sm"
-						class="gap-1.5"
-						onclick={() => saveEditedPost()}
-						disabled={isSaving || isSubmitting || !canSaveEditedPost}
-					>
-						{#if isSaving}<ProtectedIcon icon="loading" class="h-3.5 w-3.5 animate-spin" />{/if}
-						<span>{isSaving ? m.compose_saving_changes() : m.compose_save_changes()}</span>
-					</Button>
+					{@render editActions()}
 				{:else}
-					<ComposerPublishActions
-						scheduleLabel={formatScheduledDisplay()}
-						quickScheduleLabel={selectedDate && selectedTime
-							? m.compose_schedule_selected_time({ schedule: formatScheduledDisplay() })
-							: m.compose_queue_next_slot()}
-						publishLabel={m.compose_publish_now()}
-						moreLabel={m.sidebar_more()}
-						deleteLabel={m.common_delete()}
-						busy={isSubmitting || isSaving || deliveryFeedback.length > 0}
-						deleting={isDeleting}
-						quickScheduleBusy={suggestingSlot}
-						canOpenSchedule={selectedWorkspaceSettingsReady}
-						canQuickSchedule={canSchedulePublication && selectedWorkspaceSettingsReady}
-						canPublish={canPublishNow}
-						onSchedule={openScheduleDialog}
-						onQuickSchedule={quickSchedule}
-						onPublish={() => publish(true)}
-						onDelete={publicationId ? requestDraftDelete : undefined}
-					/>
+					{@render publishActions()}
 				{/if}
 			</div>
+			<DestinationNoticeList
+				notices={publishNotices}
+				accountLabels={deliveryAccountLabels}
+				class="basis-full text-end"
+			/>
 		</div>
 	{/if}
 
-	<ComposerScheduleDialog
-		workspaceId={selectedWorkspaceId}
-		bind:open={showScheduleDialog}
-		bind:selectedDate
-		bind:selectedTime
-		{timeSlots}
-		timezone={scheduleTimezoneLabel}
-		weekStartsOn={workspaceCtx.weekStartsOn}
-		externalError={scheduleInputError}
-		suggesting={suggestingSlot}
-		submitting={isSubmitting}
-		canSchedule={canSchedulePublication}
-		bind:randomDelayOverride
-		randomDelayOptions={randomDelaySelectOptions}
-		defaultRandomDelayMinutes={workspaceCtx.settings.random_delay_minutes}
-		onSuggest={suggestNextSlot}
-		onSchedule={() => publish(false)}
-		onClear={() => (scheduleInputError = '')}
-	/>
+	{#if showScheduleDialog}
+		{#await import('./composer-schedule-dialog.svelte') then { default: ComposerScheduleDialog }}
+			<ComposerScheduleDialog
+				workspaceId={selectedWorkspaceId}
+				bind:open={showScheduleDialog}
+				bind:selectedDate
+				bind:selectedTime
+				{timeSlots}
+				timezone={scheduleTimezoneLabel}
+				weekStartsOn={workspaceCtx.weekStartsOn}
+				externalError={scheduleInputError}
+				suggesting={suggestingSlot}
+				submitting={isSubmitting}
+				canSchedule={canSchedulePublication}
+				blockedReason={canSchedulePublication ? '' : scheduleDisabledReason}
+				bind:randomDelayOverride
+				randomDelayOptions={randomDelaySelectOptions}
+				defaultRandomDelayMinutes={workspaceCtx.settings.random_delay_minutes}
+				onSuggest={suggestNextSlot}
+				submitLabel={isEditMode && !autoSavesDraft ? m.compose_reschedule() : undefined}
+				onSchedule={async () => {
+					if (isEditMode && !autoSavesDraft) await saveEditedPost(false);
+					else await publish(false);
+				}}
+				onClear={() => (scheduleInputError = '')}
+			/>
+		{/await}
+	{/if}
 
 	{#if workspaceLoadError}
 		<AppToast
@@ -6494,14 +5711,14 @@
 			actionLabel={m.common_retry()}
 			onAction={() => void loadAccounts(selectedWorkspaceId, accountRetryIds, true)}
 		/>
-	{:else if capabilityResolveError}
+	{:else if capabilityResolver.capabilityResolveError}
 		<AppToast
-			message={capabilityResolveError}
+			message={capabilityResolver.capabilityResolveError}
 			tone="error"
 			dismissLabel={m.common_dismiss()}
-			onDismiss={() => (capabilityResolveError = '')}
+			onDismiss={() => (capabilityResolver.capabilityResolveError = '')}
 			actionLabel={m.common_retry()}
-			onAction={() => void resolveCapabilities()}
+			onAction={() => void capabilityResolver.resolveCapabilities()}
 		/>
 	{/if}
 	{#if workspaceChangeNotice}
@@ -6514,22 +5731,11 @@
 			}}
 		/>
 	{/if}
-	{#if captionGenerationError}
+	{#if scheduleNotice}
 		<AppToast
-			message={captionGenerationError}
-			tone="error"
+			message={scheduleNotice}
 			dismissLabel={m.common_dismiss()}
-			onDismiss={() => (captionGenerationError = '')}
-			actionLabel={m.common_retry()}
-			onAction={retryFailedMediaAltText}
-		/>
-	{/if}
-	{#if error}
-		<AppToast
-			message={error}
-			tone="error"
-			dismissLabel={m.common_dismiss()}
-			onDismiss={() => (error = '')}
+			onDismiss={() => (scheduleNotice = '')}
 		/>
 	{/if}
 	{#if success}
@@ -6540,7 +5746,7 @@
 			onDismiss={() => (success = '')}
 		/>
 	{/if}
-	<p class="sr-only" role="status" aria-live="polite">{pasteMediaAnnouncement}</p>
+	<p class="sr-only" role="status" aria-live="polite">{composerMedia.pasteMediaAnnouncement}</p>
 
 	<!-- ====================================================================== -->
 	<!-- Main Content Area -->
@@ -6558,6 +5764,7 @@
 				<ComposerDeliveryFeedback
 					publicationID={deliveryPublicationID}
 					renditions={deliveryFeedback}
+					notices={publishedNotices}
 					accountLabels={deliveryAccountLabels}
 					workspaceActivated={Boolean(activationPublicationID)}
 					retryingRenditionID={retryingDeliveryRenditionID}
@@ -6578,62 +5785,155 @@
 				/>
 			{/if}
 			<div class="mx-auto w-full max-w-2xl px-3 py-4 md:px-6 md:py-6">
+				{#if error}
+					<InlineNotice
+						tone="error"
+						class="mb-3"
+						message={error}
+						dismissLabel={m.common_dismiss()}
+						onDismiss={() => (error = '')}
+					/>
+				{/if}
+				{#each Object.entries(ai.aiAttachmentRequirements).filter(([accountID]) => selectedAccountIds.includes(accountID) && (!activeVariantAccountId || activeVariantAccountId === accountID)) as [accountID, requirement] (accountID)}
+					{@const account = selectedAccounts.find((item) => item.id === accountID)}
+					{@const attached = posts.some((post) =>
+						(getVariantMediaIds(accountID, post.key) ?? post.mediaIds).some((id) =>
+							composerMedia.mediaMimeTypes.get(id)?.startsWith(`${requirement.kind}/`)
+						)
+					)}
+					{#if !attached}
+						<section class="mb-3 rounded-lg border border-dashed p-3 text-sm">
+							<p class="font-medium">
+								{account ? accountLabel(account) : ''}: {requirement.kind === 'video'
+									? m.ideate_video_needed()
+									: m.ideate_image_needed()}
+							</p>
+							<p class="mt-1 text-muted-foreground">{requirement.brief}</p>
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								class="mt-2"
+								onclick={() => {
+									ai.requirementReviewId = accountID;
+									ai.requirementReviewText = posts[0]
+										? (getVariantContent(accountID, posts[0].key) ?? posts[0].content)
+										: '';
+								}}>{m.ideate_remove_requirement()}</Button
+							>
+						</section>
+					{/if}
+				{/each}
 				{#if selectedAccounts.length > 0}
-					<section
-						class="mb-3 flex items-center gap-1 border-b"
-						aria-label={m.compose_destination_tabs()}
-					>
-						<ComposerDestinationTabs
-							accounts={selectedAccounts}
-							activeAccountId={activeVariantAccountId}
-							onActivate={activateVariantTab}
-							{accountLabel}
-							issueCountFor={(account) => accountIssueMessages(account).length}
-							isCustomFor={(account) =>
-								nativeHasCustomText(account) || variantHasMediaOverride(account.id)}
-						/>
-						{#if activeVariantAccount}
-							<ComposerVariantToolbar
-								hasContentOverride={nativeHasCustomText(activeVariantAccount)}
-								resetTextLabel={nativeHasCustomText(activeVariantAccount) &&
-								(!joinedDescriptionKey(activeVariantAccount) ||
-									settingsByAccount[activeVariantAccount.id]?.[
-										joinedDescriptionKey(activeVariantAccount)!
-									])
-									? joinedDescriptionKey(activeVariantAccount)
-										? m.compose_preview_reset()
-										: m.compose_reset_field()
-									: undefined}
-								hasMediaOverride={variantHasMediaOverride(activeVariantAccount.id)}
-								isUnsynced={activeVariantIsUnsynced}
-								uploadsPending={hasPendingPasteMediaUploads}
-								multiAccount={selectedAccounts.length > 1}
-								segmentStrategy={resolvedCapabilities[activeVariantAccount.id]?.segment_strategy}
-								postCount={posts.length}
-								onPreview={() => openAccountPreview(activeVariantAccount!)}
-								onSettings={() => openDestinationSettings(activeVariantAccount!)}
-								onResetField={(field) => resetNativeField(activeVariantAccount!, field)}
-								onToggleSync={() => {
-									const account = activeVariantAccount!;
-									if (nativeHasCustomText(account) || variantHasMediaOverride(account.id))
-										restoreSharedContent(account);
-									else detachSharedContent(account.id);
-								}}
-								onResync={() => restoreSharedContent(activeVariantAccount!)}
-								onDestinationAction={openDestinationAction}
+					<section class="mb-3" aria-label={m.compose_destination_tabs()}>
+						<div class="flex items-center border-b">
+							<ComposerDestinationTabs
+								accounts={selectedAccounts}
+								activeAccountId={activeVariantAccountId}
+								onActivate={activateVariantTab}
+								{accountLabel}
+								issuesFor={accountIssueMessages}
+								isCustomFor={(account) =>
+									nativeHasCustomText(account) || variantHasMediaOverride(account.id)}
 							/>
+						</div>
+						{#if activeVariantAccount}
+							{@const postingAs =
+								capabilityResolver.resolvedCapabilities[activeVariantAccount.id]?.posting_as}
+							<div
+								class={[
+									'flex items-center pt-1',
+									postingAs ? 'justify-between gap-2' : 'justify-end'
+								]}
+							>
+								{#if postingAs}
+									<p class="min-w-0 truncate text-xs text-muted-foreground">
+										{m.compose_posting_to({ name: postingAs })}
+									</p>
+								{/if}
+								<ComposerVariantToolbar
+									hasContentOverride={nativeHasCustomText(activeVariantAccount)}
+									resetTextLabel={nativeHasCustomText(activeVariantAccount) &&
+									(!joinedDescriptionKey(activeVariantAccount) ||
+										nativeHasCaptionOverride(activeVariantAccount))
+										? joinedDescriptionKey(activeVariantAccount)
+											? m.compose_preview_reset()
+											: m.compose_reset_field()
+										: undefined}
+									hasMediaOverride={variantHasMediaOverride(activeVariantAccount.id)}
+									isUnsynced={activeVariantIsUnsynced}
+									uploadsPending={hasPendingPasteMediaUploads}
+									restorableImages={composerMedia.restorableImages}
+									restorablePending={!!composerMedia.fittingImageId}
+									multiAccount={selectedAccounts.length > 1}
+									onPreview={() => showPreview(activeVariantAccount!)}
+									onUseOriginalImage={composerMedia.restoreOriginalImage}
+									onSettings={() =>
+										capabilityResolver.openDestinationSettings(activeVariantAccount!)}
+									onResetField={(field) => resetNativeField(activeVariantAccount!, field)}
+									onToggleSync={() => {
+										const account = activeVariantAccount!;
+										if (nativeHasCustomText(account) || variantHasMediaOverride(account.id))
+											restoreSharedContent(account);
+										else detachSharedContent(account.id);
+									}}
+									onResync={() => restoreSharedContent(activeVariantAccount!)}
+									onDestinationAction={destinationActions.openDestinationAction}
+								/>
+							</div>
 						{/if}
 					</section>
 				{/if}
 
+				{#if joinedAccounts.length > 0}
+					<p class="mb-3 text-sm text-muted-foreground" data-testid="composer-thread-joined">
+						{m.compose_thread_joined_on({
+							networks: [
+								...new Set(joinedAccounts.map((account) => getPlatformName(account.platform)))
+							].join(', ')
+						})}
+					</p>
+				{/if}
+				{#if activeVariantAccount && activeAccountIssues.length > 0}
+					<InlineNotice
+						tone="warning"
+						size="compact"
+						class="mb-3"
+						label={getPlatformName(activeVariantAccount.platform)}
+					>
+						<ul class="space-y-0.5" data-testid="composer-account-issues">
+							{#each activeAccountIssues as issue (issue)}<li>{issue}</li>{/each}
+						</ul>
+						{#snippet actions()}
+							<Button
+								variant="ghost"
+								size="sm"
+								onclick={() => capabilityResolver.openDestinationSettings(activeVariantAccount!)}
+								>{m.compose_platform_settings()}</Button
+							>
+						{/snippet}
+					</InlineNotice>
+				{/if}
+				{#if skippedCustomAccounts.length > 0}
+					<InlineNotice tone="warning" size="compact" class="mb-3" message={skippedCustomMessage}>
+						{#snippet actions()}
+							<Button variant="ghost" size="sm" onclick={applySharedToCustomVariants}
+								>{m.compose_custom_apply_too()}</Button
+							>
+							<Button variant="ghost" size="sm" onclick={keepCustomVariantsSeparate}
+								>{m.compose_custom_keep_separate()}</Button
+							>
+						{/snippet}
+					</InlineNotice>
+				{/if}
 				{#if !activeVariantAccountId && selectedAccounts.length > 0}
 					<ComposerRequiredFields
 						accounts={selectedAccounts}
-						resolvedByAccount={resolvedCapabilities}
+						resolvedByAccount={capabilityResolver.resolvedCapabilities}
 						valuesByAccount={requiredValuesByAccount}
-						optionGroupsByAccount={destinationOptionsByAccount}
-						optionErrorsByAccount={destinationOptionsErrors}
-						optionsLoadingAccountId={destinationOptionsLoadingAccountId}
+						optionGroupsByAccount={capabilityResolver.destinationOptionsByAccount}
+						optionErrorsByAccount={capabilityResolver.destinationOptionsErrors}
+						optionsLoadingAccountIds={capabilityResolver.destinationOptionsLoadingAccountIds}
 						onChange={updateAccountSetting}
 						onFormatChange={selectDestinationFormat}
 						onAddMedia={() => openMediaPicker(activePostIndex)}
@@ -6641,34 +5941,56 @@
 					/>
 				{/if}
 
-				{#if visibleAIStrategies.length > 0}
-					<div
-						class="mb-3 flex gap-2 overflow-x-auto border-y py-3"
-						aria-label={m.compose_ai_strategy_label()}
-					>
-						{#each visibleAIStrategies as destination (destination.account_id)}
-							<div class="min-w-48 rounded-lg border bg-muted/30 px-3 py-2 text-xs">
-								<p class="font-medium text-foreground">
-									{getPlatformName(destination.platform)} · {localizedAIObjective(
-										destination.objective
-									)}
-								</p>
-								<p class="mt-1 text-muted-foreground">
-									{destination.media.treatment === 'none'
-										? m.compose_ai_no_media_recommended()
-										: destination.media.brief ||
-											localizedAIMediaTreatment(destination.media.treatment)}
-								</p>
-								{#if destination.warnings?.length}
-									<p class="mt-1 text-amber-700 dark:text-amber-300">
-										{destination.warnings.join(' ')}
-									</p>
-								{/if}
-							</div>
-						{/each}
-					</div>
+				{#if ai.visibleAIStrategies.length > 0}
+					<AIStrategySummary strategies={ai.visibleAIStrategies} />
 				{/if}
 
+				{#if textCardAccounts.length && !textCardNoticeDismissed}
+					<InlineNotice
+						class="mb-3"
+						message={m.text_card_notice({
+							platform: [
+								...new Set(textCardAccounts.map((account) => getPlatformName(account.platform)))
+							].join(', ')
+						})}
+						dismissLabel={m.common_dismiss()}
+						onDismiss={() => (textCardNoticeDismissed = true)}
+					>
+						{#snippet actions()}<Button
+								variant="ghost"
+								size="sm"
+								aria-label={m.text_card_customize()}
+								onclick={() =>
+									capabilityResolver.openDestinationSettings(
+										activeVariantAccount && textCardAccounts.includes(activeVariantAccount)
+											? activeVariantAccount
+											: textCardAccounts[0]
+									)}
+								><ThemeIcon role="settings" class="size-4 sm:hidden" /><span
+									class="hidden sm:inline">{m.text_card_customize()}</span
+								></Button
+							>{/snippet}
+					</InlineNotice>
+				{/if}
+				{#each selectedAccounts as account (account.id)}
+					<TextCardPreview
+						request={cardRequestForAccount(account)}
+						savedPreview={savedCardPreviews[account.id]}
+						identity={textCardIdentityForAccount(account)}
+						defaults={textCardDefaultsForAccount(account)}
+						showImages={false}
+						onResult={(result) => textCardResults.set(account.id, result)}
+					/>
+				{/each}
+
+				{#if composerMedia.fittingImageId || composerMedia.imagePreparationNotice}<p
+						class="py-2 text-sm text-muted-foreground"
+						role="status"
+					>
+						{composerMedia.fittingImageId
+							? m.compose_image_preparing()
+							: composerMedia.imagePreparationNotice}
+					</p>{/if}
 				{#if activeVariantAccount}
 					{@const accountPreview = previewForAccount(activeVariantAccount)}
 					{@const post = activePost}
@@ -6678,68 +6000,109 @@
 								model={previewForAccount(activeVariantAccount)}
 								editor={{
 									text: nativePostText,
+									media: composerMedia.previewMediaOpen ? undefined : nativePostMedia,
 									title: nativePostTitle,
 									card: nativeLinkCard,
 									poll: nativePoll
 								}}
 							/>
 							{#if post}
-								{@const pendingMediaUploads = visiblePasteMediaUploads(post)}
+								{@const pendingMediaUploads = composerMedia.visiblePasteMediaUploads(post)}
+								{@const mediaBlockedReason = isSubmitting
+									? m.tip_wait_for_save()
+									: pendingMediaUploads.length > 0
+										? m.tip_wait_for_uploads()
+										: getEditorMediaIdsForPost(post).length >= composerMediaLimit
+											? m.tip_media_limit_reached({ count: composerMediaLimit })
+											: ''}
 								<div class="flex flex-wrap items-center gap-2 py-2">
-									<Button
-										variant="ghost"
-										size="icon"
-										aria-label={m.media_picker_add_media()}
-										onclick={() => {
-											if (getEditorMediaIdsForPost(post).length)
-												previewMediaOpen = !previewMediaOpen;
-											else {
-												unsyncAccount(activeVariantAccount!.id);
-												openMediaPicker(activePostIndex);
-											}
-										}}><ThemeIcon role="image" class="size-4" /></Button
-									>
-									{#if !post.poll && !accountPreview.poll && supportsNativePoll(visibleSettings(activeVariantAccount))}
+									<Tip label={m.media_picker_add_media()} hint={mediaBlockedReason}>
+										{#snippet trigger(tipProps)}
+											<!-- A disabled button gets no pointer events, so the wrapper carries its tooltip. -->
+											<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+											<span
+												{...tipProps}
+												tabindex={mediaBlockedReason ? 0 : undefined}
+												class="inline-flex"
+											>
+												<Button
+													variant="ghost"
+													size="icon"
+													aria-label={m.media_picker_add_media()}
+													disabled={!!mediaBlockedReason}
+													onclick={() => openMediaPicker(activePostIndex)}
+													><ThemeIcon role="image" class="size-4" /></Button
+												>
+											</span>
+										{/snippet}
+									</Tip>
+									{#if posts.some((source) => getEditorMediaIdsForPost(source).length)}
 										<Button
 											variant="ghost"
-											size="icon"
-											aria-label={m.compose_add_poll()}
-											disabled={accountControlLoading}
-											aria-busy={accountControlLoading}
-											onclick={() => {
-												pollCreationAccountID = activeVariantAccount!.id;
-												pollEditorPostKey = post.key;
-											}}><ThemeIcon role="poll" class="size-4" /></Button
+											size="sm"
+											aria-expanded={composerMedia.previewMediaOpen}
+											onclick={() =>
+												(composerMedia.previewMediaOpen = !composerMedia.previewMediaOpen)}
+											>{m.compose_edit_media()}</Button
 										>
+									{/if}
+									{#if !post.poll && !accountPreview.poll && supportsNativePoll(visibleSettings(activeVariantAccount))}
+										<Tip label={m.compose_add_poll()}>
+											{#snippet trigger(tipProps)}
+												<Button
+													{...tipProps}
+													variant="ghost"
+													size="icon"
+													aria-label={m.compose_add_poll()}
+													disabled={accountControlLoading}
+													aria-busy={accountControlLoading}
+													onclick={() => {
+														pollCreationAccountID = activeVariantAccount!.id;
+														pollEditorPostKey = post.key;
+													}}><ThemeIcon role="poll" class="size-4" /></Button
+												>
+											{/snippet}
+										</Tip>
 									{/if}
 									<ComposerCharCounter
 										content={accountPreview.segments[0]?.text ?? ''}
 										limits={editorPlatformLimits}
 									/>
-									{#if previewMediaOpen}<Button
-											variant="outline"
-											size="sm"
-											onclick={() => {
-												unsyncAccount(activeVariantAccount!.id);
-												openMediaPicker(activePostIndex);
-											}}>{m.media_picker_add_media()}</Button
-										>{/if}
 								</div>
-								{#if previewMediaOpen || pendingMediaUploads.length}
-									<ComposerMediaGrid
-										mediaIds={getEditorMediaIdsForPost(post)}
+								{#if composerMedia.previewMediaOpen}
+									<div data-testid="composer-media-editor">
+										{#each posts as source, index (source.key)}
+											<div
+												role="region"
+												aria-label={m.compose_drop_zone({ number: index + 1 })}
+												onfocusin={() => setActivePost(index)}
+											>
+												<ComposerMediaGrid
+													mediaIds={getEditorMediaIdsForPost(source)}
+													mediaCount={getEditorMediaIdsForPost(source).length +
+														composerMedia.visiblePasteMediaUploads(source).length}
+													altTexts={editorMediaAltTexts}
+													altTextMaxLength={activeAltTextMaxLength}
+													captioningIds={composerMedia.captioningMediaIds}
+													failedCaptionIds={composerMedia.failedCaptionMediaIds}
+													bind:editingAltMediaId={composerMedia.editingAltMediaId}
+													pendingUploads={composerMedia.visiblePasteMediaUploads(source)}
+													queue={composerMedia.pasteMediaUploadQueue}
+													{isVideoMedia}
+													onRemoveMedia={(mediaIndex) =>
+														composerMedia.removeMedia(index, mediaIndex)}
+													onAltText={composerMedia.setMediaAltText}
+													onRetryCaption={composerMedia.retryMediaAltText}
+												/>
+											</div>
+										{/each}
+									</div>
+								{:else}
+									<PasteUploadList
+										uploads={pendingMediaUploads}
 										mediaCount={getEditorMediaIdsForPost(post).length + pendingMediaUploads.length}
-										altTexts={editorMediaAltTexts}
-										captioningIds={captioningMediaIds}
-										bind:editingAltMediaId
-										pendingUploads={pendingMediaUploads}
-										queue={pasteMediaUploadQueue}
-										{isVideoMedia}
-										onRemoveMedia={(index) => {
-											unsyncAccount(activeVariantAccount!.id);
-											removeMedia(activePostIndex, index);
-										}}
-										onAltText={setMediaAltText}
+										baseCount={getEditorMediaIdsForPost(post).length}
+										queue={composerMedia.pasteMediaUploadQueue}
 									/>
 								{/if}
 							{/if}
@@ -6777,70 +6140,99 @@
 							{#snippet item(post, i, handle)}
 								{@const editorContent = getEditorContentForPost(post)}
 								{@const editorMediaIds = getEditorMediaIdsForPost(post)}
-								{@const pendingMediaUploads = visiblePasteMediaUploads(post)}
-								{@const pasteFeedback = visiblePasteMediaFeedback(post)}
+								{@const pendingMediaUploads = composerMedia.visiblePasteMediaUploads(post)}
+								{@const pasteFeedback = composerMedia.visiblePasteMediaFeedback(post)}
 								{@const editorMediaCount = editorMediaIds.length + pendingMediaUploads.length}
+								{@const addMediaBlockedReason = isSubmitting
+									? m.tip_wait_for_save()
+									: pendingMediaUploads.length > 0
+										? m.tip_wait_for_uploads()
+										: editorMediaCount >= composerMediaLimit
+											? m.tip_media_limit_reached({ count: composerMediaLimit })
+											: !!activeVariantAccountId && !activeVariantIsUnsynced
+												? m.tip_customize_to_change_media()
+												: ''}
 								<div
-									class="group/post relative {isDraggingFile && activePostIndex === i
+									class="group/post relative {composerMedia.isDraggingFile && activePostIndex === i
 										? 'bg-primary/5'
 										: ''}"
 									role="region"
 									aria-label={m.compose_drop_zone({ number: i + 1 })}
 									onfocusin={() => setActivePost(i)}
-									ondragover={handleDragOver}
-									ondragleave={handleDragLeave}
-									ondrop={(e) => handleDrop(e, i)}
+									ondragover={composerMedia.handleDragOver}
+									ondragleave={composerMedia.handleDragLeave}
+									ondrop={(e) => composerMedia.handleDrop(e, i)}
 								>
 									{#if isThread && i < posts.length - 1}
-										<div class="absolute top-0 bottom-0 left-3 w-px bg-border"></div>
+										<div class="absolute start-3 top-0 bottom-0 w-px bg-border"></div>
 									{/if}
 
-									<div class="relative flex gap-3 {isThread ? 'pl-7' : ''}">
+									<div class="relative flex gap-3 {isThread ? 'ps-7' : ''}">
 										{#if isThread}
 											<div class="relative flex flex-col items-center pt-3">
-												<button
-													type="button"
-													class="drag-handle -ml-6 flex size-11 cursor-grab items-center justify-center rounded-md text-muted-foreground opacity-70 transition-opacity hover:bg-muted hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing md:-ml-4 md:size-6 md:opacity-0 md:group-hover/post:opacity-60 [@media(pointer:coarse)]:size-11"
-													title={m.compose_drag_to_reorder()}
-													aria-label={m.compose_drag_to_reorder()}
-													{...handle}
-												>
-													<ThemeIcon role="drag" class="h-4 w-4" />
-												</button>
+												<Tip label={m.compose_drag_to_reorder()}>
+													{#snippet trigger(tipProps)}
+														<button
+															type="button"
+															class="drag-handle group/handle relative z-10 -ms-6 flex size-11 cursor-grab items-center justify-center text-xs font-medium text-muted-foreground tabular-nums active:cursor-grabbing md:-ms-4 md:size-6 [@media(pointer:coarse)]:size-11"
+															aria-label={`${m.compose_thread_post_number({ number: i + 1 })}. ${m.compose_drag_to_reorder()}`}
+															{...mergeProps(tipProps, handle as Parameters<typeof mergeProps>[1])}
+														>
+															<span
+																class="flex size-6 items-center justify-center rounded-full border bg-background transition-colors group-hover/handle:bg-muted group-hover/handle:text-foreground"
+															>
+																<span
+																	class="group-hover/handle:hidden group-focus-visible/handle:hidden"
+																	aria-hidden="true">{i + 1}</span
+																>
+																<ThemeIcon
+																	role="drag"
+																	class="hidden size-3.5 group-hover/handle:block group-focus-visible/handle:block"
+																/>
+															</span>
+														</button>
+													{/snippet}
+												</Tip>
 											</div>
 										{/if}
 
 										<div class="min-w-0 flex-1">
-											<div class="relative">
-												<Textarea
-													id="post-textarea-{i}"
-													dir="auto"
-													aria-label={editorTextIsYouTubeDescription
-														? m.compose_description()
-														: m.compose_post_text()}
-													unstyled
-													{@attach textareaAttachment(i)}
-													value={editorContent}
-													oninput={(e) => {
-														const target = e.target as HTMLTextAreaElement;
-														setEditorContent(i, target.value);
-														autoResize(target);
-													}}
-													onpaste={(e) => handlePaste(e, i)}
-													onfocus={() => setActivePost(i)}
-													placeholder={i === 0
-														? editorTextIsYouTubeDescription
-															? m.compose_describe_video()
-															: m.compose_ai_idea_placeholder()
-														: m.compose_add_to_thread()}
-													class="relative z-10 w-full resize-none overflow-y-hidden border-0 bg-transparent py-2 {isThread
-														? 'pr-12'
-														: 'pr-3 md:pr-4'} text-base leading-7 text-foreground placeholder:text-muted-foreground/70 focus:ring-0 focus:outline-none md:py-3 md:text-lg md:leading-8"
-													style="min-height: {i === 0 ? '120px' : '56px'};"
-													disabled={isSubmitting ||
-														buildingPost ||
-														(!!activeVariantAccountId && !activeVariantIsUnsynced)}
+											{#if i === 0 && writingPrompt && !activeVariantAccountId}
+												<ComposerPromptNote
+													prompt={writingPrompt}
+													onDismiss={() => (writingPrompt = null)}
 												/>
+											{/if}
+											<div class="relative">
+												{#key `${post.key}:${activeVariantAccountId ?? 'shared'}`}
+													<PostEditor
+														id="post-textarea-{i}"
+														label={editorTextIsYouTubeDescription
+															? m.compose_description()
+															: m.compose_post_text()}
+														value={editorValue(post)}
+														onchange={(value) => editorChanged(post, i, value)}
+														lookup={mentionLookup()}
+														minimumQueryLength={mentionMinimumQueryLength}
+														oncreate={activeVariantAccountId ? undefined : createSavedMention}
+														onpaste={(event) => composerMedia.handlePaste(event, i)}
+														onfocus={() => setActivePost(i)}
+														placeholder={i === 0
+															? editorTextIsYouTubeDescription
+																? m.compose_describe_video()
+																: writingPrompt
+																	? m.compose_prompt_placeholder()
+																	: m.compose_ai_idea_placeholder()
+															: m.compose_add_to_thread()}
+														class="relative z-10 w-full border-0 bg-transparent py-2 {isThread
+															? 'pe-12'
+															: 'pe-3 md:pe-4'} text-base leading-7 text-foreground md:py-3 md:text-lg md:leading-8"
+														style="min-height: {i === 0 ? '120px' : '56px'};"
+														disabled={isSubmitting ||
+															ai.buildingPost ||
+															(!!activeVariantAccountId && !activeVariantIsUnsynced)}
+													/>
+												{/key}
 											</div>
 
 											{#if pasteFeedback.length > 0}
@@ -6855,14 +6247,19 @@
 															<li>{message}</li>
 														{/each}
 													</ul>
-													<button
-														type="button"
-														class="flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-														onclick={() => (pasteMediaFeedback = null)}
-														aria-label={m.common_dismiss()}
-													>
-														<ThemeIcon role="close" class="size-3.5" />
-													</button>
+													<Tip label={m.common_dismiss()}>
+														{#snippet trigger(tipProps)}
+															<button
+																{...tipProps}
+																type="button"
+																class="flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+																onclick={() => (composerMedia.pasteMediaFeedback = null)}
+																aria-label={m.common_dismiss()}
+															>
+																<ThemeIcon role="close" class="size-3.5" />
+															</button>
+														{/snippet}
+													</Tip>
 												</div>
 											{/if}
 
@@ -6870,13 +6267,16 @@
 												mediaIds={editorMediaIds}
 												mediaCount={editorMediaCount}
 												altTexts={editorMediaAltTexts}
-												captioningIds={captioningMediaIds}
-												bind:editingAltMediaId
+												altTextMaxLength={activeAltTextMaxLength}
+												captioningIds={composerMedia.captioningMediaIds}
+												failedCaptionIds={composerMedia.failedCaptionMediaIds}
+												bind:editingAltMediaId={composerMedia.editingAltMediaId}
 												pendingUploads={pendingMediaUploads}
-												queue={pasteMediaUploadQueue}
+												queue={composerMedia.pasteMediaUploadQueue}
 												{isVideoMedia}
-												onRemoveMedia={(mi) => removeMedia(i, mi)}
-												onAltText={setMediaAltText}
+												onRemoveMedia={(mi) => composerMedia.removeMedia(i, mi)}
+												onAltText={composerMedia.setMediaAltText}
+												onRetryCaption={composerMedia.retryMediaAltText}
 											/>
 
 											{@render sharedPollControl(post, i, 'summary')}
@@ -6888,76 +6288,117 @@
 													? 'opacity-100'
 													: 'pointer-events-none opacity-0'}"
 											>
-												{#if isThread}<span
-														class="text-xs font-medium text-muted-foreground tabular-nums"
-														>#{i + 1}</span
-													>{/if}
-
-												<button
-													type="button"
-													class="flex size-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 md:size-7"
-													disabled={isSubmitting ||
-														pendingMediaUploads.length > 0 ||
-														editorMediaCount >= composerMediaLimit ||
-														(!!activeVariantAccountId && !activeVariantIsUnsynced)}
-													aria-busy={pendingMediaUploads.length > 0}
-													onclick={() => openMediaPicker(i)}
-													aria-label={m.media_picker_add_media()}
-												>
-													<ThemeIcon role="image" class="h-3.5 w-3.5" />
-												</button>
+												<Tip label={m.media_picker_add_media()} hint={addMediaBlockedReason}>
+													{#snippet trigger(tipProps)}
+														<!-- A disabled button gets no pointer events, so the wrapper carries its tooltip. -->
+														<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+														<span
+															{...tipProps}
+															tabindex={addMediaBlockedReason ? 0 : undefined}
+															class="inline-flex"
+														>
+															<button
+																type="button"
+																class="flex size-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 md:size-7"
+																disabled={!!addMediaBlockedReason}
+																aria-busy={pendingMediaUploads.length > 0}
+																onclick={() => openMediaPicker(i)}
+																aria-label={m.media_picker_add_media()}
+															>
+																<ThemeIcon role="image" class="h-3.5 w-3.5" />
+															</button>
+														</span>
+													{/snippet}
+												</Tip>
 												{#if !post.poll}
-													<button
-														type="button"
-														class="flex size-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50 md:size-7"
-														disabled={accountControlLoading}
-														aria-busy={accountControlLoading}
-														onclick={() => {
-															pollCreationAccountID = undefined;
-															pollEditorPostKey = post.key;
-														}}
-														aria-label={m.compose_add_poll()}
+													{@const anyDestinationSupportsPolls =
+														selectedAccounts.length === 0 ||
+														selectedAccounts.some((account) =>
+															supportsNativePoll(visibleSettings(account))
+														)}
+													{@const pollDisabled =
+														accountControlLoading || !anyDestinationSupportsPolls}
+													<Tip
+														label={m.compose_add_poll()}
+														hint={!accountControlLoading && !anyDestinationSupportsPolls
+															? m.compose_poll_unavailable()
+															: ''}
 													>
-														<ThemeIcon role="poll" class="h-3.5 w-3.5" />
-													</button>
+														{#snippet trigger(tipProps)}
+															<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+															<span
+																{...tipProps}
+																tabindex={pollDisabled ? 0 : undefined}
+																class="inline-flex"
+															>
+																<button
+																	type="button"
+																	class="flex size-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50 md:size-7"
+																	disabled={pollDisabled}
+																	aria-busy={accountControlLoading}
+																	onclick={() => {
+																		pollCreationAccountID = undefined;
+																		pollEditorPostKey = post.key;
+																	}}
+																	aria-label={m.compose_add_poll()}
+																>
+																	<ThemeIcon role="poll" class="h-3.5 w-3.5" />
+																</button>
+															</span>
+														{/snippet}
+													</Tip>
 												{/if}
 
 												<ComposerCharCounter
 													content={getEditorContentForPost(post)}
 													limits={editorPlatformLimits}
+													shortening={textShortening.shorteningKey === 'counter'}
+													onShorten={(limit) => textShortening.shortenFromCounter(i, limit)}
 												/>
 
-												<button
-													type="button"
-													class="-mx-2 flex min-h-11 items-center gap-1.5 px-2 text-xs whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground md:mx-0 md:min-h-7 md:px-0"
-													onclick={addPost}
-												>
-													<ThemeIcon role="add" class="h-3 w-3" />{m.compose_add_post()}
-												</button>
+												<Tip label={m.compose_add_post()} shortcut={formatShortcut('mod+enter')}>
+													{#snippet trigger(tipProps)}
+														<button
+															{...tipProps}
+															type="button"
+															class="-mx-2 flex min-h-11 items-center gap-1.5 px-2 text-xs whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground md:mx-0 md:min-h-7 md:px-0"
+															onclick={addPost}
+															aria-keyshortcuts="Control+Enter Meta+Enter"
+														>
+															<ThemeIcon role="add" class="h-3 w-3" />{m.compose_add_post()}
+														</button>
+													{/snippet}
+												</Tip>
 
 												{#if i === 0 && !activeVariantAccountId && !isThread}
+													<ComposerVoiceChip
+														workspaceId={selectedWorkspaceId}
+														voiceProfileId={ai.aiVoiceProfileID}
+														voiceName={ai.aiVoiceName}
+														onChange={(profile, defaultName) => {
+															ai.aiVoiceProfileID = profile?.id ?? '';
+															ai.aiVoiceName = profile?.name ?? defaultName;
+														}}
+													/>
 													<ComposerAIActionButton
 														hasText={Boolean(posts[0]?.content.trim())}
-														building={buildingPost}
+														building={ai.buildingPost}
 														disabled={!canBuildPost}
-														ideateLabel={m.compose_ai_ideate()}
-														buildLabel={generationUndo
+														ideateLabel={m.nav_ideas()}
+														buildLabel={ai.generationUndo
 															? m.compose_ai_build_again()
 															: m.compose_ai_build()}
 														buildingLabel={m.compose_ai_building()}
-														onclick={buildPostWithAI}
-														title={selectedAccountIds.length === 0
-															? m.compose_ai_destinations_required()
-															: undefined}
+														onclick={ai.buildPostWithAI}
 													/>
 												{/if}
 											</div>
 
-											{#if i === 0 && !activeVariantAccountId && !isThread && postBuilderError}
+											{#if i === 0 && !activeVariantAccountId && !isThread && ai.postBuilderError}
 												<p class="border-t py-3 text-sm text-destructive" role="alert">
-													{postBuilderError}
+													{ai.postBuilderError}
 												</p>
-											{:else if i === 0 && !activeVariantAccountId && generationUndo}
+											{:else if i === 0 && !activeVariantAccountId && ai.generationUndo}
 												<div class="space-y-3 border-t py-3">
 													<div class="flex flex-wrap items-center gap-2">
 														<p class="min-w-0 flex-1 text-sm text-muted-foreground">
@@ -6969,18 +6410,18 @@
 																variant="ghost"
 																size="sm"
 																class="min-h-11 md:min-h-8"
-																onclick={convertGeneratedThreadToPost}
+																onclick={ai.convertGeneratedThreadToPost}
 															>
 																{m.compose_ai_convert_to_post()}
 															</Button>
 														{/if}
-														{#if latestGenerationUndo && latestGenerationUndo !== generationUndo}
+														{#if ai.latestGenerationUndo && ai.latestGenerationUndo !== ai.generationUndo}
 															<Button
 																type="button"
 																variant="ghost"
 																size="sm"
 																class="min-h-11 gap-1.5 md:min-h-8"
-																onclick={undoLatestGenerationApply}
+																onclick={ai.undoLatestGenerationApply}
 															>
 																<ThemeIcon role="undo" class="size-3.5" />
 																{m.image_editor_undo()}
@@ -6991,37 +6432,41 @@
 															variant="ghost"
 															size="sm"
 															class="min-h-11 gap-1.5 md:min-h-8"
-															onclick={restoreIdea}
+															onclick={ai.restoreIdea}
 														>
 															<ThemeIcon role="undo" class="size-3.5" />
 															{m.compose_ai_restore_idea()}
 														</Button>
 													</div>
 												</div>
-												{#if aiMemeCandidates.length > 0 || aiMemeError}
+												{#if ai.aiMemeCandidates.length > 0 || ai.aiMemeError}
 													<div class="border-t py-4">
 														<AIMemeRecommendation
-															candidates={aiMemeCandidates}
-															copy={aiMemeCopy}
-															bind:selectedCandidateId={aiMemeSelectedID}
-															error={aiMemeError}
-															onUse={useAIMeme}
-															onEdit={editAIMeme}
-															onRetry={previewAIMemeCandidate}
+															candidates={ai.aiMemeCandidates}
+															copy={ai.aiMemeCopy}
+															bind:selectedCandidateId={ai.aiMemeSelectedID}
+															error={ai.aiMemeError}
+															onUse={ai.useAIMeme}
+															onEdit={ai.editAIMeme}
+															onRetry={ai.previewAIMemeCandidate}
 														/>
 													</div>
 												{/if}
 											{/if}
 											{#if isThread}
-												<button
-													type="button"
-													class="absolute top-1 right-0 z-20 flex size-11 items-center justify-center rounded-md text-muted-foreground opacity-70 transition-opacity hover:bg-muted hover:text-destructive focus-visible:opacity-100 md:top-3 md:size-7 md:opacity-0 md:group-hover/post:opacity-100 [@media(pointer:coarse)]:size-11"
-													onclick={() => removePost(i)}
-													title={m.compose_remove_post()}
-													aria-label={m.compose_remove_post()}
-												>
-													<ThemeIcon role="delete" class="h-3.5 w-3.5" />
-												</button>
+												<Tip label={m.compose_remove_post()}>
+													{#snippet trigger(tipProps)}
+														<button
+															{...tipProps}
+															type="button"
+															class="absolute end-0 top-1 z-20 flex size-11 items-center justify-center rounded-md text-muted-foreground opacity-70 transition-opacity hover:bg-muted hover:text-destructive focus-visible:opacity-100 md:top-3 md:size-7 md:opacity-0 md:group-hover/post:opacity-100 [@media(pointer:coarse)]:size-11"
+															onclick={() => removePost(i)}
+															aria-label={m.compose_remove_post()}
+														>
+															<ThemeIcon role="delete" class="h-3.5 w-3.5" />
+														</button>
+													{/snippet}
+												</Tip>
 											{/if}
 										</div>
 									</div>
@@ -7032,236 +6477,122 @@
 				{/if}
 			</div>
 		</div>
+		{#if wideLayout && sidePreviewVisible && sidePreviewAccount && !activeVariantAccount}
+			{@const sidePreviewModel = previewForAccount(sidePreviewAccount)}
+			<aside
+				class="flex w-[22rem] shrink-0 flex-col border-s bg-muted/20"
+				aria-label={m.compose_preview()}
+				data-testid="composer-side-preview"
+			>
+				<div
+					class="flex shrink-0 items-center justify-between gap-2 border-b bg-background/60 px-4 py-3"
+				>
+					{@render previewHeading(sidePreviewAccount)}
+					<Tip label={m.compose_hide_preview()}>
+						{#snippet trigger(tipProps)}
+							<Button
+								{...tipProps}
+								variant="ghost"
+								size="icon-sm"
+								class="shrink-0 text-muted-foreground"
+								onclick={toggleSidePreview}
+								aria-label={m.compose_hide_preview()}
+								data-testid="composer-side-preview-hide"
+							>
+								<ThemeIcon role="close" class="size-4" />
+							</Button>
+						{/snippet}
+					</Tip>
+				</div>
+				<div class="min-h-0 flex-1 overflow-y-auto p-4">
+					<ComposerPreview model={sidePreviewModel} />
+				</div>
+			</aside>
+		{/if}
 	</div>
+	{#if !desktopComposerControls.current}
+		<div
+			class="shrink-0 border-t bg-background/95 px-3 py-2 backdrop-blur-md"
+			data-testid="mobile-composer-action-bar"
+		>
+			<DestinationNoticeList
+				notices={publishNotices}
+				accountLabels={deliveryAccountLabels}
+				class="mb-2"
+			/>
+			{#if isEditMode && !autoSavesDraft}
+				{@render editActions('w-full')}
+			{:else}
+				{@render publishActions('w-full')}
+			{/if}
+		</div>
+	{/if}
 </div>
 
-<AIWorkspaceDialog
-	bind:open={aiWorkspaceOpen}
-	entry={aiWorkspaceEntry}
-	step={aiWorkspaceStep}
-	copy={repurposeReviewActive ? repurposeWorkspaceCopy : aiWorkspaceCopy}
-	opportunities={aiWorkspaceOpportunities}
-	selectedOpportunityId={aiSelectedOpportunityID}
-	angles={aiWorkspaceAngles}
-	selectedAngleId={aiSelectedAngleID}
-	generationPhases={aiGenerationPhases}
-	generationMessage={aiGenerationMessage}
-	destinationSummary={selectedAccounts.length === 1
-		? m.compose_ai_destination_summary_one({ count: selectedAccounts.length })
-		: m.compose_ai_destination_summary_many({ count: selectedAccounts.length })}
-	voiceSummary={m.compose_ai_writing_as({ voice: aiVoiceName })}
-	loadingOpportunities={aiOpportunityLoading}
-	opportunityLoadingMessage={aiOpportunitySlow
-		? m.compose_ai_finding_ideas_slow()
-		: m.compose_ai_finding_ideas()}
-	findingMore={aiFindingMore}
-	generating={buildingPost}
-	generationActive={aiGenerationActive}
-	cancelling={aiCancelling}
-	canCancel={aiActiveBuild?.state === 'queued' || aiActiveBuild?.state === 'building'}
-	applyPending={aiApplyPending}
-	error={postBuilderError}
-	onSelectOpportunity={selectPublicationOpportunity}
-	onSelectAngle={(angle) => {
-		aiSelectedAngleID = angle.id;
-		const selected = aiAngles.find((candidate) => candidate.id === angle.id);
-		if (selected) aiObjective = selected.objective;
-	}}
-	onDiscover={() => void discoverPublicationIdeas()}
-	onContinue={() => void continuePublicationOpportunity()}
-	onFindMore={() => void loadPublicationOpportunities(true)}
-	onBack={aiWorkspaceEntry === 'ideate'
-		? () => {
-				postBuilderError = '';
-				aiWorkspaceStep = 'opportunities';
-				aiAngles = [];
-				aiSelectedAngleID = '';
-			}
-		: undefined}
-	onBuild={() => void startSelectedPublicationBuild()}
-	onCancel={() => void cancelActivePublicationBuild()}
-	onRetry={aiActiveBuild?.state === 'failed'
-		? () => void retryActivePublicationBuild()
-		: aiBuildCreateRejected
-			? undefined
-			: aiWorkspaceStep === 'opportunities'
-				? () => void loadPublicationOpportunities()
-				: () => void loadPublicationAngles(aiGenerationIdea)}
-	onApply={applyReadyPublicationBuild}
-	onKeepEditing={keepCurrentComposerEdits}
-	onDismissError={() => (postBuilderError = '')}
->
-	{#snippet context()}
-		{#if aiWorkspaceStep === 'brief'}
-			<label class="mx-auto grid max-w-2xl gap-2 text-sm font-medium">
-				{m.compose_ai_brief()}
-				<Textarea
-					bind:value={aiIdeationBrief}
-					maxlength={1000}
-					rows={5}
-					placeholder={m.compose_ai_brief_placeholder()}
-				/>
-			</label>
-		{:else if aiWorkspaceStep === 'angles'}
-			<div class="grid gap-3 rounded-lg border bg-muted/25 p-3 sm:grid-cols-2">
-				<label class="grid gap-1.5 text-xs font-medium">
-					{m.compose_ai_context_objective()}
-					<Input
-						bind:value={aiObjective}
-						maxlength={200}
-						placeholder={m.compose_ai_context_objective_placeholder()}
-					/>
-				</label>
-				<label class="grid gap-1.5 text-xs font-medium">
-					{m.compose_ai_context_change()}
-					<Input
-						bind:value={aiChangeRequest}
-						maxlength={500}
-						placeholder={m.compose_ai_context_change_placeholder()}
-					/>
-				</label>
-				<details class="sm:col-span-2">
-					<summary class="min-h-8 cursor-pointer text-xs font-medium text-muted-foreground">
-						{m.compose_ai_context_add()}
-					</summary>
-					<div class="mt-2 grid gap-3 sm:grid-cols-2">
-						<label class="grid gap-1.5 text-xs font-medium">
-							{m.compose_ai_context_notes()}
-							<Textarea
-								bind:value={aiContextNotes}
-								maxlength={10000}
-								rows={3}
-								placeholder={m.compose_ai_context_notes_placeholder()}
-							/>
-						</label>
-						<label class="grid gap-1.5 text-xs font-medium">
-							{m.compose_ai_context_links()}
-							<Textarea
-								bind:value={aiContextURLs}
-								rows={3}
-								placeholder={m.compose_ai_context_links_placeholder()}
-							/>
-						</label>
-						<label class="flex min-h-11 items-center gap-2 text-xs sm:col-span-2">
-							<Checkbox
-								checked={aiContextMayPublish}
-								onCheckedChange={(checked) => (aiContextMayPublish = checked === true)}
-							/>
-							{m.compose_ai_context_allow_notes()}
-						</label>
-						{#if selectedAIAssets().length > 0}
-							<p class="text-xs text-muted-foreground sm:col-span-2">
-								{selectedAIAssets().length === 1
-									? m.compose_ai_context_attachment_one({ count: selectedAIAssets().length })
-									: m.compose_ai_context_attachment_many({ count: selectedAIAssets().length })}
-							</p>
-						{/if}
-					</div>
-				</details>
-			</div>
-		{/if}
-	{/snippet}
-</AIWorkspaceDialog>
+{#snippet previewHeading(account: SocialAccount)}
+	{#if !activeVariantAccount && selectedAccounts.length > 1}
+		<AppSelect
+			class="h-8 min-w-0 flex-1 text-sm"
+			ariaLabel={m.compose_preview_as()}
+			value={account.id}
+			options={selectedAccounts.map((option) => ({
+				value: option.id,
+				label: `${accountLabel(option)} · ${getPlatformName(option.platform)}`
+			}))}
+			onValueChange={(value) => (sidePreviewAccountId = value)}
+		/>
+	{:else}
+		<p class="min-w-0 truncate text-sm font-medium">
+			{m.compose_preview()} · {getPlatformName(account.platform)}
+		</p>
+	{/if}
+{/snippet}
 
-<Dialog.Root bind:open={destinationActionOpen}>
-	<Dialog.Content class="sm:max-w-md">
-		<Dialog.Header>
-			<Dialog.Title>
-				{destinationAction === 'copy' ? m.compose_copy_rendition() : m.compose_apply_media()}
-			</Dialog.Title>
-			<Dialog.Description>
-				{destinationAction === 'copy'
-					? m.compose_copy_rendition_description()
-					: m.compose_apply_media_description()}
-			</Dialog.Description>
-		</Dialog.Header>
-		<div class="space-y-2 py-2">
-			{#each selectedAccounts.filter((account) => account.id !== activeVariantAccountId) as account (account.id)}
-				<label class="flex min-h-12 items-center gap-3 rounded-md border px-3 py-2 text-sm">
-					<Checkbox
-						checked={destinationActionTargetIds.includes(account.id)}
-						disabled={hasPendingPasteMediaUploads}
-						onCheckedChange={() => toggleDestinationActionTarget(account.id)}
-					/>
-					<SocialAccountIdentity
-						class="min-w-0 flex-1"
-						name={accountLabel(account)}
-						platform={account.platform}
-						avatarUrl={account.account_avatar_url}
-					/>
-				</label>
-			{/each}
-		</div>
-		<Dialog.Footer>
-			<Button type="button" variant="outline" onclick={() => (destinationActionOpen = false)}>
-				{m.common_cancel()}
-			</Button>
-			<Button
-				type="button"
-				disabled={hasPendingPasteMediaUploads || destinationActionTargetIds.length === 0}
-				onclick={applyDestinationAction}
-			>
-				{m.compose_apply_changes()}
-			</Button>
-		</Dialog.Footer>
-	</Dialog.Content>
-</Dialog.Root>
-
-<Sheet.Root bind:open={composerSettingsOpen}>
-	<Sheet.Content
-		side="right"
-		class="w-full! gap-0 overflow-y-auto p-0 sm:max-w-lg!"
-		data-testid="composer-settings-sheet"
-	>
-		<Sheet.Header class="border-b px-5 py-5 pr-16 text-left">
-			<Sheet.Title>{m.compose_post_settings()}</Sheet.Title>
-			<Sheet.Description>{m.compose_post_settings_body()}</Sheet.Description>
-		</Sheet.Header>
-		{#if onOpenVersionHistory || onCopyAsDraft}
-			<div class="grid gap-1 border-b p-3">
-				{#if onOpenVersionHistory}
-					<Button
-						type="button"
-						variant="ghost"
-						class="h-11 w-full justify-start gap-3 px-3"
-						onclick={openVersionHistory}
-					>
-						<ThemeIcon role="history" class="size-4 text-muted-foreground" />
-						{m.image_editor_version_history()}
-					</Button>
-				{/if}
-				{#if onCopyAsDraft}
-					<Button
-						type="button"
-						variant="ghost"
-						class="h-11 w-full justify-start gap-3 px-3"
-						onclick={onCopyAsDraft}
-						disabled={copyingDraft}
-					>
-						{#if copyingDraft}
-							<ProtectedIcon icon="loading" class="size-4 animate-spin text-muted-foreground" />
-							{m.publication_copying()}
-						{:else}
-							<ThemeIcon role="copy" class="size-4 text-muted-foreground" />
-							{m.publication_copy_as_draft()}
-						{/if}
-					</Button>
-				{/if}
+{#if !wideLayout && sidePreviewAccount}
+	<Sheet.Root bind:open={compactPreviewOpen}>
+		<Sheet.Content
+			side={desktopComposerControls.current ? 'right' : 'bottom'}
+			class="w-full! gap-0 p-0 max-sm:max-h-[90dvh] max-sm:rounded-t-xl sm:max-w-md!"
+			data-testid="composer-compact-preview"
+		>
+			<Sheet.Header class="border-b px-4 py-3 pe-16 text-start">
+				<Sheet.Title class="sr-only">{m.compose_preview()}</Sheet.Title>
+				{@render previewHeading(sidePreviewAccount)}
+			</Sheet.Header>
+			<div class="min-h-0 flex-1 overflow-y-auto p-4">
+				<ComposerPreview model={previewForAccount(sidePreviewAccount)} />
 			</div>
-		{/if}
-		<div class="p-5">
-			<ComposerRepostControl
-				workspaceID={selectedWorkspaceId}
-				sourcePlatforms={[
-					...new Set(selectedAccounts.map((account) => getPlatformKey(account.platform)))
-				]}
-				bind:value={repostOverride}
-				disabled={!selectedWorkspaceId || isSaving || isSubmitting}
-				onChange={scheduleAutoSave}
-			/>
-		</div>
-	</Sheet.Content>
-</Sheet.Root>
+		</Sheet.Content>
+	</Sheet.Root>
+{/if}
+
+<ComposerAIWorkspace {ai} accounts={selectedAccounts} workspaceId={selectedWorkspaceId} />
+
+<DestinationActionDialog
+	action={destinationActions}
+	accounts={selectedAccounts}
+	activeAccountId={activeVariantAccountId}
+	uploadsPending={hasPendingPasteMediaUploads}
+	{accountLabel}
+/>
+
+<ComposerSettingsSheet
+	bind:open={composerSettingsOpen}
+	workspaceId={selectedWorkspaceId}
+	{publicationId}
+	{reviewState}
+	prepareReview={prepareClientReview}
+	onReviewChanged={applyClientReview}
+	sourcePlatforms={[
+		...new Set(selectedAccounts.map((account) => getPlatformKey(account.platform)))
+	]}
+	bind:repostOverride
+	busy={isSaving || isSubmitting}
+	onRepostChange={scheduleAutoSave}
+	{onOpenVersionHistory}
+	{onCopyAsDraft}
+	{copyingDraft}
+/>
 
 <MediaPicker
 	bind:open={mediaPickerOpen}
@@ -7271,7 +6602,7 @@
 		: posts[mediaPickerPostIndex]
 			? getEditorMediaIdsForPost(posts[mediaPickerPostIndex])
 			: []}
-	currentMediaMimeTypes={Object.fromEntries(mediaMimeTypes)}
+	currentMediaMimeTypes={Object.fromEntries(composerMedia.mediaMimeTypes)}
 	maxSelection={composerMediaLimit}
 	multiple={composerMediaLimit > 1}
 	purpose={isThread ? 'thread_segment' : 'post_media'}
@@ -7279,9 +6610,9 @@
 	compactNavigation
 	autoConfirmUploads
 	initialMode={mediaPickerInitialMode}
-	memeInitialIdea={mediaPickerMemeIdea}
-	memeInitialCandidate={mediaPickerMemeCandidate}
-	memeInitialPreview={mediaPickerMemePreview}
+	memeInitialIdea={ai.mediaPickerMemeIdea}
+	memeInitialCandidate={ai.mediaPickerMemeCandidate}
+	memeInitialPreview={ai.mediaPickerMemePreview}
 	initialFiles={mediaPickerInitialFiles}
 	onInitialFilesConsumed={() => (mediaPickerInitialFiles = [])}
 	onConfirm={async (ids) => {
@@ -7291,140 +6622,138 @@
 		const previousIds = posts[mediaPickerPostIndex]
 			? getEditorMediaIdsForPost(posts[mediaPickerPostIndex])
 			: [];
-		if (mediaPickerInitialMode === 'meme' && mediaPickerMemeCandidate) {
-			let attached = false;
-			if (mediaPickerMemeRequestGeneration === aiMemeRequestGeneration) {
-				for (const mediaID of ids) {
-					attached =
-						(await attachAIMemeToTargets(
-							mediaID,
-							mediaPickerMemeTargetAccountIDs,
-							selectedWorkspaceId
-						)) || attached;
-				}
-			}
-			if (!attached) return false;
+		if (mediaPickerInitialMode === 'meme' && ai.mediaPickerMemeCandidate) {
+			if (!(await ai.confirmPickerMeme(ids))) return false;
 			mediaPickerInitialMode = 'upload';
-			mediaPickerMemeIdea = '';
-			mediaPickerMemeCandidate = undefined;
-			mediaPickerMemePreview = '';
-			mediaPickerMemeTargetAccountIDs = [];
-			aiMemeCandidates = [];
 			return true;
 		}
 		const addedIds = ids.filter((id) => !previousIds.includes(id));
-		setEditorMediaIds(mediaPickerPostIndex, ids);
-		await hydrateMediaMetadata(selectedWorkspaceId, addedIds, true);
-		void generateMissingMediaAltText(addedIds, postContext);
+		const post = posts[mediaPickerPostIndex];
+		if (!post) return false;
+		const target = composerMedia.pasteMediaTargetForPost(post);
+		if (!target) return false;
+		const authoredContext = composerMedia.imagePreparationContext;
+		const preparedAdded = await composerMedia.prepareNewImageIds(addedIds, target.workspaceId);
+		if (
+			!preparedAdded ||
+			authoredContext !== composerMedia.imagePreparationContext ||
+			!arraysEqual(composerMedia.mediaIdsForPasteTarget(target), previousIds)
+		)
+			return false;
+		const preparedIds = ids.map((id) => {
+			const index = addedIds.indexOf(id);
+			return index < 0 ? id : preparedAdded[index];
+		});
+		composerMedia.setPasteTargetMediaIds(target, preparedIds);
+		void composerMedia.generateMissingMediaAltText(
+			preparedIds.filter((id) => !previousIds.includes(id)),
+			postContext
+		);
 	}}
-	onCreate={openImageEditorFromComposer}
-	onCreateTemplate={openTemplateEditorFromComposer}
-	onCreateVideo={openVideoEditorFromComposer}
+	onCreate={editorHandoff.openImageEditorFromComposer}
+	onCreateTemplate={editorHandoff.openTemplateEditorFromComposer}
+	onCreateVideo={editorHandoff.openVideoEditorFromComposer}
 />
 
-<DestinationSettingsDialog
-	bind:open={settingsDialogOpen}
-	account={settingsAccount}
-	settings={settingsDialogFields}
-	emptySettingsHint={settingsDialogEmptyHint}
-	values={settingsDialogValues}
-	mediaItems={settingsDialogMedia}
-	mediaValues={settingsDialogMediaValues}
-	optionGroups={settingsAccount ? (destinationOptionsByAccount[settingsAccount.id] ?? {}) : {}}
-	optionNextCursors={settingsAccount
-		? (destinationOptionCursorsByAccount[settingsAccount.id] ?? {})
-		: {}}
-	optionsLoading={settingsAccount?.id === destinationOptionsLoadingAccountId}
-	optionsError={settingsAccount ? (destinationOptionsErrors[settingsAccount.id] ?? '') : ''}
-	scopeLabel={isThread ? m.compose_thread_post({ number: activePostIndex + 1 }) : ''}
-	formatValue={settingsAccount
-		? requestedOutputProfiles[settingsAccount.id] ||
-			resolvedCapabilities[settingsAccount.id]?.output_profile ||
-			''
-		: ''}
-	formatOptions={settingsAccount && accountUsesManualFormat(settingsAccount)
-		? destinationFormatOptions(settingsAccount)
-		: []}
-	formatRequired={settingsAccount
-		? (resolvedCapabilities[settingsAccount.id]?.format_selection_required ?? false)
-		: false}
-	onFormatChange={(value) => {
-		if (settingsAccount) selectDestinationFormat(settingsAccount, value);
-	}}
-	onChange={(key, value) => {
-		if (settingsAccount) updateAccountSetting(settingsAccount, key, value);
-	}}
-	onMediaChange={(mediaID, key, value) => {
-		if (settingsAccount) updateMediaAccountSetting(settingsAccount, mediaID, key, value);
-	}}
-	onOptionSearch={(setting, search) => {
-		if (settingsAccount && setting.options_source) {
-			void loadDestinationOptions(settingsAccount, true, setting.options_source, search);
-		}
-	}}
-	onOptionLoadMore={(setting) => {
-		if (settingsAccount && setting.options_source) {
-			void loadDestinationOptions(settingsAccount, true, setting.options_source, '', true);
-		}
-	}}
-	onRetry={() => {
-		if (settingsAccount) void loadDestinationOptions(settingsAccount, true);
-	}}
-	onFileChange={uploadDestinationSettingFile}
-	onEditCover={editDestinationCover}
-/>
+{#if settingsDialogOpen}
+	{#await import('./destination-settings-dialog.svelte') then { default: DestinationSettingsDialog }}
+		<DestinationSettingsDialog
+			bind:open={settingsDialogOpen}
+			textCardSavedPreview={settingsAccount ? savedCardPreviews[settingsAccount.id] : undefined}
+			textCardText={settingsAccount
+				? authoredPreviewForAccount(settingsAccount)
+						.segments.map((segment) => segment.text)
+						.join('\n\n')
+				: ''}
+			textCardAttachmentCount={settingsAccount
+				? authoredPreviewForAccount(settingsAccount).media.length
+				: 0}
+			account={settingsAccount}
+			notices={settingsAccount
+				? (capabilityResolver.resolvedCapabilities[settingsAccount.id]?.notices ?? [])
+				: []}
+			postingAs={settingsAccount
+				? (capabilityResolver.resolvedCapabilities[settingsAccount.id]?.posting_as ?? '')
+				: ''}
+			settings={settingsDialogFields}
+			emptySettingsHint={settingsDialogEmptyHint}
+			values={settingsDialogValues}
+			mediaItems={settingsDialogMedia}
+			mediaValues={settingsDialogMediaValues}
+			optionGroups={settingsAccount
+				? (capabilityResolver.destinationOptionsByAccount[settingsAccount.id] ?? {})
+				: {}}
+			optionNextCursors={settingsAccount
+				? (capabilityResolver.destinationOptionCursorsByAccount[settingsAccount.id] ?? {})
+				: {}}
+			optionsLoading={settingsAccount
+				? capabilityResolver.destinationOptionsLoadingAccountIds.has(settingsAccount.id)
+				: false}
+			optionsError={settingsAccount
+				? (capabilityResolver.destinationOptionsErrors[settingsAccount.id] ?? '')
+				: ''}
+			scopeLabel={isThread ? m.compose_thread_post({ number: activePostIndex + 1 }) : ''}
+			formatValue={settingsAccount
+				? requestedOutputProfiles[settingsAccount.id] ||
+					capabilityResolver.resolvedCapabilities[settingsAccount.id]?.output_profile ||
+					''
+				: ''}
+			formatOptions={settingsAccount && accountUsesManualFormat(settingsAccount)
+				? destinationFormatOptions(settingsAccount)
+				: []}
+			formatRequired={settingsAccount
+				? (capabilityResolver.resolvedCapabilities[settingsAccount.id]?.format_selection_required ??
+					false)
+				: false}
+			socialSet={selectedSocialSetId && selectedWorkspaceId
+				? { workspaceId: selectedWorkspaceId, id: selectedSocialSetId }
+				: undefined}
+			onFormatChange={(value) => {
+				if (settingsAccount) selectDestinationFormat(settingsAccount, value);
+			}}
+			onChange={(key, value) => {
+				if (settingsAccount) updateAccountSetting(settingsAccount, key, value);
+			}}
+			onMediaChange={(mediaID, key, value) => {
+				if (settingsAccount) updateMediaAccountSetting(settingsAccount, mediaID, key, value);
+			}}
+			onOptionSearch={(setting, search) => {
+				if (settingsAccount && setting.options_source) {
+					void capabilityResolver.loadDestinationOptions(
+						settingsAccount,
+						true,
+						setting.options_source,
+						search
+					);
+				}
+			}}
+			onOptionLoadMore={(setting) => {
+				if (settingsAccount && setting.options_source) {
+					void capabilityResolver.loadDestinationOptions(
+						settingsAccount,
+						true,
+						setting.options_source,
+						'',
+						true
+					);
+				}
+			}}
+			onRetry={() => {
+				if (settingsAccount) void capabilityResolver.loadDestinationOptions(settingsAccount, true);
+			}}
+			onFileChange={uploadDestinationSettingFile}
+			onEditCover={editorHandoff.editDestinationCover}
+		/>
+	{/await}
+{/if}
 
-<Dialog.Root
-	open={workspaceSwitchState !== null}
-	onOpenChange={(open) => {
-		if (!open && workspaceSwitchState && !workspaceSwitchState.intent) stayInComposerWorkspace();
-	}}
->
-	<Dialog.Content class="sm:max-w-lg" data-testid="composer-workspace-switch-dialog">
-		<Dialog.Header>
-			<Dialog.Title>{m.compose_workspace_switch_title()}</Dialog.Title>
-			<Dialog.Description>
-				{m.compose_workspace_switch_body({
-					workspace: workspaceSwitchState?.toWorkspaceName ?? ''
-				})}
-			</Dialog.Description>
-		</Dialog.Header>
-		{#if workspaceSwitchState?.error}
-			<p class="text-sm text-destructive" role="alert">{workspaceSwitchState.error}</p>
-		{/if}
-		<Dialog.Footer class="gap-2 sm:justify-between">
-			<Button
-				type="button"
-				variant="ghost"
-				onclick={stayInComposerWorkspace}
-				disabled={Boolean(workspaceSwitchState?.intent)}
-			>
-				{m.compose_workspace_switch_stay()}
-			</Button>
-			<div class="flex flex-col-reverse gap-2 sm:flex-row">
-				<Button
-					type="button"
-					variant="destructive"
-					onclick={discardBeforeWorkspaceSwitch}
-					disabled={Boolean(workspaceSwitchState?.intent)}
-				>
-					{m.compose_workspace_switch_discard()}
-				</Button>
-				<Button
-					type="button"
-					onclick={saveBeforeWorkspaceSwitch}
-					disabled={Boolean(workspaceSwitchState?.intent)}
-					aria-busy={workspaceSwitchState?.intent === 'save'}
-				>
-					{#if workspaceSwitchState?.intent === 'save'}
-						<ProtectedIcon icon="loading" class="size-4 animate-spin" />
-					{/if}
-					{isEditMode ? m.compose_save_changes() : m.compose_save_draft()}
-				</Button>
-			</div>
-		</Dialog.Footer>
-	</Dialog.Content>
-</Dialog.Root>
+<WorkspaceSwitchDialog
+	state={workspaceSwitchState}
+	editMode={isEditMode}
+	onStay={stayInComposerWorkspace}
+	onDiscard={discardBeforeWorkspaceSwitch}
+	onSave={saveBeforeWorkspaceSwitch}
+/>
 
 <DestructiveConfirmDialog
 	bind:open={showDeleteConfirm}

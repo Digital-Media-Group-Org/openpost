@@ -19,13 +19,14 @@ import (
 )
 
 func TestInstanceAdministratorCanEditAndRestorePostGenerationPrompts(t *testing.T) {
+	t.Parallel()
 	e := newAIPromptTestServer(t, true, browserSessionTestAuthenticator())
 
 	listed := requestAIPrompts(t, e, http.MethodGet, "/api/v1/admin/ai-prompts", nil)
 	require.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
 	var catalogue AIPromptsResponse
 	require.NoError(t, json.Unmarshal(listed.Body.Bytes(), &catalogue))
-	require.Len(t, catalogue.Prompts, 14)
+	require.Len(t, catalogue.Prompts, 15)
 	require.NotEmpty(t, catalogue.FixedOutputContract)
 
 	custom := "Write a compact technical update with no launch language."
@@ -45,6 +46,7 @@ func TestInstanceAdministratorCanEditAndRestorePostGenerationPrompts(t *testing.
 }
 
 func TestInstanceAIPromptsRequireAdministratorBrowserSession(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name          string
 		isAdmin       bool
@@ -73,7 +75,7 @@ func newAIPromptTestServer(t *testing.T, isAdmin bool, authenticator middleware.
 	require.NoError(t, err)
 	service := aiprompts.NewService(db, servicecrypto.NewTokenEncryptor("0123456789abcdef0123456789abcdef"))
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	NewAIPromptHandler(service, db, authenticator).RegisterRoutes(api)
 	return e
 }

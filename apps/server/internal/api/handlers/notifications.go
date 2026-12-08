@@ -9,6 +9,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/openpost/backend/internal/api/middleware"
 	"github.com/openpost/backend/internal/services/notifications"
+	"github.com/openpost/backend/internal/services/workspaceaccess"
 	"github.com/uptrace/bun"
 )
 
@@ -107,7 +108,7 @@ func (h *NotificationHandler) RegisterRoutes(api huma.API) {
 			return nil, err
 		}
 		if !input.Body.All && len(input.Body.IDs) == 0 {
-			return nil, huma.Error400BadRequest("ids or all is required")
+			return nil, huma.Error400BadRequest("Select at least one notification, or choose to apply this to all notifications.")
 		}
 		if err := h.service.MarkRead(ctx, middleware.GetUserID(ctx), workspaceID, input.Body.IDs, input.Body.All); err != nil {
 			return nil, huma.Error500InternalServerError("failed to update notifications")
@@ -129,7 +130,7 @@ func (h *NotificationHandler) RegisterRoutes(api huma.API) {
 			return nil, err
 		}
 		if !input.Body.All && len(input.Body.IDs) == 0 {
-			return nil, huma.Error400BadRequest("ids or all is required")
+			return nil, huma.Error400BadRequest("Select at least one notification, or choose to apply this to all notifications.")
 		}
 		if err := h.service.Delete(ctx, middleware.GetUserID(ctx), workspaceID, input.Body.IDs, input.Body.All); err != nil {
 			return nil, huma.Error500InternalServerError("failed to delete notifications")
@@ -285,15 +286,5 @@ func notificationMuteActor(ctx context.Context) notifications.MuteActor {
 }
 
 func (h *NotificationHandler) requireWorkspaceAccess(ctx context.Context, workspaceID string) error {
-	if strings.TrimSpace(workspaceID) == "" {
-		return huma.Error400BadRequest("workspace_id is required")
-	}
-	ok, err := workspaceReadAllowed(ctx, h.db, workspaceID, middleware.GetUserID(ctx))
-	if err != nil {
-		return huma.Error500InternalServerError("failed to verify workspace access")
-	}
-	if !ok {
-		return huma.Error403Forbidden("workspace access denied")
-	}
-	return nil
+	return requireWorkspaceLevel(ctx, h.db, workspaceID, middleware.GetUserID(ctx), workspaceaccess.LevelRead)
 }

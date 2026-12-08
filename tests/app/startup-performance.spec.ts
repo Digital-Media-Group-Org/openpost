@@ -1,20 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { authenticatePage, createWorkspace, registerUser } from "./helpers";
 
 // Cold downloads and network failures must reach the network, not a service worker.
 test.use({ serviceWorkers: "block" });
 
-test("Appearance does not download every settings panel", async ({ page, request }) => {
-  const { token } = await registerUser(request, `settings-budget-${randomUUID()}@example.com`);
-  await createWorkspace(request, token, "Settings performance");
-  await authenticatePage(page, token);
-  await page.goto("/settings?tab=appearance");
-  await expect(
-    page.getByRole("heading", { name: "Appearance", exact: true }).first(),
-  ).toBeVisible();
-  await page.waitForLoadState("networkidle");
-  const scriptBytes = await page.evaluate(() =>
+async function downloadedScriptBytes(page: Page): Promise<number> {
+  return page.evaluate(() =>
     performance
       .getEntriesByType("resource")
       .filter(
@@ -23,6 +15,16 @@ test("Appearance does not download every settings panel", async ({ page, request
       .filter((entry) => new URL(entry.name).pathname.endsWith(".js"))
       .reduce((total, entry) => total + entry.decodedBodySize, 0),
   );
+}
+
+test("Appearance does not download every settings panel", async ({ page, request }) => {
+  const { token } = await registerUser(request, `settings-budget-${randomUUID()}@example.com`);
+  await createWorkspace(request, token, "Settings performance");
+  await authenticatePage(page, token);
+  await page.goto("/settings?tab=appearance");
+  await expect(page.locator("[data-theme-library-card]").first()).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  const scriptBytes = await downloadedScriptBytes(page);
   expect(scriptBytes).toBeGreaterThan(0);
   expect(scriptBytes).toBeLessThan(3_000_000);
 });
@@ -31,18 +33,14 @@ test("login stays within its JavaScript budget with analytics disabled", async (
   await page.goto("/login");
   await expect(page.getByRole("textbox", { name: "Email", exact: true })).toBeVisible();
   await page.waitForLoadState("networkidle");
-  const scriptBytes = await page.evaluate(() =>
-    performance
-      .getEntriesByType("resource")
-      .filter(
-        (entry): entry is PerformanceResourceTiming => entry instanceof PerformanceResourceTiming,
-      )
-      .filter((entry) => new URL(entry.name).pathname.endsWith(".js"))
-      .reduce((total, entry) => total + entry.decodedBodySize, 0),
-  );
+  const scriptBytes = await downloadedScriptBytes(page);
   // Decoded bytes make the budget independent of server compression settings.
+  // Production message modules carry every locale's text, so finishing a
+  // translation pass grows this page even though only one locale renders.
+  // The theme color validator loads only for custom themes; pulling it back
+  // into startup adds about 190 KB and fails this budget.
   expect(scriptBytes).toBeGreaterThan(0);
-  expect(scriptBytes).toBeLessThan(1_200_000);
+  expect(scriptBytes).toBeLessThan(1_150_000);
 });
 
 test("a failed settings download leaves navigation usable and can recover", async ({

@@ -14,6 +14,8 @@ const (
 	TypeStorageDelete           = "storage_delete"
 	TypeFeedbackDelivery        = "deliver_feedback"
 	TypeWaitlistNotification    = "waitlist_notification"
+	TypeYouTubeProfileSweep     = "youtube_profile_sweep"
+	TypeYouTubeProfileAccount   = "youtube_profile_account"
 	TypeAnalyticsSweep          = "analytics_sweep"
 	TypeAnalyticsAccount        = "analytics_account_sync"
 	TypeAnalyticsRendition      = "analytics_rendition_sync"
@@ -21,8 +23,10 @@ const (
 	TypeEngagementSweep         = "engagement_sweep"
 	TypeMessagingSweep          = "messaging_sweep"
 	TypeEngagementSync          = "engagement_sync"
+	TypeEngagementAccountSync   = "engagement_account_sync"
 	TypeMessagesSync            = "messages_sync"
 	TypeEngagementAction        = "engagement_action"
+	TypeEngagementReviewAction  = "engagement_review_action"
 	TypeMessageSend             = "message_send"
 	TypeNotificationEmail       = "notification_email"
 	TypeQueueReminderSweep      = "queue_reminder_sweep"
@@ -35,6 +39,7 @@ const (
 	TypeGrowthFollow            = "growth_follow"
 	TypePublicationBuild        = "publication_build"
 	TypeRepurposeSuggestions    = "repurpose_suggestions"
+	TypeImageGeneration         = "image_generation"
 	TypeBotIngress              = "bot_ingress"
 	TypeScheduledAccountCheck   = "scheduled_account_preflight"
 	TypeExternalWebhookDelivery = "external_webhook_delivery"
@@ -42,6 +47,7 @@ const (
 	TypeWorkflowSweep           = "workflow_sweep"
 	TypeWorkflowPoll            = "workflow_poll"
 	TypeWorkflowRun             = "workflow_run"
+	TypeWorkflowApprovalNotice  = "workflow_approval_notice"
 )
 
 // ExecutionKind selects the injected implementation for a registered Job.
@@ -56,6 +62,7 @@ const (
 	ExecuteStorageDelete         ExecutionKind = "storage_delete"
 	ExecuteFeedback              ExecutionKind = "feedback"
 	ExecuteWaitlist              ExecutionKind = "waitlist"
+	ExecuteYouTubeProfile        ExecutionKind = "youtube_profile"
 	ExecuteAnalytics             ExecutionKind = "analytics"
 	ExecuteBilling               ExecutionKind = "billing"
 	ExecuteEngagement            ExecutionKind = "engagement"
@@ -67,6 +74,7 @@ const (
 	ExecuteGrowth                ExecutionKind = "growth"
 	ExecutePublicationBuild      ExecutionKind = "publication_build"
 	ExecuteRepurposeSuggestions  ExecutionKind = "repurpose_suggestions"
+	ExecuteImageGeneration       ExecutionKind = "image_generation"
 	ExecuteBotIngress            ExecutionKind = "bot_ingress"
 	ExecuteScheduledAccountCheck ExecutionKind = "scheduled_account_preflight"
 	ExecuteExternalWebhook       ExecutionKind = "external_webhook"
@@ -96,6 +104,26 @@ const (
 	RecoverySupersedeSweep       RecoveryPolicy = "supersede_sweep"
 )
 
+// Lane names the worker that claims a Job kind. Each lane runs its jobs one at
+// a time, so latency-sensitive work gets its own lane instead of waiting behind
+// AI builds, media probes and sweeps.
+type Lane string
+
+const (
+	LaneGeneral         Lane = "general"
+	LanePublish         Lane = "publish"
+	LaneInboxCollection Lane = "inbox_collection"
+	LaneInboxSend       Lane = "inbox_send"
+)
+
+// StaleProcessingAge is how long a processing Job may go without a heartbeat
+// before recovery treats its worker as gone. Workers renew the lease well
+// inside this window, and only until the Job's deadline.
+const StaleProcessingAge = 15 * time.Minute
+
+// DefaultTimeout bounds one execution of a Job kind without its own deadline.
+const DefaultTimeout = 10 * time.Minute
+
 // Definition owns the durable policy that enqueue callers and the runtime
 // must agree on for one Job kind.
 type Definition struct {
@@ -107,12 +135,22 @@ type Definition struct {
 	Recovery           RecoveryPolicy
 	FailureMessage     string
 	RecoveryMessage    string
-	identity           func(string) (Identity, error)
+	// Lane selects the worker; the zero value is LaneGeneral.
+	Lane Lane
+	// Timeout bounds one execution attempt; retries get a fresh one.
+	Timeout  time.Duration
+	identity func(string) (Identity, error)
 }
 
-var definitions = map[string]Definition{
-	TypeWaitlistNotification: definition(TypeWaitlistNotification, 10, ExecuteWaitlist, FailureDefault, RecoveryRequeue),
-	TypePublishPublication:   definition(TypePublishPublication, 3, ExecutePublishPublication, FailurePublish, RecoveryReconcilePublication),
+var definitions = withRuntimePolicy(map[string]Definition{
+	TypeYouTubeProfileSweep:   providerReadDefinition(TypeYouTubeProfileSweep, 5, ExecuteYouTubeProfile, RecoveryRequeue, "YouTube profile refresh failed.", ""),
+	TypeYouTubeProfileAccount: providerReadDefinition(TypeYouTubeProfileAccount, 5, ExecuteYouTubeProfile, RecoveryRequeue, "YouTube profile refresh failed.", ""),
+	TypeWaitlistNotification:  definition(TypeWaitlistNotification, 10, ExecuteWaitlist, FailureDefault, RecoveryRequeue),
+	TypePublishPublication: {
+		Type: TypePublishPublication, DefaultMaxAttempts: 3,
+		Execution: ExecutePublishPublication, Failure: FailurePublish, Recovery: RecoveryReconcilePublication,
+		identity: publishPublicationIdentity,
+	},
 	TypeRefreshToken: providerReadDefinition(TypeRefreshToken, 5, ExecuteRefreshToken, RecoveryRequeue,
 		"Token refresh failed. OpenPost will retry when the failure is temporary.", ""),
 	TypeMediaCleanup: {
@@ -135,11 +173,17 @@ var definitions = map[string]Definition{
 		"A later engagement sweep remains queued; this sweep will not retry."),
 	TypeEngagementSync: providerReadDefinition(TypeEngagementSync, 5, ExecuteEngagement, RecoveryRequeue,
 		"Engagement collection failed. OpenPost will retry when the failure is temporary.", ""),
+	TypeEngagementAccountSync: providerReadDefinition(TypeEngagementAccountSync, 5, ExecuteEngagement, RecoveryRequeue,
+		"Account activity collection failed. OpenPost will retry when the failure is temporary.", ""),
 	TypeMessagingSweep: providerReadDefinition(TypeMessagingSweep, 5, ExecuteMessaging, RecoverySupersedeSweep,
 		"Messaging collection failed. OpenPost will retry when the failure is temporary.",
 		"A later Messaging sweep remains queued; this sweep will not retry."),
 	TypeMessagesSync: providerReadDefinition(TypeMessagesSync, 5, ExecuteMessaging, RecoveryRequeue,
 		"Messaging collection failed. OpenPost will retry when the failure is temporary.", ""),
+	TypeEngagementReviewAction: {
+		Type: TypeEngagementReviewAction, DefaultMaxAttempts: 1, Execution: ExecuteEngagement, Failure: FailureProviderWrite, Recovery: RecoveryRequeue,
+		FailureMessage: "The review reply could not complete. Inspect its receipt before replacing the reply.",
+	},
 	TypeEngagementAction: providerWriteDefinition(TypeEngagementAction, ExecuteEngagement,
 		"The provider write failed. OpenPost did not retry because the provider result may be ambiguous."),
 	TypeMessageSend: providerWriteDefinition(TypeMessageSend, ExecuteMessaging,
@@ -162,6 +206,7 @@ var definitions = map[string]Definition{
 		"Growth discovery failed. OpenPost will retry when the failure is temporary.", ""),
 	TypeGrowthFollow: providerWriteDefinition(TypeGrowthFollow, ExecuteGrowth,
 		"The provider follow failed. OpenPost did not retry because the provider result may be ambiguous."),
+	TypeImageGeneration: definition(TypeImageGeneration, 10, ExecuteImageGeneration, FailureDefault, RecoveryRequeue),
 	TypeRepurposeSuggestions: {
 		Type: TypeRepurposeSuggestions, DefaultMaxAttempts: 3, Execution: ExecuteRepurposeSuggestions, Failure: FailureDefault, Recovery: RecoveryRequeue, identity: repurposeIdentity,
 	},
@@ -184,9 +229,80 @@ var definitions = map[string]Definition{
 	TypeExternalWebhookDelivery: definition(TypeExternalWebhookDelivery, 8, ExecuteExternalWebhook, FailureDefault, RecoveryRequeue),
 	TypePostImportSync: providerReadDefinition(TypePostImportSync, 3, ExecutePostImport, RecoveryRequeue,
 		"Native post import failed. OpenPost will resume from its stored checkpoint when the failure is temporary.", ""),
-	TypeWorkflowSweep: {Type: TypeWorkflowSweep, DefaultMaxAttempts: 5, Recurrence: time.Minute, Execution: ExecuteWorkflow, Failure: FailureDefault, Recovery: RecoveryRequeue},
-	TypeWorkflowPoll:  definition(TypeWorkflowPoll, 3, ExecuteWorkflow, FailureDefault, RecoveryRequeue),
-	TypeWorkflowRun:   definition(TypeWorkflowRun, 5, ExecuteWorkflow, FailureDefault, RecoveryRequeue),
+	TypeWorkflowSweep:          {Type: TypeWorkflowSweep, DefaultMaxAttempts: 5, Recurrence: time.Minute, Execution: ExecuteWorkflow, Failure: FailureDefault, Recovery: RecoveryRequeue},
+	TypeWorkflowPoll:           definition(TypeWorkflowPoll, 3, ExecuteWorkflow, FailureDefault, RecoveryRequeue),
+	TypeWorkflowRun:            definition(TypeWorkflowRun, 5, ExecuteWorkflow, FailureDefault, RecoveryRequeue),
+	TypeWorkflowApprovalNotice: definition(TypeWorkflowApprovalNotice, 5, ExecuteWorkflow, FailureDefault, RecoveryRequeue),
+})
+
+// Execution deadlines and lanes that differ from the defaults.
+var (
+	timeouts = map[string]time.Duration{
+		TypePublishPublication:   30 * time.Minute, // large video uploads and provider processing polls
+		TypePublicationBuild:     10 * time.Minute,
+		TypeImageGeneration:      5 * time.Minute,
+		TypeRepurposeSuggestions: 5 * time.Minute,
+		TypeMediaAnalyze:         10 * time.Minute,
+		TypeMediaCleanup:         15 * time.Minute,
+		TypeStorageDelete:        15 * time.Minute,
+		TypePostImportSync:       15 * time.Minute,
+		TypeMessagesSync:         2 * time.Minute,
+		TypeMessageSend:          2 * time.Minute,
+		TypeEngagementAction:     2 * time.Minute,
+	}
+	lanes = map[string]Lane{
+		TypePublishPublication: LanePublish,
+		TypeMessagesSync:       LaneInboxCollection,
+		TypeMessageSend:        LaneInboxSend,
+		TypeEngagementAction:   LaneInboxSend,
+	}
+)
+
+// withRuntimePolicy gives every Job kind a lane and an execution deadline.
+func withRuntimePolicy(items map[string]Definition) map[string]Definition {
+	for jobType, item := range items {
+		item.Timeout = timeouts[jobType]
+		if item.Timeout <= 0 {
+			item.Timeout = DefaultTimeout
+		}
+		item.Lane = lanes[jobType]
+		if item.Lane == "" {
+			item.Lane = LaneGeneral
+		}
+		items[jobType] = item
+	}
+	return items
+}
+
+// Timeout returns the execution deadline of a Job kind. Unregistered kinds get
+// DefaultTimeout so a worker never runs a job without a deadline.
+func Timeout(jobType string) time.Duration {
+	if item, ok := definitions[jobType]; ok && item.Timeout > 0 {
+		return item.Timeout
+	}
+	return DefaultTimeout
+}
+
+// TypesByLane returns the registered Job kinds a lane claims, in stable order.
+func TypesByLane(lane Lane) []string {
+	var out []string
+	for _, item := range Definitions() {
+		if item.Lane == lane {
+			out = append(out, item.Type)
+		}
+	}
+	return out
+}
+
+// TypesOutsideLane returns the registered Job kinds other lanes claim.
+func TypesOutsideLane(lane Lane) []string {
+	var out []string
+	for _, item := range Definitions() {
+		if item.Lane != lane {
+			out = append(out, item.Type)
+		}
+	}
+	return out
 }
 
 func definition(jobType string, attempts int, execution ExecutionKind, failure FailurePolicy, recovery RecoveryPolicy) Definition {

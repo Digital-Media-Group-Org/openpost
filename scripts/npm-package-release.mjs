@@ -12,8 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { parseNpmPackResult } from "./npm-pack-result.mjs";
-import { parseNpmViewResult } from "./npm-view-result.mjs";
+import { parseNpmPackResult, parseNpmViewResult } from "./npm-registry.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // npm may accept publication several minutes before its read replicas serve the version.
@@ -25,7 +24,7 @@ const stableVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
 const versionPattern =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/u;
 
-export function compareVersions(left, right) {
+function compareVersions(left, right) {
   const leftVersion = parseVersion(left);
   const rightVersion = parseVersion(right);
   for (let index = 0; index < leftVersion.parts.length; index += 1) {
@@ -40,6 +39,15 @@ export function compareVersions(left, right) {
   return 0;
 }
 
+// `tsconfig.build.json` excludes src/**/*.test.ts, so test-only edits do not
+// require a new package version. A test that an import or stale output emits is
+// still rejected by the built-payload check.
+function isPublishableChange(packageDirectory, file) {
+  if (!file.startsWith(`${packageDirectory}/`)) return false;
+  const relativePath = file.slice(packageDirectory.length + 1);
+  return !(relativePath.startsWith("src/") && relativePath.endsWith(".test.ts"));
+}
+
 export function assessPackageVersionChange({
   packageDirectory,
   changedFiles,
@@ -47,7 +55,7 @@ export function assessPackageVersionChange({
   previousVersion,
 }) {
   parseStableVersion(currentVersion, packageDirectory);
-  const changed = changedFiles.some((file) => file.startsWith(`${packageDirectory}/`));
+  const changed = changedFiles.some((file) => isPublishableChange(packageDirectory, file));
   if (previousVersion === null) {
     return { changed, initial: true, version: currentVersion };
   }

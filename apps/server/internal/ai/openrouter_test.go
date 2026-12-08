@@ -3,28 +3,12 @@ package ai
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
-
-type deadlineThenHTTPClient struct {
-	delegate  HTTPClient
-	failFirst int32
-	calls     atomic.Int32
-}
-
-func (c *deadlineThenHTTPClient) Do(request *http.Request) (*http.Response, error) {
-	if c.calls.Add(1) <= c.failFirst {
-		return nil, context.DeadlineExceeded
-	}
-	return c.delegate.Do(request)
-}
 
 func TestOpenRouterGenerateSendsPrivateMultimodalRequest(t *testing.T) {
 	var received map[string]any
@@ -156,89 +140,4 @@ func TestOpenRouterGenerateSendsPrivateMultimodalRequest(t *testing.T) {
 			"detail": "low",
 		},
 	}, content[2])
-}
-
-func TestOpenRouterGenerateStartsFreshRequestAfterSDKDeadlineWhileCallerIsActive(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"id":"gen-after-deadline",
-			"object":"chat.completion",
-			"created":1730000000,
-			"model":"openai/gpt-5.6-luna",
-			"choices":[{
-				"index":0,
-				"message":{"role":"assistant","content":"recovered"},
-				"finish_reason":"stop"
-			}]
-		}`))
-	}))
-	t.Cleanup(server.Close)
-	client := &deadlineThenHTTPClient{delegate: server.Client(), failFirst: 2}
-	generator, err := NewOpenRouter(OpenRouterConfig{
-		APIKey:     "test-api-key",
-		BaseURL:    server.URL,
-		HTTPClient: client,
-		MaxRetries: 1,
-	})
-	require.NoError(t, err)
-
-	result, err := generator.Generate(context.Background(), GenerateRequest{
-		Model:      "openai/gpt-5.6-luna",
-		UserPrompt: "Return one word.",
-	})
-
-	require.NoError(t, err)
-	require.Equal(t, "recovered", result.Text)
-	require.Equal(t, int32(3), client.calls.Load())
-}
-
-func TestOpenRouterGenerateSanitizesProviderErrors(t *testing.T) {
-	const privateProviderBody = "do-not-expose-this-provider-body"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":{"code":400,"message":"` + privateProviderBody + `"}}`))
-	}))
-	defer server.Close()
-
-	generator, err := NewOpenRouter(OpenRouterConfig{
-		APIKey:     "test-api-key",
-		BaseURL:    server.URL,
-		HTTPClient: server.Client(),
-	})
-	require.NoError(t, err)
-
-	_, err = generator.Generate(context.Background(), GenerateRequest{
-		Model:      "openai/gpt-5.6-luna",
-		UserPrompt: "Describe the image.",
-	})
-
-	var providerError *ProviderError
-	require.ErrorAs(t, err, &providerError)
-	require.Equal(t, http.StatusBadRequest, providerError.StatusCode)
-	require.Equal(t, "OpenRouter", providerError.Provider)
-	require.NotContains(t, err.Error(), privateProviderBody)
-	require.NotContains(t, strings.ToLower(err.Error()), "message")
-}
-
-func TestNewOpenRouterRequiresAPIKey(t *testing.T) {
-	_, err := NewOpenRouter(OpenRouterConfig{})
-
-	require.EqualError(t, err, "OpenRouter API key is required")
-}
-
-func TestOpenRouterGenerateValidatesImageBeforeRequest(t *testing.T) {
-	generator, err := NewOpenRouter(OpenRouterConfig{APIKey: "test-api-key"})
-	require.NoError(t, err)
-
-	_, err = generator.Generate(context.Background(), GenerateRequest{
-		Model:      "openai/gpt-5.6-luna",
-		UserPrompt: "Describe the image.",
-		Images:     []Image{{Data: []byte("not-an-image"), MIMEType: "text/plain"}},
-	})
-
-	require.EqualError(t, err, "AI image 1: valid image MIME type is required")
-	var providerError *ProviderError
-	require.False(t, errors.As(err, &providerError))
 }

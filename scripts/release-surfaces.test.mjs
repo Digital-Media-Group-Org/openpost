@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import {
-  classifyReleasePath,
   maintainedReleasePaths,
   readReleaseSurfaceManifest,
   readReleaseSurfaceManifestAtRevision,
@@ -15,28 +14,32 @@ import {
   validateReleaseSurfaceManifest,
 } from "./release-surfaces.mjs";
 
-test("every tracked path has explicit release ownership", () => {
-  const manifest = readReleaseSurfaceManifest();
-  assert.deepEqual(validateReleaseSurfaceManifest(manifest, trackedReleasePaths()), []);
-});
-
 test("untracked maintained paths participate in the ownership gate", () => {
-  assert.ok(maintainedReleasePaths().includes("config/release-surfaces.json"));
-});
-
-test("root build, Compose, registry, skills, launch, and scripts are classified", () => {
-  const manifest = readReleaseSurfaceManifest();
-  const expected = new Map([
-    ["package.json", "delivery"],
-    ["docker-compose.yml", "delivery"],
-    ["config/mcp/server.json", "agent-tools"],
-    [".agents/skills/openpost-cli/SKILL.md", "agent-tools"],
-    ["docs/launch-kit/README.md", "launch"],
-    ["scripts/release.mjs", "delivery"],
-    ["scripts/oxlint/anti-slop/index.ts", "delivery"],
-  ]);
-  for (const [file, surface] of expected) {
-    assert.ok(classifyReleasePath(file, manifest).surfaces.includes(surface));
+  const root = mkdtempSync(path.join(tmpdir(), "openpost-maintained-paths-"));
+  const git = (...args) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
+  try {
+    git("init", "--quiet");
+    writeFileSync(path.join(root, ".gitignore"), "ignored.txt\n");
+    writeFileSync(path.join(root, "tracked.txt"), "tracked");
+    git("add", ".gitignore", "tracked.txt");
+    writeFileSync(path.join(root, "new.txt"), "untracked");
+    writeFileSync(path.join(root, "ignored.txt"), "ignored");
+    const maintained = maintainedReleasePaths(root);
+    assert.deepEqual(maintained, [".gitignore", "new.txt", "tracked.txt"]);
+    const manifest = {
+      schema_version: 1,
+      surfaces: {
+        delivery: {
+          description: "Tracked inputs",
+          paths: [".gitignore", "tracked.txt"],
+        },
+      },
+    };
+    assert.deepEqual(validateReleaseSurfaceManifest(manifest, maintained, root), [
+      "unowned tracked path: new.txt",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/openpost/backend/internal/textutil"
 )
 
 const (
@@ -132,7 +134,7 @@ func (p *PinterestAdapter) exchangeToken(ctx context.Context, values map[string]
 		RefreshToken:     response.RefreshToken,
 		ExpiresIn:        response.ExpiresIn,
 		RefreshExpiresIn: response.RefreshTokenExpiresIn,
-		TokenType:        firstNonEmptyString(response.TokenType, tokenTypeBearer),
+		TokenType:        textutil.FirstNonEmpty(response.TokenType, tokenTypeBearer),
 		Extra:            map[string]string{"scope": response.Scope},
 	}, nil
 }
@@ -174,7 +176,7 @@ func (p *PinterestAdapter) GetProfile(ctx context.Context, accessToken string) (
 	return &UserProfile{
 		ID:          account.Username,
 		Username:    account.Username,
-		DisplayName: firstNonEmptyString(account.BusinessName, account.Username),
+		DisplayName: textutil.FirstNonEmpty(account.BusinessName, account.Username),
 		AvatarURL:   account.ProfileImage,
 		CapabilityState: map[string]string{
 			"pinterest_account_type": account.AccountType,
@@ -511,7 +513,7 @@ func (p *PinterestAdapter) UploadMediaResumable(
 	}
 	state.TotalBytes = req.Size
 
-	session, err := p.ensurePinterestMediaRegistered(ctx, accessToken, &state, checkpoint)
+	session, err := p.ensurePinterestMediaRegistered(ctx, accessToken, req, &state, checkpoint)
 	if err != nil {
 		return "", err
 	}
@@ -528,6 +530,7 @@ func (p *PinterestAdapter) UploadMediaResumable(
 func (p *PinterestAdapter) ensurePinterestMediaRegistered(
 	ctx context.Context,
 	accessToken string,
+	req UploadMediaRequest,
 	state *ResumableMediaUploadState,
 	checkpoint MediaUploadCheckpoint,
 ) (pinterestUploadSession, error) {
@@ -540,6 +543,9 @@ func (p *PinterestAdapter) ensurePinterestMediaRegistered(
 			return pinterestUploadSession{}, &MediaUploadError{RetryClassification: MediaRetryTerminal, Err: errors.New("pinterest media registration returned an invalid id")}
 		}
 		return session, nil
+	}
+	if err := checkUploadWrite(ctx, req); err != nil {
+		return pinterestUploadSession{}, err
 	}
 	registration, err := p.registerPinterestVideo(ctx, accessToken)
 	if err != nil {
@@ -626,6 +632,10 @@ func uploadPinterestVideoIfNeeded(
 	reader, err := req.OpenReaderAt(0)
 	if err != nil {
 		return &MediaUploadError{RetryClassification: MediaRetrySafeResume, Err: fmt.Errorf("opening pinterest video: %w", err)}
+	}
+	if err := checkUploadWrite(ctx, req); err != nil {
+		_ = reader.Close()
+		return err
 	}
 	uploadErr := uploadPinterestVideo(ctx, session, req, reader)
 	_ = reader.Close()
@@ -719,7 +729,7 @@ func uploadPinterestVideo(ctx context.Context, session pinterestUploadSession, r
 		}
 		if writeErr == nil {
 			var part io.Writer
-			part, writeErr = writer.CreateFormFile("file", firstNonEmptyString(req.Filename, "video.mp4"))
+			part, writeErr = writer.CreateFormFile("file", textutil.FirstNonEmpty(req.Filename, "video.mp4"))
 			if writeErr == nil {
 				_, writeErr = io.Copy(part, reader)
 			}
@@ -744,8 +754,13 @@ func uploadPinterestVideo(ctx context.Context, session pinterestUploadSession, r
 		return fmt.Errorf("pinterest video upload failed: %w", sanitizeTransportError(err))
 	}
 	defer response.Body.Close()
-	body, readErr := io.ReadAll(response.Body)
+	// The S3 upload response is a small XML/JSON acknowledgement. Bound the
+	// read with the shared 16 MB cap.
+	body, readErr := readProviderBody(response)
 	if readErr != nil {
+		if isResponseTooLarge(readErr) {
+			return readErr
+		}
 		return fmt.Errorf("reading pinterest video upload response: %w", readErr)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -1061,8 +1076,8 @@ func validatePinterestPublishMedia(req *PublishRequest) error {
 }
 
 func pinterestPinMetadata(req *PublishRequest) (string, string, string, string, *pinterestAIDisclosures, error) {
-	title := strings.TrimSpace(firstNonEmptyString(settingString(req.Settings, "pin_title"), req.Title))
-	description := strings.TrimSpace(firstNonEmptyString(req.Description, req.Content))
+	title := strings.TrimSpace(textutil.FirstNonEmpty(settingString(req.Settings, "pin_title"), req.Title))
+	description := strings.TrimSpace(textutil.FirstNonEmpty(req.Description, req.Content))
 	link := strings.TrimSpace(settingString(req.Settings, "destination_link"))
 	if utf8.RuneCountInString(title) > 100 {
 		return "", "", "", "", nil, fmt.Errorf("pinterest Pin title must be 100 characters or fewer")
@@ -1146,9 +1161,9 @@ func pinterestVideoPinPayload(req *PublishRequest) (map[string]any, error) {
 	if !pinterestSafeHTTPSURL(coverURL) {
 		return nil, fmt.Errorf("pinterest video Pin requires a public HTTPS cover image")
 	}
-	title := firstNonEmptyString(settingString(req.Settings, "pin_title"), req.Title)
-	description := firstNonEmptyString(strings.TrimSpace(req.Description), strings.TrimSpace(req.Content))
-	altText := firstNonEmptyString(settingString(req.Settings, "alt_text"), firstPinterestAltText(req.MediaAltTexts))
+	title := textutil.FirstNonEmpty(settingString(req.Settings, "pin_title"), req.Title)
+	description := textutil.FirstNonEmpty(strings.TrimSpace(req.Description), strings.TrimSpace(req.Content))
+	altText := textutil.FirstNonEmpty(settingString(req.Settings, "alt_text"), firstPinterestAltText(req.MediaAltTexts))
 	if utf8.RuneCountInString(title) > 100 {
 		return nil, fmt.Errorf("pinterest Pin title supports at most 100 characters")
 	}
@@ -1264,38 +1279,6 @@ func (p *PinterestAdapter) ReconcilePublish(ctx context.Context, accessToken, _ 
 	result.ProviderReference = pinterestPinReferencePrefix + pinID
 	result.ExternalURL = "https://www.pinterest.com/pin/" + pinID + "/"
 	return result, nil
-}
-
-func validatePinterestMedia(media []MediaItem) []MediaValidationIssue {
-	if len(media) == 0 {
-		return []MediaValidationIssue{{Provider: providerPinterest, Severity: severityError, Message: "Pinterest requires media."}}
-	}
-	videos := 0
-	issues := []MediaValidationIssue{}
-	for _, item := range media {
-		mimeType := strings.ToLower(strings.TrimSpace(item.MimeType))
-		if mimeType == "video/mp4" {
-			videos++
-			if item.Size > pinterestVideoMaxSize {
-				issues = append(issues, MediaValidationIssue{Provider: providerPinterest, MediaID: item.ID, Severity: severityError, Message: "Pinterest videos must not exceed 2 GiB."})
-			}
-			continue
-		}
-		if !pinterestImageMIME(mimeType) {
-			issues = append(issues, MediaValidationIssue{Provider: providerPinterest, MediaID: item.ID, Severity: severityError, Message: "Pinterest supports JPEG, PNG, WebP, or MP4 media."})
-			continue
-		}
-		if item.Size > 20*1024*1024 {
-			issues = append(issues, MediaValidationIssue{Provider: providerPinterest, MediaID: item.ID, Severity: severityError, Message: "Pinterest images must be 20MB or smaller."})
-		}
-	}
-	if videos > 0 && (videos != 1 || len(media) != 1) {
-		issues = append(issues, MediaValidationIssue{Provider: providerPinterest, Severity: severityError, Message: "Pinterest video Pins require exactly one video."})
-	}
-	if videos == 0 && len(media) > 5 {
-		issues = append(issues, MediaValidationIssue{Provider: providerPinterest, Severity: severityError, Message: "Pinterest supports at most five images."})
-	}
-	return issues
 }
 
 type pinterestBoard struct {
@@ -1421,7 +1404,7 @@ func pinterestBoardOptions(items []pinterestBoard) []DestinationOption {
 		if board.ID == "" {
 			continue
 		}
-		options = append(options, DestinationOption{Value: board.ID, Label: firstNonEmptyString(board.Name, board.ID)})
+		options = append(options, DestinationOption{Value: board.ID, Label: textutil.FirstNonEmpty(board.Name, board.ID)})
 	}
 	return options
 }
@@ -1432,7 +1415,7 @@ func pinterestSectionOptions(items []pinterestSection) []DestinationOption {
 		if section.ID == "" {
 			continue
 		}
-		options = append(options, DestinationOption{Value: section.ID, Label: firstNonEmptyString(section.Name, section.ID)})
+		options = append(options, DestinationOption{Value: section.ID, Label: textutil.FirstNonEmpty(section.Name, section.ID)})
 	}
 	return options
 }
@@ -1479,9 +1462,24 @@ func paginatePinterestOptions(options []DestinationOption, search, cursor string
 
 func normalizePinterestPinCreateError(err error) error {
 	var providerErr *HTTPError
-	if errors.As(err, &providerErr) && providerErr.Code == "29" {
+	if !errors.As(err, &providerErr) {
+		return err
+	}
+	switch {
+	case providerErr.Code == "29":
 		providerErr.StatusCode = http.StatusForbidden
 		providerErr.Code = "pinterest:board_permission:29"
+	case providerErr.Code == "21":
+		// Pinterest error code 21 ("/v5/pins didn't finish after 7 seconds")
+		// means the creation request timed out server-side without confirming
+		// whether the Pin was created. Preserve as ambiguous, never auto-retry.
+		providerErr.Code = "pinterest:create_timeout:21"
+	case providerErr.StatusCode == http.StatusBadRequest && providerErr.Code == "1":
+		// Pinterest intermittently refuses valid Pins with HTTP 400 code 1
+		// ("Sorry! This site doesn't allow you to save Pins.") and accepts an
+		// identical request minutes later. Because this is an explicit 400
+		// refusal rather than an ambiguous timeout, a later retry is safe.
+		providerErr.Code = "pinterest:temporarily_refused:1"
 	}
 	return err
 }

@@ -12,20 +12,28 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openpost/backend/internal/textutil"
+
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
 
 	"github.com/openpost/backend/internal/models"
+	"github.com/openpost/backend/internal/pgnotify"
 	"github.com/openpost/backend/internal/platform"
 	"github.com/openpost/backend/internal/services/crypto"
+	"github.com/openpost/backend/internal/services/notifications"
 )
 
 const (
 	defaultRefreshLeaseDuration = 2 * time.Minute
-	defaultRefreshWaitInterval  = 25 * time.Millisecond
+	// defaultRefreshWaitInterval is the safety re-check of a caller waiting
+	// for another process's refresh; the lease release notifies op_grant.
+	defaultRefreshWaitInterval = time.Second
 )
 
 var errObsoleteRefreshTarget = errors.New("token refresh target is obsolete")
+
+const transientRefreshError = "provider_refresh_transient"
 
 // IsObsoleteRefreshTarget reports whether a durable refresh job no longer has
 // an active credential owner and can finish without retrying or alerting.
@@ -36,6 +44,7 @@ func IsObsoleteRefreshTarget(err error) bool {
 type TokenManager struct {
 	db            *bun.DB
 	crypto        *crypto.TokenEncryptor
+	notifications *notifications.Service
 	providerMu    sync.RWMutex
 	providers     map[string]platform.Adapter
 	leaseDuration time.Duration
@@ -50,6 +59,10 @@ func NewTokenManager(db *bun.DB, encryptor *crypto.TokenEncryptor) *TokenManager
 		leaseDuration: defaultRefreshLeaseDuration,
 		waitInterval:  defaultRefreshWaitInterval,
 	}
+}
+
+func (tm *TokenManager) SetNotifications(service *notifications.Service) {
+	tm.notifications = service
 }
 
 func (tm *TokenManager) SetProvider(platformName string, adapter platform.Adapter) {
@@ -69,6 +82,9 @@ func (tm *TokenManager) GetValidAccessToken(ctx context.Context, accountID strin
 
 	if account.OAuthGrantID == "" {
 		return tm.getValidLegacyAccessToken(ctx, account)
+	}
+	if token, handled, err := tm.upgradeGrantCredential(ctx, account, grant); handled {
+		return token, err
 	}
 	if grant.AccessTokenExpiresAt.IsZero() {
 		return tm.crypto.Decrypt(grant.AccessTokenEnc)
@@ -135,6 +151,9 @@ func (tm *TokenManager) ForceRefreshGrant(ctx context.Context, grantID string) (
 }
 
 func (tm *TokenManager) forceRefreshGrant(ctx context.Context, account *models.SocialAccount, grant *models.OAuthGrant) (string, error) {
+	if token, handled, err := tm.upgradeGrantCredential(ctx, account, grant); handled {
+		return token, err
+	}
 	provider, err := tm.providerForAccount(account)
 	if err != nil {
 		return "", err
@@ -232,7 +251,8 @@ func (tm *TokenManager) refreshGrant(ctx context.Context, account *models.Social
 func (tm *TokenManager) acquireRefreshLease(ctx context.Context, grantID string, expectedVersion int64) (*models.OAuthGrant, string, bool, error) {
 	now := time.Now().UTC()
 	owner := uuid.NewString()
-	result, err := tm.db.NewUpdate().Model((*models.OAuthGrant)(nil)).
+	var grant models.OAuthGrant
+	err := tm.db.NewUpdate().Model(&grant).
 		Set("refresh_lease_owner = ?", owner).
 		Set("refresh_lease_expires_at = ?", now.Add(tm.leaseDuration)).
 		Set("last_refresh_started_at = ?", now).
@@ -240,43 +260,43 @@ func (tm *TokenManager) acquireRefreshLease(ctx context.Context, grantID string,
 		Set("updated_at = ?", now).
 		Where("id = ? AND token_version = ? AND revoked_at IS NULL", grantID, expectedVersion).
 		Where("refresh_lease_owner = '' OR refresh_lease_expires_at IS NULL OR refresh_lease_expires_at <= ?", now).
-		Exec(ctx)
-	if err != nil {
+		Returning("*").
+		Scan(ctx)
+	if err == nil {
+		return &grant, owner, true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, "", false, err
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return nil, "", false, err
-	}
-	var grant models.OAuthGrant
+	// Another owner holds the lease or the grant moved on; report its state.
 	if err := tm.db.NewSelect().Model(&grant).Where("id = ?", grantID).Scan(ctx); err != nil {
 		return nil, "", false, err
 	}
-	return &grant, owner, rows == 1, nil
+	return &grant, owner, false, nil
 }
 
 func (tm *TokenManager) waitForGrantRefresh(ctx context.Context, grantID string, initialVersion int64) (string, bool, error) {
-	ticker := time.NewTicker(tm.waitInterval)
-	defer ticker.Stop()
+	// Subscribe before re-reading, so a release between the caller's read and
+	// this wait is either seen by the read or wakes the wait.
+	sub := pgnotify.Of(tm.db).Subscribe(pgnotify.ChannelGrants, func(payload string) bool { return payload == grantID })
+	defer sub.Close()
 	for {
-		select {
-		case <-ctx.Done():
-			return "", false, ctx.Err()
-		case <-ticker.C:
-			var grant models.OAuthGrant
-			if err := tm.db.NewSelect().Model(&grant).Where("id = ?", grantID).Scan(ctx); err != nil {
-				return "", false, err
-			}
-			if !grant.RevokedAt.IsZero() {
-				return "", false, fmt.Errorf("oauth grant %s was revoked during refresh", grant.ID)
-			}
-			if grant.TokenVersion != initialVersion {
-				token, err := tm.crypto.Decrypt(grant.AccessTokenEnc)
-				return token, false, err
-			}
-			if grant.RefreshLeaseOwner == "" || grant.RefreshLeaseExpiresAt.Before(time.Now().UTC()) {
-				return "", true, nil
-			}
+		var grant models.OAuthGrant
+		if err := tm.db.NewSelect().Model(&grant).Where("id = ?", grantID).Scan(ctx); err != nil {
+			return "", false, err
+		}
+		if !grant.RevokedAt.IsZero() {
+			return "", false, fmt.Errorf("oauth grant %s was revoked during refresh", grant.ID)
+		}
+		if grant.TokenVersion != initialVersion {
+			token, err := tm.crypto.Decrypt(grant.AccessTokenEnc)
+			return token, false, err
+		}
+		if grant.RefreshLeaseOwner == "" || grant.RefreshLeaseExpiresAt.Before(time.Now().UTC()) {
+			return "", true, nil
+		}
+		if err := pgnotify.Wait(ctx, sub, tm.waitInterval); err != nil {
+			return "", false, err
 		}
 	}
 }
@@ -370,6 +390,7 @@ func (tm *TokenManager) persistRefreshedGrant(ctx context.Context, account *mode
 		_, err = tx.NewUpdate().Model((*models.SocialAccount)(nil)).
 			Set("granted_scopes = ?", scopes).
 			Set("error_message = ''").
+			Set("preflight_failure = ''").
 			Where("oauth_grant_id = ? AND workspace_id = ?", grant.ID, grant.WorkspaceID).
 			Exec(txCtx)
 		return err
@@ -377,6 +398,7 @@ func (tm *TokenManager) persistRefreshedGrant(ctx context.Context, account *mode
 	if err != nil {
 		return "", fmt.Errorf("failed to update oauth grant: %w", err)
 	}
+	tm.notifyGrant(ctx, grant.ID)
 	if err := ScheduleGrantRefreshJob(ctx, tm.db, grant.ID, expiresAt); err != nil {
 		log.Printf("[TokenManager] Failed to schedule refresh job for %s grant %s: %v", account.Platform, grant.ID, err)
 	}
@@ -386,7 +408,8 @@ func (tm *TokenManager) persistRefreshedGrant(ctx context.Context, account *mode
 
 func (tm *TokenManager) releaseRefreshLease(ctx context.Context, grantID, workspaceID, owner, errorClass string) {
 	now := time.Now().UTC()
-	_ = tm.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
+	var claimedAccounts []models.SocialAccount
+	err := tm.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
 		if _, err := tx.NewUpdate().Model((*models.OAuthGrant)(nil)).
 			Set("refresh_lease_owner = ''").
 			Set("refresh_lease_expires_at = NULL").
@@ -398,12 +421,86 @@ func (tm *TokenManager) releaseRefreshLease(ctx context.Context, grantID, worksp
 			Exec(txCtx); err != nil {
 			return err
 		}
-		_, err := tx.NewUpdate().Model((*models.SocialAccount)(nil)).
+		if _, err := tx.NewUpdate().Model((*models.SocialAccount)(nil)).
 			Set("error_message = ?", "OAuth credential refresh failed. Reconnect this provider grant if the problem continues.").
 			Where("oauth_grant_id = ? AND workspace_id = ?", grantID, workspaceID).
-			Exec(txCtx)
-		return err
+			Exec(txCtx); err != nil {
+			return err
+		}
+		if tm.notifications == nil {
+			return nil
+		}
+		var claimErr error
+		claimedAccounts, claimErr = claimRefreshFailureAccounts(txCtx, tx, grantID, workspaceID)
+		return claimErr
 	})
+	tm.notifyGrant(ctx, grantID)
+	if err != nil || tm.notifications == nil {
+		return
+	}
+	tm.notifyRefreshFailureAccounts(ctx, claimedAccounts)
+}
+
+func claimRefreshFailureAccounts(ctx context.Context, tx bun.Tx, grantID, workspaceID string) ([]models.SocialAccount, error) {
+	var activeAccounts []models.SocialAccount
+	if err := tx.NewSelect().Model(&activeAccounts).
+		Where("oauth_grant_id = ? AND workspace_id = ? AND is_active = ?", grantID, workspaceID, true).
+		Where("COALESCE(preflight_failure, '') IN ('', 'unknown', 'unsupported')").
+		Order("created_at ASC", "id ASC").
+		Scan(ctx); err != nil {
+		return nil, err
+	}
+	claimed := make([]models.SocialAccount, 0, len(activeAccounts))
+	for _, account := range activeAccounts {
+		result, err := tx.NewUpdate().Model((*models.SocialAccount)(nil)).
+			Set("credential_failure_generation = credential_failure_generation + 1").
+			Set("preflight_failure = ?", "auth_expired").
+			Where("id = ? AND workspace_id = ?", account.ID, workspaceID).
+			Where("COALESCE(preflight_failure, '') IN ('', 'unknown', 'unsupported')").
+			Exec(ctx)
+		if err != nil {
+			return nil, err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if affected == 1 {
+			account.CredentialFailureGeneration++
+			account.PreflightFailure = "auth_expired"
+			claimed = append(claimed, account)
+		}
+	}
+	return claimed, nil
+}
+
+func (tm *TokenManager) notifyRefreshFailureAccounts(ctx context.Context, accounts []models.SocialAccount) {
+	for i := range accounts {
+		account := &accounts[i]
+		recipients, err := notifications.AccountCredentialFailureRecipients(ctx, tm.db, account)
+		if err != nil {
+			log.Printf("[TokenManager] Failed to resolve credential failure recipients for account %s: %v", account.ID, err)
+			continue
+		}
+		label := textutil.FirstNonEmpty(account.AccountUsername, account.AccountID, account.Platform)
+		for _, recipientID := range recipients {
+			outcome, err := notifications.NewAccountCredentialFailureOutcome(notifications.AccountCredentialFailureFacts{
+				RecipientUserID: recipientID,
+				WorkspaceID:     account.WorkspaceID,
+				AccountID:       account.ID,
+				Generation:      account.CredentialFailureGeneration,
+				Provider:        account.Platform,
+				AccountLabel:    label,
+			})
+			if err != nil {
+				log.Printf("[TokenManager] Failed to build credential failure notification for account %s: %v", account.ID, err)
+				continue
+			}
+			if err := tm.notifications.Record(ctx, outcome); err != nil {
+				log.Printf("[TokenManager] Failed to record credential failure notification for account %s: %v", account.ID, err)
+			}
+		}
+	}
 }
 
 func (tm *TokenManager) releaseTransientRefreshLease(ctx context.Context, grantID, workspaceID, owner string) {
@@ -412,10 +509,19 @@ func (tm *TokenManager) releaseTransientRefreshLease(ctx context.Context, grantI
 		Set("refresh_lease_owner = ''").
 		Set("refresh_lease_expires_at = NULL").
 		Set("last_refresh_finished_at = ?", now).
-		Set("last_refresh_error = 'provider_refresh_transient'").
+		Set("last_refresh_error = ?", transientRefreshError).
 		Set("updated_at = ?", now).
 		Where("id = ? AND workspace_id = ? AND refresh_lease_owner = ?", grantID, workspaceID, owner).
 		Exec(ctx)
+	tm.notifyGrant(ctx, grantID)
+}
+
+// notifyGrant wakes callers in every process that wait for this grant's
+// refresh. The write is committed; a lost notification costs one re-check.
+func (tm *TokenManager) notifyGrant(ctx context.Context, grantID string) {
+	if err := pgnotify.Notify(context.WithoutCancel(ctx), tm.db, pgnotify.ChannelGrants, grantID); err != nil {
+		log.Printf("[TokenManager] notify grant waiters: %v", err)
+	}
 }
 
 func isTransientRefreshError(err error) bool {
@@ -434,7 +540,7 @@ func normalizedScopes(token *platform.TokenResult) string {
 	if token == nil || token.Extra == nil {
 		return ""
 	}
-	return normalizeScopeString(firstNonEmpty(token.Extra["scope"], token.Extra["scopes"]))
+	return normalizeScopeString(textutil.FirstNonEmpty(token.Extra["scope"], token.Extra["scopes"]))
 }
 
 func normalizeScopeString(raw string) string {
@@ -533,13 +639,4 @@ func (tm *TokenManager) persistLegacyTokens(ctx context.Context, account *models
 		log.Printf("[TokenManager] Failed to schedule legacy refresh job for account %s: %v", account.ID, err)
 	}
 	return tokenResp.AccessToken, nil
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
-	}
-	return ""
 }

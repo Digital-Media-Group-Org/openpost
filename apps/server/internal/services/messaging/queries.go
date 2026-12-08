@@ -4,10 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/openpost/backend/internal/models"
+	"github.com/openpost/backend/internal/services/inboxchanges"
+	"github.com/openpost/backend/internal/services/organizationguard"
 	"github.com/openpost/backend/internal/services/workspaceaccess"
+	"github.com/openpost/backend/internal/textsearch"
 	"github.com/uptrace/bun"
 )
 
@@ -20,6 +24,7 @@ type ConversationQuery struct {
 	WorkspaceID string
 	Platform    string
 	AccountID   string
+	Search      string
 	UnreadOnly  bool
 	Archived    bool
 	Limit       int
@@ -49,6 +54,12 @@ func (s *Service) ListConversations(ctx context.Context, actor Actor, input Conv
 		if input.AccountID != "" {
 			query = query.Where("social_account_id = ?", input.AccountID)
 		}
+		if search := strings.TrimSpace(input.Search); search != "" {
+			pattern := textsearch.ContainsPattern(search)
+			query = query.Where("("+textsearch.Contains("counterpart_name")+" OR "+textsearch.Contains("counterpart_handle")+" OR "+textsearch.Matches("last_message_preview")+
+				" OR EXISTS (SELECT 1 FROM direct_messages AS searched WHERE searched.conversation_id = conversation.id AND searched.deleted_at IS NULL AND "+textsearch.Matches("searched.body")+"))",
+				pattern, pattern, search, search)
+		}
 		if input.UnreadOnly {
 			query = query.Where("unread_count > 0")
 		}
@@ -69,14 +80,14 @@ func (s *Service) ListConversations(ctx context.Context, actor Actor, input Conv
 			input.Cursor.OccurredAt, input.Cursor.OccurredAt, input.Cursor.ID,
 		)
 	}
-	query = query.OrderExpr("COALESCE(last_message_at, created_at) DESC").Order("id DESC").Limit(limit + 1)
+	query = query.OrderExpr("COALESCE(last_message_at, created_at) DESC").Order("id DESC").Limit(int64(limit + 1))
 	if input.Cursor == nil {
-		query = query.Offset(input.Offset)
+		query = query.Offset(int64(input.Offset))
 	}
 	if err := query.Scan(ctx, &items); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return ConversationPage{}, err
 	}
-	page := ConversationPage{Items: items, Total: total}
+	page := ConversationPage{Items: items, Total: int(total)}
 	if len(items) > limit {
 		page.Items = items[:limit]
 		last := page.Items[len(page.Items)-1]
@@ -100,8 +111,10 @@ type MessageQuery struct {
 }
 
 type MessagePage struct {
-	Items      []models.DirectMessage
-	NextCursor *MessageCursor
+	Conversation     models.Conversation
+	HistoryAvailable bool
+	Items            []models.DirectMessage
+	NextCursor       *MessageCursor
 }
 
 func (s *Service) ListMessages(ctx context.Context, actor Actor, input MessageQuery) (MessagePage, error) {
@@ -119,7 +132,11 @@ func (s *Service) ListMessages(ctx context.Context, actor Actor, input MessageQu
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
-	page := MessagePage{Items: make([]models.DirectMessage, 0, limit)}
+	available, err := s.historyAvailable(ctx, conversation)
+	if err != nil {
+		return MessagePage{}, err
+	}
+	page := MessagePage{Items: make([]models.DirectMessage, 0, limit), HistoryAvailable: available, Conversation: conversation}
 	query := s.db.NewSelect().Model(&page.Items).
 		Join("JOIN conversations AS conversation ON conversation.id = direct_message.conversation_id").
 		Where("direct_message.conversation_id = ? AND conversation.workspace_id = ?", conversation.ID, input.WorkspaceID)
@@ -132,9 +149,9 @@ func (s *Service) ListMessages(ctx context.Context, actor Actor, input MessageQu
 			input.Cursor.OccurredAt, input.Cursor.CreatedAt, input.Cursor.ID)
 	}
 	query = query.OrderExpr("COALESCE(direct_message.remote_created_at, direct_message.created_at) DESC").
-		OrderExpr("direct_message.created_at DESC").OrderExpr("direct_message.id DESC").Limit(limit + 1)
+		OrderExpr("direct_message.created_at DESC").OrderExpr("direct_message.id DESC").Limit(int64(limit + 1))
 	if input.Cursor == nil {
-		query = query.Offset(max(0, input.Offset))
+		query = query.Offset(int64(max(0, input.Offset)))
 	}
 	if err := query.Scan(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return MessagePage{}, err
@@ -163,34 +180,46 @@ func (s *Service) SetConversationState(ctx context.Context, actor Actor, workspa
 	if err := s.authorize(ctx, workspaceID, actor, workspaceaccess.LevelEdit); err != nil {
 		return err
 	}
-	query := s.db.NewUpdate().Model((*models.Conversation)(nil)).Where("id = ? AND workspace_id = ?", conversationID, workspaceID)
-	now := s.now()
-	if read != nil {
-		if *read {
-			query = query.Set("read_at = ?", now).Set("unread_count = 0")
-		} else {
-			query = query.Set("read_at = NULL")
+	return s.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
+		if err := organizationguard.LockWorkspace(txCtx, tx, workspaceID); err != nil {
+			return err
 		}
-	}
-	if archived != nil {
-		if *archived {
-			query = query.Set("archived_at = ?", now)
-		} else {
-			query = query.Set("archived_at = NULL")
+		decision, err := workspaceaccess.NewAuthorizer(tx).Authorize(txCtx, workspaceID, actor, workspaceaccess.LevelEdit)
+		if err != nil {
+			return err
 		}
-	}
-	result, err := query.Set("updated_at = ?", now).Exec(ctx)
-	if err != nil {
-		return err
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return ErrNotFound
-	}
-	return nil
+		if !decision.Allowed {
+			return ErrAccessDenied
+		}
+		query := tx.NewUpdate().Model((*models.Conversation)(nil)).Where("id=? AND workspace_id=?", conversationID, workspaceID)
+		now := s.now()
+		if read != nil {
+			if *read {
+				query = query.Set("read_at=?", now).Set("unread_count=0")
+			} else {
+				query = query.Set("read_at=NULL").Set("unread_count=CASE WHEN unread_count=0 THEN 1 ELSE unread_count END")
+			}
+		}
+		if archived != nil {
+			if *archived {
+				query = query.Set("archived_at=?", now)
+			} else {
+				query = query.Set("archived_at=NULL")
+			}
+		}
+		result, err := query.Set("updated_at=?", now).Exec(txCtx)
+		if err != nil {
+			return err
+		}
+		rows, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if rows == 0 {
+			return ErrNotFound
+		}
+		return inboxchanges.Append(txCtx, tx, workspaceID, inboxchanges.Change{Kind: "conversation", ConversationID: conversationID})
+	})
 }
 
 func firstNonZero(values ...time.Time) time.Time {

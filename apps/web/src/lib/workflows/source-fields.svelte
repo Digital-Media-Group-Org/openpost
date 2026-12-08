@@ -1,14 +1,16 @@
 <script lang="ts">
 	import type { SocialAccount } from '@openpost/query-catalog';
-	import SocialAccountIdentity from '$lib/components/social-account-identity.svelte';
+	import AccountPickerList from '#lib/components/account-picker/list.svelte';
+	import AccountPickerRow from '#lib/components/account-picker/row.svelte';
 	import type { Source, Connection } from './api';
 	import Choice from './choice.svelte';
-	import Field from './field.svelte';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Button } from '$lib/components/ui/button';
-	import { m } from '$lib/paraglide/messages';
+	import CommentSourceFields from './comment-source-fields.svelte';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { getPlatformName } from '#lib/utils.ts';
 	import { feedURLIssue } from './validation';
 	let {
 		source,
@@ -22,6 +24,36 @@
 		onchange: (source: Source) => void;
 	} = $props();
 	const feedIssue = $derived(feedURLIssue(source.url));
+	const intervals = $derived([
+		{ value: '15', label: m.workflows_interval_every_minutes({ count: 15 }) },
+		{ value: '30', label: m.workflows_interval_every_minutes({ count: 30 }) },
+		{ value: '60', label: m.workflows_interval_hourly() },
+		{ value: '360', label: m.workflows_interval_every_hours({ count: 6 }) },
+		{ value: '720', label: m.workflows_interval_every_hours({ count: 12 }) },
+		{ value: '1440', label: m.workflows_interval_daily() },
+		{ value: '10080', label: m.workflows_interval_weekly() }
+	]);
+	// A value saved before these choices existed stays selectable until it is changed.
+	const intervalOptions = $derived(
+		intervals.some((option) => option.value === String(source.interval_minutes))
+			? intervals
+			: [
+					...intervals,
+					{
+						value: String(source.interval_minutes ?? 1440),
+						label: m.workflows_interval_every_minutes({ count: source.interval_minutes ?? 1440 })
+					}
+				]
+	);
+
+	function setAnySource(checked: boolean) {
+		if (checked) {
+			onchange({ ...source, account_ids: [] });
+			return;
+		}
+		const first = accounts[0];
+		onchange({ ...source, account_ids: first ? [first.id] : [] });
+	}
 </script>
 
 <div class="space-y-5">
@@ -30,6 +62,7 @@
 			id="workflow-source"
 			value={source.kind}
 			options={[
+				{ value: 'comment_received', label: m.workflows_comment_received() },
 				{ value: 'manual', label: m.workflows_manual() },
 				{ value: 'interval', label: m.workflows_interval() },
 				{ value: 'publication_created', label: m.workflows_post_created() },
@@ -41,20 +74,24 @@
 			onchange={(kind) =>
 				onchange({
 					kind: kind as Source['kind'],
+					...(kind === 'comment_received'
+						? { account_ids: [], daily_limit: 20, match_mode: 'word', post_scope: 'all' }
+						: {}),
 					...(kind === 'interval' ? { interval_minutes: 1440 } : {})
 				})}
 		/>
 	</div>
-	{#if source.kind === 'interval'}<div class="space-y-2">
-			<Field
+	{#if source.kind === 'comment_received'}<CommentSourceFields
+			{source}
+			{accounts}
+			{onchange}
+		/>{:else if source.kind === 'interval'}<div class="space-y-2">
+			<Label for="workflow-interval">{m.workflows_interval_minutes()}</Label><Choice
 				id="workflow-interval"
 				label={m.workflows_interval_minutes()}
-				numeric
-				required
-				min={5}
-				max={43200}
-				value={{ literal: source.interval_minutes ?? '' }}
-				onchange={(value) => onchange({ ...source, interval_minutes: Number(value.literal) })}
+				value={String(source.interval_minutes ?? 1440)}
+				options={intervalOptions}
+				onchange={(value) => onchange({ ...source, interval_minutes: Number(value) })}
 			/>
 		</div>
 	{:else if source.kind === 'github_release'}
@@ -67,7 +104,6 @@
 				placeholder="owner/repository"
 				oninput={(event) => onchange({ ...source, repository: event.currentTarget.value })}
 			/>
-			<p class="text-xs text-muted-foreground">{m.workflows_repository_help()}</p>
 			{#if !source.repository?.trim()}<p
 					id="workflow-repository-error"
 					class="text-xs text-destructive"
@@ -119,38 +155,35 @@
 			<label class="flex min-h-11 items-center gap-2 text-sm"
 				><Checkbox
 					checked={!source.account_ids?.length}
-					onCheckedChange={() => onchange({ ...source, account_ids: [] })}
+					indeterminate={(() => {
+						const count = source.account_ids?.length ?? 0;
+						return count > 0 && count < accounts.length;
+					})()}
+					onCheckedChange={(checked) => setAnySource(checked === true)}
 				/>{m.repost_any_compatible_source()}</label
 			>
-			{#each accounts as account (account.id)}<label
-					class="flex min-h-11 items-center gap-3 text-sm"
-					><Checkbox
-						checked={source.account_ids?.includes(account.id) ?? false}
-						onCheckedChange={(checked) =>
-							onchange({
-								...source,
-								account_ids: checked
-									? [...(source.account_ids ?? []), account.id]
-									: (source.account_ids ?? []).filter((id) => id !== account.id)
-							})}
-					/><SocialAccountIdentity
+			<AccountPickerList
+				{accounts}
+				searchText={(account) =>
+					`${account.account_username || account.platform} ${getPlatformName(account.platform)}`}
+			>
+				{#snippet children(account)}<AccountPickerRow
 						name={account.account_username || account.platform}
 						platform={account.platform}
-					/></label
-				>{/each}
+						avatarUrl={account.account_avatar_url}
+						selected={source.account_ids?.includes(account.id) ?? false}
+						onToggle={() => {
+							const selected = source.account_ids ?? [];
+							onchange({
+								...source,
+								account_ids: selected.includes(account.id)
+									? selected.filter((id) => id !== account.id)
+									: [...selected, account.id]
+							});
+						}}
+						class="min-h-11 gap-3 px-0 py-0"
+					/>{/snippet}
+			</AccountPickerList>
 		</fieldset>
 	{/if}
-	<p class="text-sm leading-6 text-muted-foreground">
-		{source.kind === 'manual'
-			? m.workflows_manual_help()
-			: source.kind === 'publication_created'
-				? m.workflows_created_help()
-				: source.kind === 'rendition_failed'
-					? m.workflows_failed_help()
-					: source.kind === 'interval'
-						? m.workflows_interval_help()
-						: source.kind === 'rendition_published'
-							? m.workflows_published_help()
-							: m.workflows_source_poll_help()}
-	</p>
 </div>

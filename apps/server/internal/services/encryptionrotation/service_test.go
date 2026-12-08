@@ -6,7 +6,6 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -14,10 +13,9 @@ import (
 	"testing"
 
 	servicecrypto "github.com/openpost/backend/internal/services/crypto"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/sqlitedialect"
-	"github.com/uptrace/bun/driver/sqliteshim"
 )
 
 type encryptedFixture struct {
@@ -30,33 +28,37 @@ type encryptedFixture struct {
 
 func rotationTestDB(t *testing.T) *bun.DB {
 	t.Helper()
-	sqlDB, err := sql.Open(sqliteshim.ShimName, "file:"+t.Name()+"?mode=memory&cache=shared")
+	// NoFK: fixtures seed bare rows with only the primary key and encrypted column across ~20 tables, with NOT NULL relaxed below, so no parent rows exist.
+	db := testdb.NewNoFK(t)
+	// Fixtures seed only the primary key and the encrypted column, so relax the
+	// other NOT NULL constraints on the production tables under test.
+	_, err := db.ExecContext(t.Context(), `DO $$
+DECLARE col record;
+BEGIN
+	FOR col IN
+		SELECT cls.relname AS table_name, att.attname AS column_name
+		FROM pg_attribute att
+		JOIN pg_class cls ON cls.oid = att.attrelid
+		JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+		WHERE ns.nspname = current_schema()
+		  AND att.attnum > 0
+		  AND NOT att.attisdropped
+		  AND att.attnotnull
+		  AND cls.relname IN ('provider_inbox_receipts', 'x_messaging_grants', 'x_messaging_auth_requests', 'x_messaging_receipts',
+			'workflow_connections', 'users', 'identity_providers', 'oidc_auth_requests', 'oidc_native_handoffs', 'mastodon_instances',
+			'provider_apps', 'instance_settings', 'ai_prompt_overrides', 'oauth_grants', 'social_accounts', 'oauth_account_selections',
+			'rendition_media_deliveries', 'external_webhook_subscriptions', 'auth_challenges', 'jobs')
+		  AND NOT EXISTS (
+			SELECT 1 FROM pg_index idx
+			WHERE idx.indrelid = cls.oid
+			  AND idx.indisprimary
+			  AND att.attnum = ANY(idx.indkey)
+		  )
+	LOOP
+		EXECUTE format('ALTER TABLE %I ALTER COLUMN %I DROP NOT NULL', col.table_name, col.column_name);
+	END LOOP;
+END $$`)
 	require.NoError(t, err)
-	db := bun.NewDB(sqlDB, sqlitedialect.New())
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-
-	statements := []string{
-		`CREATE TABLE workflow_connections (id TEXT PRIMARY KEY, ciphertext BLOB)`,
-		`CREATE TABLE users (id TEXT PRIMARY KEY, totp_secret_encrypted BLOB)`,
-		`CREATE TABLE identity_providers (id TEXT PRIMARY KEY, client_secret_encrypted BLOB)`,
-		`CREATE TABLE oidc_auth_requests (id TEXT PRIMARY KEY, pkce_verifier_encrypted BLOB)`,
-		`CREATE TABLE oidc_native_handoffs (id TEXT PRIMARY KEY, token_encrypted BLOB)`,
-		`CREATE TABLE mastodon_instances (id TEXT PRIMARY KEY, client_secret_encrypted BLOB)`,
-		`CREATE TABLE provider_apps (id TEXT PRIMARY KEY, client_secret_encrypted BLOB, bot_token_encrypted BLOB, webhook_secret_encrypted BLOB)`,
-		`CREATE TABLE instance_settings (key TEXT PRIMARY KEY, value_encrypted BLOB)`,
-		`CREATE TABLE ai_prompt_overrides (key TEXT PRIMARY KEY, value_encrypted BLOB)`,
-		`CREATE TABLE oauth_grants (id TEXT PRIMARY KEY, access_token_encrypted BLOB, refresh_token_encrypted BLOB)`,
-		`CREATE TABLE social_accounts (id TEXT PRIMARY KEY, access_token_encrypted BLOB, refresh_token_encrypted BLOB)`,
-		`CREATE TABLE x_oauth_request_tokens (request_token TEXT PRIMARY KEY, request_secret TEXT NOT NULL, created_at TIMESTAMP NOT NULL)`,
-		`CREATE TABLE oauth_account_selections (id TEXT PRIMARY KEY, access_token_encrypted BLOB, refresh_token_encrypted BLOB)`,
-		`CREATE TABLE rendition_media_deliveries (rendition_id TEXT, media_id TEXT, session_state_encrypted BLOB, PRIMARY KEY (rendition_id, media_id))`,
-		`CREATE TABLE auth_challenges (id TEXT PRIMARY KEY, type TEXT, payload TEXT)`,
-		`CREATE TABLE jobs (id TEXT PRIMARY KEY, type TEXT, payload TEXT)`,
-	}
-	for _, statement := range statements {
-		_, err := db.ExecContext(t.Context(), statement)
-		require.NoError(t, err)
-	}
 	return db
 }
 
@@ -76,6 +78,11 @@ func legacyCiphertext(t *testing.T, key, plaintext string) []byte {
 func seedEncryptedColumns(t *testing.T, db *bun.DB, key string) []encryptedFixture {
 	t.Helper()
 	fixtures := []encryptedFixture{
+		{table: "provider_inbox_receipts", column: "payload_encrypted", primaryKey: []string{"id"}, keyValues: []string{"meta-event"}, plaintext: "meta-private-payload"},
+		{table: "x_messaging_grants", column: "access_token_encrypted", primaryKey: []string{"social_account_id"}, keyValues: []string{"x-account"}, plaintext: "x-oauth2-access"},
+		{table: "x_messaging_grants", column: "refresh_token_encrypted", primaryKey: []string{"social_account_id"}, keyValues: []string{"x-account"}, plaintext: "x-oauth2-refresh"},
+		{table: "x_messaging_auth_requests", column: "verifier_encrypted", primaryKey: []string{"state"}, keyValues: []string{"x-state"}, plaintext: "x-pkce-verifier"},
+		{table: "x_messaging_receipts", column: "payload_encrypted", primaryKey: []string{"event_uuid"}, keyValues: []string{"x-event"}, plaintext: "x-dm-private-payload"},
 		{table: "workflow_connections", column: "ciphertext", primaryKey: []string{"id"}, keyValues: []string{"workflow"}, plaintext: "github-test-token"},
 		{table: "users", column: "totp_secret_encrypted", primaryKey: []string{"id"}, keyValues: []string{"user"}, plaintext: "totp-secret"},
 		{table: "identity_providers", column: "client_secret_encrypted", primaryKey: []string{"id"}, keyValues: []string{"identity"}, plaintext: "identity-secret"},
@@ -94,6 +101,7 @@ func seedEncryptedColumns(t *testing.T, db *bun.DB, key string) []encryptedFixtu
 		{table: "oauth_account_selections", column: "access_token_encrypted", primaryKey: []string{"id"}, keyValues: []string{"selection"}, plaintext: "selection-access"},
 		{table: "oauth_account_selections", column: "refresh_token_encrypted", primaryKey: []string{"id"}, keyValues: []string{"selection"}, plaintext: "selection-refresh"},
 		{table: "rendition_media_deliveries", column: "session_state_encrypted", primaryKey: []string{"rendition_id", "media_id"}, keyValues: []string{"rendition", "media"}, plaintext: "upload-session"},
+		{table: "external_webhook_subscriptions", column: "secret_encrypted", primaryKey: []string{"id"}, keyValues: []string{"webhook"}, plaintext: "webhook-signing-secret"},
 	}
 
 	insertedRows := make(map[string]bool)
@@ -162,8 +170,8 @@ func TestRotateReencryptsEveryPersistedCiphertextAndVerifiesCurrentKey(t *testin
 	result, err := Rotate(t.Context(), db, encryptor)
 
 	require.NoError(t, err)
-	require.Equal(t, 20, result.RotatedCiphertexts)
-	require.Equal(t, 20, result.VerifiedCiphertexts)
+	require.Equal(t, 26, result.RotatedCiphertexts)
+	require.Equal(t, 26, result.VerifiedCiphertexts)
 	for _, fixture := range fixtures {
 		var ciphertext []byte
 		arguments := make([]any, 0, len(fixture.keyValues))
@@ -190,7 +198,7 @@ func TestRotateReencryptsEveryPersistedCiphertextAndVerifiesCurrentKey(t *testin
 	secondResult, err := Rotate(t.Context(), db, encryptor)
 	require.NoError(t, err)
 	require.Zero(t, secondResult.RotatedCiphertexts)
-	require.Equal(t, 20, secondResult.VerifiedCiphertexts)
+	require.Equal(t, 26, secondResult.VerifiedCiphertexts)
 }
 
 func TestRotateRollsBackWhenAnyCiphertextCannotBeVerified(t *testing.T) {
@@ -251,6 +259,43 @@ func TestVerifyFailsClosedBeforePreviousKeysAreRemoved(t *testing.T) {
 	require.Zero(t, verified)
 	require.ErrorContains(t, err, "users.totp_secret_encrypted")
 	require.ErrorContains(t, err, "instead of the current primary")
+}
+
+func TestProbeDecryptsOneValuePerFamilyWithoutWriting(t *testing.T) {
+	const key = "old-encryption-key-with-at-least-thirty-two-characters"
+	db := rotationTestDB(t)
+	fixtures := seedEncryptedColumns(t, db, key)
+
+	probed, err := Probe(t.Context(), db, servicecrypto.NewTokenEncryptor(key))
+	require.NoError(t, err)
+	require.Equal(t, len(fixtures), probed)
+
+	_, err = Probe(t.Context(), db, servicecrypto.NewTokenEncryptor("another-encryption-key-with-thirty-two-characters"))
+	require.ErrorContains(t, err, "decrypt ciphertext")
+}
+
+func TestRotateInsideATransactionRollsBackEveryBatch(t *testing.T) {
+	const oldKey = "old-encryption-key-with-at-least-thirty-two-characters"
+	db := rotationTestDB(t)
+	for index := 0; index < rotationBatchSize+1; index++ {
+		_, err := db.ExecContext(t.Context(), `INSERT INTO users (id, totp_secret_encrypted) VALUES (?, ?)`,
+			fmt.Sprintf("user-%03d", index), legacyCiphertext(t, oldKey, "secret"))
+		require.NoError(t, err)
+	}
+	_, err := db.ExecContext(t.Context(), `INSERT INTO users (id, totp_secret_encrypted) VALUES ('user-999', '\x01'::bytea)`)
+	require.NoError(t, err)
+	encryptor, err := servicecrypto.NewWeakKeyRecoveryEncryptor("new-encryption-key-with-at-least-thirty-two-characters", oldKey)
+	require.NoError(t, err)
+
+	err = db.RunInTx(t.Context(), nil, func(ctx context.Context, tx bun.Tx) error {
+		_, err := Rotate(ctx, &tx, encryptor)
+		return err
+	})
+
+	require.ErrorContains(t, err, "users.totp_secret_encrypted")
+	var first []byte
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT totp_secret_encrypted FROM users WHERE id = 'user-000'`).Scan(&first))
+	require.Error(t, encryptor.VerifyCurrentCiphertext(first), "the first committed batch rolls back with the outer transaction")
 }
 
 func requireEncryptedJSONField(

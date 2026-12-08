@@ -1,14 +1,14 @@
 <script lang="ts">
-	import { canInstallApp, installApp } from '$lib/pwa/install';
-	import { showToast } from '$lib/toast';
+	import { canInstallApp, installApp } from '#lib/pwa/install.ts';
+	import { showToast } from '#lib/toast.ts';
 	import { goto } from '$app/navigation';
 	import { get } from 'svelte/store';
-	import { resolveAppPath } from '$lib/app-path';
-	import { auth } from '$lib/stores/auth';
-	import { m } from '$lib/paraglide/messages';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import { ui } from '$lib/stores/ui.svelte';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import { auth } from '#lib/stores/auth.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { ui } from '#lib/stores/ui.svelte.ts';
 	let { onNavigate }: { onNavigate?: () => void } = $props();
 
 	async function handleLogout() {
@@ -36,7 +36,7 @@
 		goto(resolveAppPath('/settings?tab=profile'));
 	}}
 >
-	<ThemeIcon role="settings" class="size-4 text-muted-foreground" />{m.sidebar_settings()}
+	<ThemeIcon role="settings" class="size-4 text-muted-foreground" />{m.sidebar_profile_settings()}
 </DropdownMenu.Item>
 <DropdownMenu.Item
 	class="min-h-9 gap-3 [@media(pointer:coarse)]:min-h-11"
@@ -55,7 +55,7 @@
 		ui.openFeedback();
 	}}
 >
-	<ThemeIcon role="feedback" class="size-4 text-muted-foreground" />{m.personal_help_feedback()}
+	<ThemeIcon role="feedback" class="size-4 text-muted-foreground" />{m.feedback_open()}
 </DropdownMenu.Item>
 {#if $canInstallApp}
 	<DropdownMenu.Item

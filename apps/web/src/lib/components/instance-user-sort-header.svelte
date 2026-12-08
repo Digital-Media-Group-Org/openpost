@@ -1,8 +1,8 @@
 <script lang="ts">
 	import type { Column } from '@tanstack/table-core';
-	import type { components } from '$lib/api/types';
-	import { Button } from '$lib/components/ui/button';
-	import { ThemeIcon } from '$lib/themes/icons';
+	import type { components } from '#lib/api/types.js';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
 
 	type InstanceUser = components['schemas']['InstanceUserResponse'];
 
@@ -19,7 +19,7 @@
 <Button
 	variant="ghost"
 	size="xs"
-	class="-ml-2 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+	class="-ms-2 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
 	onclick={() => column.toggleSorting(sorted === 'asc')}
 	aria-label={sortLabel}
 >

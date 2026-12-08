@@ -1,22 +1,29 @@
 <script lang="ts">
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
 	import { tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { resolveAppPath } from '$lib/app-path';
-	import { notificationInbox, type Notification } from '$lib/stores/notifications.svelte';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { getLocaleTag } from '$lib/i18n';
-	import { presentNotification, isSafeLocalNotificationHref } from '$lib/notification-presentation';
-	import * as Sidebar from '$lib/components/ui/sidebar';
-	import * as Popover from '$lib/components/ui/popover';
-	import { Button } from '$lib/components/ui/button';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import { notificationInbox, type Notification } from '#lib/stores/notifications.svelte.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { formatActivityTime, formatFullTimestamp } from '#lib/relative-time.ts';
+	import { runNotificationAction } from '#lib/notification-actions.ts';
+	import { showToast } from '#lib/toast.ts';
+	import {
+		presentNotification,
+		isSafeLocalNotificationHref
+	} from '#lib/notification-presentation.ts';
+	import * as Sidebar from '#lib/components/ui/sidebar/index.ts';
+	import * as Popover from '#lib/components/ui/popover/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
 	import EmptyState from './empty-state.svelte';
 	import InlineNotice from './inline-notice.svelte';
 	import PageLoading from './page-loading.svelte';
-	import { ThemeIcon } from '$lib/themes/icons';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
 
-	let { compact = false }: { compact?: boolean } = $props();
+	let { compact = false, tipSide = 'bottom' }: { compact?: boolean; tipSide?: 'bottom' | 'right' } =
+		$props();
 	let open = $state(false);
 	let pending = $state('');
 	let content = $state<HTMLDivElement | null>(null);
@@ -83,13 +90,25 @@
 		await goto(resolveAppPath(href));
 	}
 
-	function timestamp(value: string) {
-		const date = new Date(value);
-		if (Number.isNaN(date.getTime())) return value;
-		return new Intl.DateTimeFormat(getLocaleTag(), {
-			dateStyle: 'medium',
-			timeStyle: 'short'
-		}).format(date);
+	async function runAction(
+		notification: Notification,
+		action: NonNullable<Notification['actions']>[number]
+	) {
+		const requestedWorkspace = workspaceId;
+		if (!requestedWorkspace || pending) return;
+		pending = notification.id;
+		const result = await runNotificationAction(requestedWorkspace, notification, action);
+		pending = '';
+		if (workspaceId !== requestedWorkspace) return;
+		if (result.kind === 'failed') error = result.message;
+		else if (result.kind === 'retried') {
+			showToast(result.message, 'success');
+			await markRead({ ids: [notification.id] });
+		} else if (result.kind === 'open') {
+			if (!(await markRead({ ids: [notification.id] }))) return;
+			open = false;
+			await goto(resolveAppPath(result.href));
+		}
 	}
 </script>
 
@@ -106,15 +125,24 @@
 
 <Popover.Root bind:open>
 	{#if compact}
-		<Popover.Trigger
-			class="inline-flex h-11 min-w-11 shrink-0 items-center justify-center rounded-md px-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 md:min-w-8 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11"
-			aria-label={m.notifications_bell_label({ count: unreadCount })}
-			title={m.notifications_heading()}
-			data-testid="sidebar-notifications"
+		<Tip
+			label={unreadCount > 0
+				? m.notifications_bell_label({ count: unreadCount })
+				: m.notifications_heading()}
+			side={tipSide}
 		>
-			<ThemeIcon role="notification" class="size-4" />
-			{@render badge()}
-		</Popover.Trigger>
+			{#snippet trigger(tipProps)}
+				<Popover.Trigger
+					{...tipProps}
+					class="inline-flex h-11 min-w-11 shrink-0 items-center justify-center rounded-md px-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 md:min-w-8 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11"
+					aria-label={m.notifications_bell_label({ count: unreadCount })}
+					data-testid="sidebar-notifications"
+				>
+					<ThemeIcon role="notification" class="size-4" />
+					{@render badge()}
+				</Popover.Trigger>
+			{/snippet}
+		</Tip>
 	{:else}
 		<Sidebar.MenuItem>
 			<Popover.Trigger>
@@ -146,7 +174,9 @@
 			<div class="min-w-0">
 				<h2 class="text-sm font-semibold">{m.notifications_heading()}</h2>
 				<p class="text-xs text-muted-foreground" role="status">
-					{m.notifications_unread_count({ count: unreadCount })}
+					{unreadCount === 1
+						? m.notifications_unread_count_one()
+						: m.notifications_unread_count({ count: unreadCount })}
 				</p>
 			</div>
 			<Button
@@ -184,9 +214,6 @@
 						title={inbox.unreadCount === 0
 							? m.notifications_empty_title()
 							: m.notifications_no_results_title()}
-						description={inbox.unreadCount === 0
-							? m.notifications_empty_description()
-							: m.notifications_no_results_description()}
 						variant="muted"
 						headingLevel={3}
 					/>
@@ -217,10 +244,30 @@
 										{presentation.body}
 									</p>{/if}
 							{/if}
+							{#if presentation.actions.length}
+								<div class="mt-2 flex flex-wrap gap-2">
+									{#each presentation.actions as action (`${action.label}:${action.href}:${action.operation}`)}
+										<Button
+											variant="outline"
+											size="sm"
+											disabled={pending !== ''}
+											onclick={() => void runAction(notification, action)}>{action.label}</Button
+										>
+									{/each}
+								</div>
+							{/if}
 							<div class="mt-2 flex items-center justify-between gap-2">
-								<time datetime={notification.created_at} class="text-xs text-muted-foreground"
-									>{timestamp(notification.created_at)}</time
-								>
+								<Tip label={formatFullTimestamp(notification.created_at)}>
+									{#snippet trigger(tipProps)}
+										<time
+											{...tipProps}
+											tabindex="-1"
+											datetime={notification.created_at}
+											class="text-xs text-muted-foreground"
+											>{formatActivityTime(notification.created_at)}</time
+										>
+									{/snippet}
+								</Tip>
 								<Button
 									variant="ghost"
 									size="sm"

@@ -8,6 +8,20 @@ export const fixtureDirectory = fileURLToPath(
   new URL("./fixtures/product-screenshots/", import.meta.url),
 );
 export const captureViewport = { width: 1440, height: 960 };
+export async function assertCaptureViewport(page: Page) {
+  await expect
+    .poll(() =>
+      page.evaluate(() => ({
+        horizontalOverflow:
+          document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        viewportWidth: window.innerWidth,
+      })),
+    )
+    .toEqual({
+      horizontalOverflow: false,
+      viewportWidth: captureViewport.width,
+    });
+}
 export const fixedNow = "2026-08-20T14:30:00.000Z";
 export const rasterFixtureFiles = {
   "rodrigo-avatar": "rodrigo-avatar.png",
@@ -662,6 +676,7 @@ function analyticsFixture() {
       followers: { value: 6901, delta: 157, measured: 5 },
       follower_scope: "account_wide",
       engagement: { value: 33, measured: 1 },
+      visibility: { value: 12480, measured: 8 },
       views: {
         value: viewTrend.reduce((total, point) => total + point.value, 0),
         measured: 12,
@@ -686,6 +701,7 @@ function analyticsFixture() {
       })),
       engagement: engagementTrend,
       views: viewTrend,
+      visibility: viewTrend,
     },
     accounts: connectedAccounts.map((account, index) => ({
       id: account.id,
@@ -703,6 +719,19 @@ function analyticsFixture() {
       follower_delta: [91, 31, 12, 8, 13, 2][index],
       follower_series: index === 0 ? followerSeries : [],
       last_synced_at: "2026-08-20T14:18:00Z",
+    })),
+    // Sample per-account results, so the network profile and account rows have data to compare.
+    performance: connectedAccounts.map((account, index) => ({
+      account_id: account.id,
+      platform: account.platform,
+      username: `@${account.account_username}`,
+      status: "ok",
+      visibility: { value: [3820, 4910, 1260, 690, 1480, 340][index] ?? 0, measured: 3 },
+      engagement: { value: [214, 168, 51, 22, 97, 9][index] ?? 0, measured: 3 },
+      followers: [4120, 1140, 426, 318, 777, 220][index],
+      follower_delta: [91, 31, 12, 8, 13, 2][index],
+      publication_count: [6, 5, 3, 2, 4, 1][index] ?? 0,
+      published: [6, 5, 3, 2, 4, 1][index] ?? 0,
     })),
     content: [
       {
@@ -876,15 +905,53 @@ export async function installLocalVideoWorkspace(page: Page, sourceBase64: strin
 
 export async function createVideoEditorProject(page: Page, name: string): Promise<void> {
   await page.goto("/video-editor");
-  await page.getByRole("button", { name: "Local only", exact: true }).click();
-  await page.getByRole("button", { name: "Choose folder" }).click();
-  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
-  await page.getByRole("button", { name: "Custom project" }).click();
-  await page.getByRole("textbox", { name: "Project name" }).fill(name);
-  await page.getByRole("button", { name: /YouTube, 1920 × 1080/u }).click();
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "New video", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New video" });
+  await dialog.getByRole("textbox", { name: "Project name" }).fill(name);
+  await dialog.getByRole("radio", { name: "This device" }).check();
+  await dialog.getByRole("button", { name: "Choose folder" }).click();
+  await dialog.getByRole("button", { name: /^YouTube/u }).click();
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
   await expect(page).toHaveURL(/\/video-editor\/[0-9a-f-]+$/u);
-  await expect(page.getByRole("tablist", { name: "Editor workspaces" })).toBeVisible();
+  await expect(page.locator("[data-document-menu]")).toBeVisible();
+}
+
+// Workspace accounts and the default Social Set that product captures show as destinations.
+export async function installCaptureDestinations(
+  page: Page,
+  workspaceID: string,
+  composerAccountIDs?: string[],
+): Promise<void> {
+  await page.route("**/api/v1/accounts?**", async (route) => {
+    await route.fulfill({
+      contentType: "application/json",
+      json: connectedAccounts,
+    });
+  });
+  await page.route("**/api/v1/social-sets?**", async (route) => {
+    await route.fulfill({
+      contentType: "application/json",
+      json: [
+        {
+          id: "social-set-shortform",
+          workspace_id: workspaceID,
+          name: "Shortform writing",
+          is_default: true,
+          created_at: fixedNow,
+          updated_at: fixedNow,
+          accounts: connectedAccounts
+            .filter((account) => !composerAccountIDs || composerAccountIDs.includes(account.id))
+            .map((account, displayOrder) => ({
+              social_account_id: account.id,
+              platform: account.platform,
+              account_username: account.account_username,
+              account_avatar_url: account.account_avatar_url,
+              display_order: displayOrder,
+            })),
+        },
+      ],
+    });
+  });
 }
 
 export async function prepareProductPage({
@@ -1122,42 +1189,16 @@ export async function prepareProductPage({
     const filename = new URL(route.request().url()).pathname.split("/").at(-1);
     await fulfillArtworkFixture(route, filename?.replace(/\.(?:png|svg)$/u, ""));
   });
-  await page.route("**/media/media-*", async (route) => {
-    const mediaID = new URL(route.request().url()).pathname.split("/").at(-1);
+  // Media files and their thumbnails: /media/<id> and /media/<id>/thumb/<size>.
+  await page.route(/\/media\/(media-[\w-]+)(?:\/thumb\/\w+)?(?:\?.*)?$/u, async (route) => {
+    const mediaID = /\/media\/(media-[\w-]+)/u.exec(new URL(route.request().url()).pathname)?.[1];
     const item = allMediaFixtures.find((candidate) => candidate.id === mediaID);
-    await fulfillArtworkFixture(route, item?.artwork);
+    // The dev server also serves route modules such as /src/routes/media/media-library.svelte.ts.
+    if (!item) return route.fallback();
+    await fulfillArtworkFixture(route, item.artwork);
   });
 
-  await page.route("**/api/v1/accounts?**", async (route) => {
-    await route.fulfill({
-      contentType: "application/json",
-      json: connectedAccounts,
-    });
-  });
-  await page.route("**/api/v1/social-sets?**", async (route) => {
-    await route.fulfill({
-      contentType: "application/json",
-      json: [
-        {
-          id: "social-set-shortform",
-          workspace_id: workspace.id,
-          name: "Shortform writing",
-          is_default: true,
-          created_at: fixedNow,
-          updated_at: fixedNow,
-          accounts: connectedAccounts
-            .filter((account) => !composerAccountIDs || composerAccountIDs.includes(account.id))
-            .map((account, displayOrder) => ({
-              social_account_id: account.id,
-              platform: account.platform,
-              account_username: account.account_username,
-              account_avatar_url: account.account_avatar_url,
-              display_order: displayOrder,
-            })),
-        },
-      ],
-    });
-  });
+  await installCaptureDestinations(page, workspace.id, composerAccountIDs);
   await page.route("**/api/v1/accounts/providers*", async (route) => {
     await route.fulfill({
       contentType: "application/json",

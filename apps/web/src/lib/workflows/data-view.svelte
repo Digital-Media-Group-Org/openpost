@@ -1,11 +1,13 @@
 <script lang="ts">
 	/* oxlint-disable anti-slop/no-runtime-typeof, anti-slop/no-unknown-parameters -- The inspector renders arbitrary source and node-output JSON, preserving each value's actual type instead of imposing a node schema. */
 	import type { Snippet } from 'svelte';
-	import { Button } from '$lib/components/ui/button';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Tabs from '#lib/components/ui/tabs/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
 	import Choice from './choice.svelte';
 	import { appendReferencePath } from './reference-path';
-	import { m } from '$lib/paraglide/messages';
+	import type { Fix } from './readiness';
+	import { m } from '#lib/paraglide/messages.js';
 	let {
 		label,
 		value,
@@ -15,7 +17,9 @@
 		error = '',
 		caption = '',
 		notice = '',
-		actions
+		fix,
+		actions,
+		preview
 	}: {
 		label: string;
 		value?: unknown;
@@ -25,9 +29,13 @@
 		error?: string;
 		caption?: string;
 		notice?: string;
+		fix?: Fix;
 		actions?: Snippet;
+		/** A readable rendering of the value, shown before its schema. */
+		preview?: Snippet;
 	} = $props();
-	let mode = $state<'schema' | 'table' | 'json'>('schema');
+	let chosen = $state<'preview' | 'schema' | 'table' | 'json'>();
+	const mode = $derived(chosen ?? (preview ? 'preview' : 'schema'));
 	const fields = $derived.by(() => {
 		const result: { path: string; value: unknown; type: string }[] = [];
 		function visit(value: unknown, path: string, depth: number) {
@@ -84,13 +92,22 @@
 	<div class="min-h-0 flex-1 overflow-auto p-3">
 		{#if caption}<p class="mb-3 text-xs text-muted-foreground">{caption}</p>{/if}
 		{#if notice}<InlineNotice tone="info" message={notice} class="mb-3" />{/if}
-		{#if error}<InlineNotice tone="error" message={error} class="mb-3" />{/if}
+		{#if error && fix}<InlineNotice tone="error" message={error} class="mb-3"
+				>{#snippet actions()}<Button
+						size="sm"
+						variant="outline"
+						href={fix.href}
+						target={fix.external ? '_blank' : undefined}
+						rel={fix.external ? 'noopener noreferrer' : undefined}>{fix.label}</Button
+					>{/snippet}</InlineNotice
+			>{:else if error}<InlineNotice tone="error" message={error} class="mb-3" />{/if}
 		{#if actions}<div class="mb-3">{@render actions()}</div>{/if}
 		{#if value === undefined || value === null}<p
 				class="mx-auto max-w-60 py-12 text-center text-sm leading-6 text-muted-foreground"
 			>
 				{empty}
 			</p>
+		{:else if mode === 'preview' && preview}{@render preview()}
 		{:else if mode === 'json'}<pre
 				class="font-mono text-xs leading-6 break-all whitespace-pre-wrap">{JSON.stringify(
 					value,
@@ -105,7 +122,7 @@
 
 {#snippet tableView()}
 	<div class="overflow-auto">
-		<table class="w-full border-collapse text-left text-xs">
+		<table class="w-full border-collapse text-start text-xs">
 			<thead
 				><tr
 					>{#each columns as column}<th class="border bg-muted px-2 py-2 font-medium">{column}</th
@@ -135,7 +152,7 @@
 			>
 				<div class="flex items-baseline gap-2">
 					<code class="min-w-0 text-xs font-medium break-all">{field.path}</code><span
-						class="shrink-0 text-[10px] text-muted-foreground">{field.type}</span
+						class="shrink-0 text-xs text-muted-foreground">{field.type}</span
 					>
 				</div>
 				{#if field.value === null || typeof field.value !== 'object'}<p
@@ -153,18 +170,13 @@
 			<h2 class="text-sm font-medium">{label}</h2>
 			{#if status}<span class="text-xs text-muted-foreground" role="status">{status}</span>{/if}
 		</div>
-		<div class="flex" aria-label={label}>
-			{#each ['schema', 'table', 'json'] as tab}<Button
-					size="sm"
-					variant={mode === tab ? 'secondary' : 'ghost'}
-					aria-pressed={mode === tab}
-					onclick={() => (mode = tab as typeof mode)}
-					>{tab === 'schema'
-						? m.workflows_schema()
-						: tab === 'table'
-							? m.workflows_table()
-							: m.workflows_json()}</Button
-				>{/each}
-		</div>
+		<Tabs.Root value={mode} onValueChange={(next) => (chosen = next as typeof mode)}>
+			<Tabs.List aria-label={label}>
+				{#if preview}<Tabs.Trigger value="preview">{m.workflows_preview_tab()}</Tabs.Trigger>{/if}
+				<Tabs.Trigger value="schema">{m.workflows_schema()}</Tabs.Trigger>
+				<Tabs.Trigger value="table">{m.workflows_table()}</Tabs.Trigger>
+				<Tabs.Trigger value="json">{m.workflows_json()}</Tabs.Trigger>
+			</Tabs.List>
+		</Tabs.Root>
 	</header>
 {/snippet}

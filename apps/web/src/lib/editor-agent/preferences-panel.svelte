@@ -1,9 +1,9 @@
 <script lang="ts">
-	import { m } from '$lib/paraglide/messages';
-	import { Button } from '$lib/components/ui/button';
-	import { Textarea } from '$lib/components/ui/textarea';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { toast } from 'svelte-sonner';
+	import { m } from '#lib/paraglide/messages.js';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Textarea } from '#lib/components/ui/textarea/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { showToast } from '#lib/toast.ts';
 	import {
 		queryEditorPreferences,
 		saveEditorPreference,
@@ -58,11 +58,10 @@
 		try {
 			await action();
 			await refresh();
-			toast.success(
+			showToast(
 				m.editor_agent_preferences_changed(),
-				undo
-					? { action: { label: m.video_editor_undo(), onClick: () => void change(undo) } }
-					: undefined
+				'success',
+				undo ? { actionLabel: m.video_editor_undo(), onAction: () => void change(undo) } : undefined
 			);
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : String(cause);
@@ -132,10 +131,10 @@
 					/>
 					<span class="min-w-0 break-words">{rule.rule}</span>
 				</label>
-				<p class="pl-6 text-muted-foreground">
+				<p class="ps-6 text-muted-foreground">
 					{rule.project_id ? m.video_editor_transcript_scope_project() : m.settings_personal()}
 				</p>
-				{#if rule.context}<p class="pl-6 text-muted-foreground">{rule.context}</p>{/if}
+				{#if rule.context}<p class="ps-6 text-muted-foreground">{rule.context}</p>{/if}
 				{#if editingId === rule.id}
 					<Textarea
 						bind:value={draft}
@@ -150,7 +149,7 @@
 						>{m.common_cancel()}</Button
 					>
 				{:else}
-					<div class="flex flex-wrap gap-1 pl-6">
+					<div class="flex flex-wrap gap-1 ps-6">
 						<Button
 							size="sm"
 							variant="ghost"

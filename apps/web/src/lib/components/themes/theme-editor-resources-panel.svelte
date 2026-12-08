@@ -1,12 +1,13 @@
 <script lang="ts">
-	import { Button } from '$lib/components/ui/button';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import { Input } from '$lib/components/ui/input';
-	import * as Select from '$lib/components/ui/select';
-	import { m } from '$lib/paraglide/messages';
-	import { getLocale, type Locale } from '$lib/paraglide/runtime';
-	import { THEME_ASSET_SLOTS, type ThemeAssetSlot, type ThemeManifest } from '$lib/themes';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { getLocale, type Locale } from '#lib/paraglide/runtime.js';
+	import { THEME_ASSET_SLOTS, type ThemeAssetSlot, type ThemeManifest } from '#lib/themes/index.ts';
 	import { isThemeFontInUse, themeCodePointLength } from './theme-editor-model';
 	import {
 		themeEditorTokenLabel,
@@ -248,7 +249,7 @@
 			placeholder={m.theme_editor_image_alt_placeholder()}
 			aria-label={m.theme_editor_image_alt_label()}
 		/>
-		<p class="text-right text-xs text-muted-foreground tabular-nums">
+		<p class="text-end text-xs text-muted-foreground tabular-nums">
 			{themeCodePointLength(assetAlt)}/240
 		</p>
 		<Input
@@ -288,25 +289,40 @@
 							: themeEditorTokenLabel(resource.slot, locale)}
 					</p>
 				</div>
-				<Button
-					size="sm"
-					intent="destructive"
-					disabled={!actions.remove ||
-						busy ||
-						('family' in resource && isThemeFontInUse(theme, resource.id))}
-					title={'family' in resource && isThemeFontInUse(theme, resource.id)
+				<Tip
+					label={'family' in resource && isThemeFontInUse(theme, resource.id)
 						? m.theme_editor_font_in_use()
-						: undefined}
-					onclick={() => {
-						deleteCandidate = {
-							id: resource.id,
-							label: 'family' in resource ? resource.family : resource.alt || resource.id
-						};
-						deleteDialogOpen = true;
-					}}
+						: ''}
 				>
-					{m.theme_editor_remove()}
-				</Button>
+					{#snippet trigger(tipProps)}
+						<!-- A disabled button gets no pointer events, so the wrapper carries its tooltip. -->
+						<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+						<span
+							{...tipProps}
+							tabindex={'family' in resource && isThemeFontInUse(theme, resource.id)
+								? 0
+								: undefined}
+							class="inline-flex"
+						>
+							<Button
+								size="sm"
+								intent="destructive"
+								disabled={!actions.remove ||
+									busy ||
+									('family' in resource && isThemeFontInUse(theme, resource.id))}
+								onclick={() => {
+									deleteCandidate = {
+										id: resource.id,
+										label: 'family' in resource ? resource.family : resource.alt || resource.id
+									};
+									deleteDialogOpen = true;
+								}}
+							>
+								{m.theme_editor_remove()}
+							</Button>
+						</span>
+					{/snippet}
+				</Tip>
 			</div>
 		{/each}
 		{#if theme.fonts.length + theme.assets.length === 0}

@@ -2,7 +2,7 @@ import type { GradeEffectSnapshot, PickedColor } from './color-grade';
 import type { GpuEffect, ItemEffect } from './types';
 import { defaultGpuParams, type GpuParamValues } from './gpu/types';
 import { getGpuEffect } from './gpu/registry';
-import type { EditorColorComparisonMode } from '$lib/editor-color-grade/controls';
+import type { EditorColorComparisonMode } from '#lib/editor-color-grade/controls.ts';
 
 export type ColorComparisonMode = EditorColorComparisonMode;
 export type ColorPickerKind = 'white-balance' | 'black-point' | 'white-point';
@@ -30,7 +30,7 @@ let gradeClipboard = $state<GradeEffectSnapshot[] | null>(null);
 let frameCaptureItemId = $state<string | null>(null);
 let frameCaptureResolver: ((image: ImageData | null) => void) | null = null;
 let frameCaptureTimeout: ReturnType<typeof setTimeout> | null = null;
-let effectDraft = $state<ColorEffectDraft | null>(null);
+let effectDraft = $state.raw<ColorEffectDraft | null>(null);
 let scopeSampleItemId = $state<string | null>(null);
 
 function cloneGrade(grade: readonly GradeEffectSnapshot[]): GradeEffectSnapshot[] {

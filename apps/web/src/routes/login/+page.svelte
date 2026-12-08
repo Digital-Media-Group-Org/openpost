@@ -1,28 +1,35 @@
 <script lang="ts">
-	import { readQueryErrorMessage } from '$lib/query/error-message';
-	import { auth } from '$lib/stores/auth';
-	import { ThemeIcon, ProtectedIcon } from '$lib/themes/icons';
+	import { appBranding } from '#lib/app-branding.svelte.ts';
+	import { readQueryErrorMessage } from '#lib/query/error-message.ts';
+	import { auth } from '#lib/stores/auth.ts';
+	import { ThemeIcon, ProtectedIcon } from '#lib/themes/icons/index.ts';
 	import { goto } from '$app/navigation';
-	import { page } from '$app/stores';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import PasswordField from '$lib/components/password-field.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import StandaloneShell from '$lib/components/standalone-shell.svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { safeSameOriginRedirect } from '$lib/redirects';
+	import { page } from '$app/state';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import PasswordField from '#lib/components/password-field.svelte';
+	import Disclosure from '#lib/components/disclosure.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import StandaloneShell from '#lib/components/standalone-shell.svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import { safeSameOriginRedirect } from '#lib/redirects.ts';
 	import { onDestroy, onMount } from 'svelte';
-	import { client } from '$lib/api/client';
-	import type { OIDCProvider } from '$lib/api/client';
-	import AuthProviderButtons from '$lib/components/auth-provider-buttons.svelte';
-	import { resolveAppPath } from '$lib/app-path';
+	import { client } from '#lib/api/client.ts';
+	import type { OIDCProvider } from '#lib/api/client.ts';
+	import AuthProviderButtons from '#lib/components/auth-provider-buttons.svelte';
+	import { resolveAppPath } from '#lib/app-path.ts';
 	import { createQuery } from '@tanstack/svelte-query';
 	import {
 		authConfigurationQueryOptions,
 		oidcProvidersQueryOptions
 	} from '@openpost/query-catalog';
-	import { authQueryAPI } from '$lib/query/auth';
+	import { authQueryAPI } from '#lib/query/auth.ts';
+	import {
+		invitationTokenFromRedirect,
+		loadInvitationPreview,
+		type InvitationPreview
+	} from '#lib/invitations.ts';
 
 	let email = $state('');
 	let password = $state('');
@@ -54,10 +61,22 @@
 	const needsMfa = $derived(mfaToken.length > 0);
 	const visibleProviders = $derived(oidcProviders);
 
+	let invitation = $state.raw<InvitationPreview | null>(null);
+
 	onMount(() => {
-		const oidcError = $page.url.searchParams.get('oidc_error');
+		const oidcError = page.url.searchParams.get('oidc_error');
 		if (oidcError) error = oidcError;
+		void loadInvitation();
 	});
+
+	async function loadInvitation() {
+		const token = invitationTokenFromRedirect(page.url);
+		if (!token) return;
+		const preview = await loadInvitationPreview(token).catch(() => null);
+		if (!active || !preview || preview.status !== 'pending') return;
+		invitation = preview;
+		if (!email) email = preview.email;
+	}
 
 	onDestroy(() => {
 		active = false;
@@ -66,11 +85,12 @@
 	});
 
 	function loginTarget() {
-		return safeSameOriginRedirect($page.url);
+		return safeSameOriginRedirect(page.url);
 	}
 
 	function registrationTarget() {
-		const redirect = $page.url.searchParams.get('redirect');
+		const redirect = page.url.searchParams.get('redirect');
+
 		return redirect ? `/register?redirect=${encodeURIComponent(redirect)}` : '/register';
 	}
 
@@ -250,12 +270,20 @@
 </script>
 
 <svelte:head>
-	<title>{m.auth_login_title()}</title>
+	<title>{appBranding.title(m.auth_login_title())}</title>
 </svelte:head>
 
 <StandaloneShell
-	title={needsMfa ? m.auth_login_mfa_heading() : m.auth_login_heading()}
-	description={needsMfa ? m.auth_login_mfa_description() : m.auth_login_description()}
+	title={needsMfa
+		? m.auth_login_mfa_heading()
+		: invitation
+			? m.invite_landing_heading({ workspace: invitation.workspace_name })
+			: m.auth_login_heading()}
+	description={needsMfa
+		? m.auth_login_mfa_description()
+		: invitation
+			? m.invite_login_description({ inviter: invitation.inviter_name })
+			: undefined}
 	logoHref="/"
 >
 	{#if error}
@@ -287,7 +315,7 @@
 					disabled={isLoading}
 				>
 					{#if isLoading}
-						<ProtectedIcon icon="loading" class="h-4 w-4 animate-spin" />
+						<ProtectedIcon icon="loading" class="h-4 w-4 animate-spin motion-reduce:animate-none" />
 						{m.auth_login_passkey_loading()}
 					{:else}
 						<ThemeIcon role="key" class="h-4 w-4" />
@@ -318,7 +346,10 @@
 						class="w-full gap-2"
 					>
 						{#if isLoading}
-							<ProtectedIcon icon="loading" class="h-4 w-4 animate-spin" />
+							<ProtectedIcon
+								icon="loading"
+								class="h-4 w-4 animate-spin motion-reduce:animate-none"
+							/>
 							{m.auth_login_verifying()}
 						{:else}
 							<ThemeIcon role="security" class="h-4 w-4" />
@@ -351,7 +382,10 @@
 						class="w-full gap-2"
 					>
 						{#if isLoading}
-							<ProtectedIcon icon="loading" class="h-4 w-4 animate-spin" />
+							<ProtectedIcon
+								icon="loading"
+								class="h-4 w-4 animate-spin motion-reduce:animate-none"
+							/>
 							{m.auth_login_verifying()}
 						{:else}
 							<ThemeIcon role="security" class="h-4 w-4" />
@@ -422,15 +456,10 @@
 				bind:value={password}
 				required
 				autocomplete="current-password"
-				placeholder="••••••••"
 			/>
 
-			<p class="text-sm leading-6 text-muted-foreground">
-				{m.auth_login_session_notice()}
-			</p>
-
 			{#if authConfiguration?.password_reset_enabled}
-				<div class="-mt-2 text-right">
+				<div class="-mt-2 text-end">
 					<a
 						href={resolveAppPath('/forgot-password')}
 						class="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline"
@@ -441,7 +470,7 @@
 
 			<Button type="submit" disabled={isLoading} class="w-full gap-2">
 				{#if isLoading}
-					<ProtectedIcon icon="loading" class="h-4 w-4 animate-spin" />
+					<ProtectedIcon icon="loading" class="h-4 w-4 animate-spin motion-reduce:animate-none" />
 					{m.auth_login_loading()}
 				{:else}
 					{m.auth_login_submit()}
@@ -449,38 +478,48 @@
 			</Button>
 		</form>
 
-		<details class="mt-5 rounded-lg border border-border/70 px-4 py-3">
-			<summary class="cursor-pointer text-sm font-medium">{m.auth_sso_work_account()}</summary>
-			<form onsubmit={discoverSSO} class="mt-3 space-y-3">
-				<div class="space-y-2">
-					<Label for="sso-email">{m.auth_sso_work_email()}</Label>
-					<Input
-						id="sso-email"
-						type="email"
-						bind:value={discoveryEmail}
-						autocomplete="email"
-						placeholder={m.auth_email_placeholder()}
-						required
-					/>
-				</div>
-				<Button type="submit" variant="outline" class="w-full gap-2" disabled={Boolean(ssoLoading)}>
-					{#if ssoLoading === 'discover'}
-						<ProtectedIcon icon="loading" class="size-4 animate-spin" />
-					{:else}
-						<ThemeIcon role="organization" class="size-4" />
-					{/if}
-					{m.auth_sso_find_provider()}
-				</Button>
-			</form>
-		</details>
+		{#if authConfiguration?.work_account_sign_in}
+			<Disclosure summary={m.auth_sso_work_account()} boxed class="mt-5 border-border/70">
+				<form onsubmit={discoverSSO} class="mt-3 space-y-3 px-4 pb-4">
+					<div class="space-y-2">
+						<Label for="sso-email">{m.auth_sso_work_email()}</Label>
+						<Input
+							id="sso-email"
+							type="email"
+							bind:value={discoveryEmail}
+							autocomplete="email"
+							placeholder={m.auth_email_placeholder()}
+							required
+						/>
+					</div>
+					<Button
+						type="submit"
+						variant="outline"
+						class="w-full gap-2"
+						disabled={Boolean(ssoLoading)}
+					>
+						{#if ssoLoading === 'discover'}
+							<ProtectedIcon
+								icon="loading"
+								class="size-4 animate-spin motion-reduce:animate-none"
+							/>
+						{:else}
+							<ThemeIcon role="organization" class="size-4" />
+						{/if}
+						{m.auth_sso_find_provider()}
+					</Button>
+				</form>
+			</Disclosure>
+		{/if}
 
 		<p class="mt-6 text-center text-sm text-muted-foreground">
 			{m.auth_login_no_account()}
 			<a
 				href={resolveAppPath(registrationTarget())}
 				class="inline-flex min-h-11 items-center px-1 font-medium text-primary hover:underline"
-				>{authConfiguration?.waitlist_enabled ? m.waitlist_submit() : m.auth_login_create_one()}</a
 			>
+				{authConfiguration?.waitlist_enabled ? m.waitlist_submit() : m.auth_login_create_one()}
+			</a>
 		</p>
 
 		{#if hostedEdition}

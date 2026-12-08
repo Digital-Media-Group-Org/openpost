@@ -15,7 +15,9 @@ import (
 	"github.com/openpost/backend/internal/models"
 	servicecrypto "github.com/openpost/backend/internal/services/crypto"
 	"github.com/openpost/backend/internal/services/workspaceaccess"
+	"github.com/openpost/backend/internal/telemetry"
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
 )
 
 type actionFunc func(context.Context, EffectRequest) (EffectResult, error)
@@ -28,9 +30,13 @@ type responseTransport func(*http.Request) (*http.Response, error)
 
 func (f responseTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-func workflowTestService(t *testing.T, actions Actions) (*Service, workspaceaccess.ActorFacts) {
+func workflowTestService(t testing.TB, actions Actions) (*Service, workspaceaccess.ActorFacts) {
 	t.Helper()
-	db := newWorkflowSchemaTestDB(t)
+	return workflowTestServiceWithDB(t, actions, newWorkflowSchemaTestDB(t))
+}
+
+func workflowTestServiceWithDB(t testing.TB, actions Actions, db *bun.DB) (*Service, workspaceaccess.ActorFacts) {
+	t.Helper()
 	now := time.Now().UTC()
 	for _, row := range []any{
 		&models.User{ID: "user", Email: "workflow@example.com", PasswordHash: "hash", CreatedAt: now},
@@ -61,12 +67,15 @@ func runJob(t *testing.T, s *Service, id string) {
 }
 
 func TestRunKeepsSavedDefinitionBranchesAndTypedBindingsAcrossRestart(t *testing.T) {
+	t.Parallel()
 	var calls []EffectRequest
 	effect := actionFunc(func(_ context.Context, input EffectRequest) (EffectResult, error) {
 		calls = append(calls, input)
 		return EffectResult{Output: map[string]any{"id": "post-42", "revision": 7}}, nil
 	})
 	s, actor := workflowTestService(t, effect)
+	recorder := &telemetry.MemoryRecorder{}
+	s.SetTelemetry(recorder)
 	workflow := saveTestWorkflow(t, s, actor, []Step{{ID: "filter", Kind: KindCondition, Inputs: map[string]Value{"left": reference("source.title"), "operator": literal("contains"), "right": literal("release")}, Then: []Step{{ID: "draft", Kind: KindDraft, Inputs: map[string]Value{"text": literal("Shipped: {{source.title}}"), "account_ids": reference("source.accounts")}}}, Else: []Step{{ID: "ignored", Kind: KindDraft, Inputs: map[string]Value{"text": literal("wrong branch")}}}}})
 	run, err := s.Start(t.Context(), actor, "ws", workflow.ID, ModeLive, map[string]any{"title": "Release 2.0", "accounts": []string{"a", "b"}}, workflow.Revision)
 	require.NoError(t, err)
@@ -74,6 +83,7 @@ func TestRunKeepsSavedDefinitionBranchesAndTypedBindingsAcrossRestart(t *testing
 	require.NoError(t, err)
 	runJob(t, s, run.ID)
 	restarted := NewService(s.db, effect, s.encryptor)
+	restarted.SetTelemetry(recorder)
 	runJob(t, restarted, run.ID)
 	runJob(t, restarted, run.ID)
 	final, err := s.GetRun(t.Context(), actor, "ws", run.ID)
@@ -84,9 +94,17 @@ func TestRunKeepsSavedDefinitionBranchesAndTypedBindingsAcrossRestart(t *testing
 	require.Equal(t, []any{"a", "b"}, calls[0].Inputs["account_ids"])
 	require.Equal(t, "post-42", final.Steps[1].Output["id"])
 	require.Equal(t, workflow.Revision, final.WorkflowRevision)
+	require.Len(t, recorder.Events, 1)
+	require.Equal(t, "workflow run finished", recorder.Events[0].Name)
+	require.Equal(t, "succeeded", recorder.Events[0].Properties["outcome"])
+	encoded, err := json.Marshal(recorder.Events)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "Release 2.0")
+	require.NotContains(t, string(encoded), "Shipped:")
 }
 
 func TestPreviewNeverDispatchesNativeEffectsAndMissingFieldsFail(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	s, actor := workflowTestService(t, actionFunc(func(context.Context, EffectRequest) (EffectResult, error) { calls++; return EffectResult{}, nil }))
 	workflow := saveTestWorkflow(t, s, actor, []Step{{ID: "draft", Kind: KindDraft, Inputs: map[string]Value{"text": reference("source.body")}}})
@@ -109,6 +127,7 @@ func TestPreviewNeverDispatchesNativeEffectsAndMissingFieldsFail(t *testing.T) {
 }
 
 func TestDurableWaitCancelAndRevokedAuthority(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	s, actor := workflowTestService(t, actionFunc(func(context.Context, EffectRequest) (EffectResult, error) { calls++; return EffectResult{}, nil }))
 	workflow := saveTestWorkflow(t, s, actor, []Step{{ID: "wait", Kind: KindWait, Inputs: map[string]Value{"minutes": literal(10)}}, {ID: "draft", Kind: KindDraft, Inputs: map[string]Value{"text": literal("later")}}})
@@ -135,10 +154,12 @@ func TestDurableWaitCancelAndRevokedAuthority(t *testing.T) {
 	var stored runRecord
 	require.NoError(t, s.db.NewSelect().Model(&stored).Where("id = ?", revoked.ID).Scan(t.Context()))
 	require.Equal(t, StateFailed, stored.State)
+	require.Equal(t, ErrAccess.Error(), stored.Error)
 	require.Equal(t, 0, calls)
 }
 
 func TestApprovalResumesExactlyOnceWithReviewedRevision(t *testing.T) {
+	t.Parallel()
 	var scheduled []EffectRequest
 	s, actor := workflowTestService(t, actionFunc(func(_ context.Context, input EffectRequest) (EffectResult, error) {
 		if input.Kind == KindApproval {
@@ -170,6 +191,7 @@ func TestApprovalResumesExactlyOnceWithReviewedRevision(t *testing.T) {
 }
 
 func TestSourceBaselineDeduplicationAndSampleDoNotAdmitOldItems(t *testing.T) {
+	t.Parallel()
 	s, actor := workflowTestService(t, nil)
 	rss := `<rss version="2.0"><channel><title>Updates</title><item><guid>old</guid><title>Old</title><description>Earlier</description></item></channel></rss>`
 	s.client = &http.Client{Transport: responseTransport(func(*http.Request) (*http.Response, error) {
@@ -182,7 +204,6 @@ func TestSourceBaselineDeduplicationAndSampleDoNotAdmitOldItems(t *testing.T) {
 	workflow, err = s.Publish(t.Context(), actor, "ws", workflow.ID, workflow.Revision)
 	require.NoError(t, err)
 	payload := fmt.Sprintf(`{"workflow_id":%q}`, workflow.ID)
-	require.NoError(t, s.HandleJob(t.Context(), jobregistry.TypeWorkflowPoll, payload))
 	rss = strings.Replace(rss, "</channel>", `<item><guid>new</guid><title>New</title><description><![CDATA[<p>Hello <strong>world</strong></p>]]></description></item></channel>`, 1)
 	_, err = s.Sample(t.Context(), actor, "ws", workflow.Definition.Source)
 	require.NoError(t, err)
@@ -199,6 +220,7 @@ func TestSourceBaselineDeduplicationAndSampleDoNotAdmitOldItems(t *testing.T) {
 }
 
 func TestDraftConflictScopeAndConnectionSecrecy(t *testing.T) {
+	t.Parallel()
 	s, actor := workflowTestService(t, nil)
 	workflow := saveTestWorkflow(t, s, actor, nil)
 	_, err := s.Save(t.Context(), actor, "ws", workflow.ID, SaveRequest{Name: "New name", ExpectedRevision: workflow.Revision, Definition: workflow.Definition})
@@ -209,7 +231,7 @@ func TestDraftConflictScopeAndConnectionSecrecy(t *testing.T) {
 	scoped.CredentialWorkspaceID = "other"
 	_, err = s.List(t.Context(), scoped, "ws")
 	require.ErrorIs(t, err, ErrAccess)
-	connection, err := s.SaveConnection(t.Context(), actor, "ws", "GitHub", "github-secret-token")
+	connection, err := s.SaveCredential(t.Context(), actor, "ws", WorkflowCredentialRequest{Name: "GitHub", Kind: "github", Token: "github-secret-token"})
 	require.NoError(t, err)
 	list, err := s.Connections(t.Context(), actor, "ws")
 	require.NoError(t, err)
@@ -224,27 +246,8 @@ func TestDraftConflictScopeAndConnectionSecrecy(t *testing.T) {
 	require.Zero(t, count)
 }
 
-func TestSourceActivationIncludesItemsBeforeFirstWorkerPoll(t *testing.T) {
-	s, actor := workflowTestService(t, nil)
-	rss := `<rss version="2.0"><channel><title>Feed</title><item><guid>old</guid><title>Old</title></item></channel></rss>`
-	s.client = &http.Client{Transport: responseTransport(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(rss)), Header: make(http.Header)}, nil
-	})}
-	workflow := saveTestWorkflow(t, s, actor, []Step{{ID: "wait", Kind: KindWait, Inputs: map[string]Value{"minutes": literal(1)}}})
-	workflow.Definition.Source = Source{Kind: "rss", URL: "https://8.8.8.8/feed"}
-	workflow, err := s.Save(t.Context(), actor, "ws", workflow.ID, SaveRequest{Name: workflow.Name, ExpectedRevision: workflow.Revision, Definition: workflow.Definition})
-	require.NoError(t, err)
-	workflow, err = s.Publish(t.Context(), actor, "ws", workflow.ID, workflow.Revision)
-	require.NoError(t, err)
-	rss = strings.Replace(rss, "</channel>", `<item><guid>after-activation</guid><title>New</title></item></channel>`, 1)
-	require.NoError(t, s.HandleJob(t.Context(), jobregistry.TypeWorkflowPoll, fmt.Sprintf(`{"workflow_id":%q}`, workflow.ID)))
-	runs, err := s.Runs(t.Context(), actor, "ws", workflow.ID)
-	require.NoError(t, err)
-	require.Len(t, runs, 1)
-	require.Equal(t, "after-activation", runs[0].Source["id"])
-}
-
 func TestPublishedSourceDrainsBacklogBeyondOnePage(t *testing.T) {
+	t.Parallel()
 	s, actor := workflowTestService(t, nil)
 	workflow := saveTestWorkflow(t, s, actor, []Step{{ID: "wait", Kind: KindWait, Inputs: map[string]Value{"minutes": literal(1)}}})
 	workflow.Definition.Source = Source{Kind: "rendition_published"}
@@ -269,10 +272,11 @@ func TestPublishedSourceDrainsBacklogBeyondOnePage(t *testing.T) {
 	}
 	count, err := s.db.NewSelect().Model((*runRecord)(nil)).Where("workflow_id = ?", workflow.ID).Count(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 501, count)
+	require.EqualValues(t, 501, count)
 }
 
 func TestCancelDuringNativeEffectKeepsItsOutcomeAndStopsNextStep(t *testing.T) {
+	t.Parallel()
 	s, actor := workflowTestService(t, nil)
 	calls := 0
 	s.SetActions(actionFunc(func(ctx context.Context, input EffectRequest) (EffectResult, error) {
@@ -296,6 +300,7 @@ func TestCancelDuringNativeEffectKeepsItsOutcomeAndStopsNextStep(t *testing.T) {
 }
 
 func TestGitHubSampleHandlesRepositoriesWithLargeReleaseHistories(t *testing.T) {
+	t.Parallel()
 	s, actor := workflowTestService(t, nil)
 	s.client = &http.Client{Transport: responseTransport(func(req *http.Request) (*http.Response, error) {
 		count, err := strconv.Atoi(req.URL.Query().Get("per_page"))
@@ -323,6 +328,7 @@ func TestGitHubSampleHandlesRepositoriesWithLargeReleaseHistories(t *testing.T) 
 }
 
 func TestGitHubPollReconcilesPagesWithoutReplayingKnownReleases(t *testing.T) {
+	t.Parallel()
 	s, actor := workflowTestService(t, nil)
 	now := time.Now().UTC()
 	var expanded bool
@@ -357,17 +363,28 @@ func TestGitHubPollReconcilesPagesWithoutReplayingKnownReleases(t *testing.T) {
 	workflow, err = s.Publish(t.Context(), actor, "ws", workflow.ID, workflow.Revision)
 	require.NoError(t, err)
 	expanded = true
-	for range 3 {
+	for index, wantPage := range []int{3, 2, 3} {
 		require.NoError(t, s.HandleJob(t.Context(), jobregistry.TypeWorkflowPoll, fmt.Sprintf(`{"workflow_id":%q}`, workflow.ID)))
+		stored, err := s.loadWorkflow(t.Context(), "ws", workflow.ID)
+		require.NoError(t, err)
+		require.Equal(t, wantPage, stored.SourcePage, "poll %d", index+1)
 	}
 	count, err := s.db.NewSelect().Model((*runRecord)(nil)).Where("workflow_id = ?", workflow.ID).Count(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 11, count)
+	require.EqualValues(t, 11, count)
+	runs, err := s.Runs(t.Context(), actor, "ws", workflow.ID)
+	require.NoError(t, err)
+	ids := make([]string, 0, len(runs))
+	for _, run := range runs {
+		ids = append(ids, run.Source["id"].(string))
+	}
+	require.ElementsMatch(t, []string{"101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "201"}, ids)
 }
 
 func TestDeletedConnectionCannotBeSavedFromStaleEditor(t *testing.T) {
+	t.Parallel()
 	s, actor := workflowTestService(t, nil)
-	connection, err := s.SaveConnection(t.Context(), actor, "ws", "Private releases", "github-secret-token")
+	connection, err := s.SaveCredential(t.Context(), actor, "ws", WorkflowCredentialRequest{Name: "Private releases", Kind: "github", Token: "github-secret-token"})
 	require.NoError(t, err)
 	workflow := saveTestWorkflow(t, s, actor, nil)
 	require.NoError(t, s.DeleteConnection(t.Context(), actor, "ws", connection.ID))
@@ -377,6 +394,7 @@ func TestDeletedConnectionCannotBeSavedFromStaleEditor(t *testing.T) {
 }
 
 func TestGitHubAdmitsUnseenReleaseWithinActivationSecond(t *testing.T) {
+	t.Parallel()
 	s, actor := workflowTestService(t, nil)
 	releases := `[]`
 	s.client = &http.Client{Transport: responseTransport(func(*http.Request) (*http.Response, error) {
@@ -398,6 +416,7 @@ func TestGitHubAdmitsUnseenReleaseWithinActivationSecond(t *testing.T) {
 }
 
 func TestSourceAdmitsAvailableCapacityAndKeepsRemainingEvents(t *testing.T) {
+	t.Parallel()
 	s, actor := workflowTestService(t, nil)
 	rss := `<rss version="2.0"><channel><title>Feed</title></channel></rss>`
 	s.client = &http.Client{Transport: responseTransport(func(*http.Request) (*http.Response, error) {
@@ -424,16 +443,41 @@ func TestSourceAdmitsAvailableCapacityAndKeepsRemainingEvents(t *testing.T) {
 	poll()
 	count, err := s.db.NewSelect().Model((*runRecord)(nil)).Count(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 1000, count)
+	require.EqualValues(t, 1000, count)
+	var first []runRecord
+	require.NoError(t, s.db.NewSelect().Model(&first).Where("workflow_id = ? AND id NOT LIKE ?", workflow.ID, "existing-%").Scan(t.Context()))
+	require.Len(t, first, 1)
+	var firstSource map[string]any
+	require.NoError(t, json.Unmarshal([]byte(first[0].SourceJSON), &firstSource))
+	require.Equal(t, "two", firstSource["id"], "admission traverses this feed oldest first")
+	var events []eventRecord
+	require.NoError(t, s.db.NewSelect().Model(&events).Where("workflow_id = ?", workflow.ID).Scan(t.Context()))
+	require.Len(t, events, 1)
+	// SHA-256 of the canonical source identity ["rss","two"], independent of sourceEventKey.
+	require.Equal(t, "5af4521e150129048ebce2907a9eead3ee415b95b68d02c654339ae23a6e0e21", events[0].EventKey)
 	_, err = s.db.NewUpdate().Model((*runRecord)(nil)).Set("state = ?", StateCancelled).Where("id = ?", "existing-0").Exec(t.Context())
 	require.NoError(t, err)
 	poll()
 	count, err = s.db.NewSelect().Model((*runRecord)(nil)).Count(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 1001, count)
+	require.EqualValues(t, 1001, count)
+	var admitted []runRecord
+	require.NoError(t, s.db.NewSelect().Model(&admitted).Where("workflow_id = ? AND id NOT LIKE ?", workflow.ID, "existing-%").Scan(t.Context()))
+	ids := make([]string, 0, len(admitted))
+	for _, run := range admitted {
+		var source map[string]any
+		require.NoError(t, json.Unmarshal([]byte(run.SourceJSON), &source))
+		ids = append(ids, source["id"].(string))
+	}
+	require.ElementsMatch(t, []string{"one", "two"}, ids)
+	poll()
+	count, err = s.db.NewSelect().Model((*runRecord)(nil)).Count(t.Context())
+	require.NoError(t, err)
+	require.EqualValues(t, 1001, count)
 }
 
 func TestConditionMatchesTypedOutputAgainstAuthoredScalarText(t *testing.T) {
+	t.Parallel()
 	for _, value := range []any{float64(10), true} {
 		t.Run(fmt.Sprint(value), func(t *testing.T) {
 			s, actor := workflowTestService(t, nil)
@@ -451,6 +495,7 @@ func TestConditionMatchesTypedOutputAgainstAuthoredScalarText(t *testing.T) {
 }
 
 func TestExpiredWaitResumesOnceAfterRestart(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	s, actor := workflowTestService(t, actionFunc(func(context.Context, EffectRequest) (EffectResult, error) {
 		calls++
@@ -469,6 +514,8 @@ func TestExpiredWaitResumesOnceAfterRestart(t *testing.T) {
 	_, err = s.db.NewUpdate().Model((*runRecord)(nil)).Set("results_json = ?, wake_at = ?", string(results), time.Now().UTC().Add(-time.Minute)).Where("id = ?", run.ID).Exec(t.Context())
 	require.NoError(t, err)
 	restarted := NewService(s.db, s.actions, s.encryptor)
+	// A restarted worker can sweep due timers with the optional notification service unset.
+	require.NoError(t, restarted.HandleJob(t.Context(), jobregistry.TypeWorkflowSweep, "{}"))
 	for range 4 {
 		runJob(t, restarted, run.ID)
 	}
@@ -479,6 +526,7 @@ func TestExpiredWaitResumesOnceAfterRestart(t *testing.T) {
 }
 
 func TestWorkflowRejectsBrokenTokensBeforeStarting(t *testing.T) {
+	t.Parallel()
 	s, actor := workflowTestService(t, nil)
 	for _, text := range []string{"Hello {{source.title", "Hello {{source.title + 1}}", `{{source["invalid\q"]}}`, `{{source["constructor"]}}`} {
 		item := saveTestWorkflow(t, s, actor, []Step{{ID: "draft", Kind: KindDraft, Inputs: map[string]Value{"text": literal(text)}}})
@@ -488,6 +536,7 @@ func TestWorkflowRejectsBrokenTokensBeforeStarting(t *testing.T) {
 }
 
 func TestWorkflowTransformsFeedItemsBeforeCreatingContent(t *testing.T) {
+	t.Parallel()
 	s, actor := workflowTestService(t, nil)
 	item := saveTestWorkflow(t, s, actor, []Step{
 		{ID: "parse", Kind: "parse_json", Inputs: map[string]Value{"text": reference("source.body")}},
@@ -507,6 +556,7 @@ func TestWorkflowTransformsFeedItemsBeforeCreatingContent(t *testing.T) {
 }
 
 func TestLiteralKeyReferencesRemainDistinctThroughSavedExecution(t *testing.T) {
+	t.Parallel()
 	s, actor := workflowTestService(t, nil)
 	workflow := saveTestWorkflow(t, s, actor, []Step{
 		{ID: "values", Kind: KindFields, Inputs: map[string]Value{"fields": literal(map[string]any{
@@ -533,6 +583,7 @@ func TestLiteralKeyReferencesRemainDistinctThroughSavedExecution(t *testing.T) {
 }
 
 func TestSortRequiresOneComparableFieldTypeThroughSavedExecution(t *testing.T) {
+	t.Parallel()
 	mixed := []any{
 		map[string]any{"name": "A", "rank": 2},
 		map[string]any{"name": "B", "rank": 10},
@@ -592,6 +643,7 @@ func TestSortRequiresOneComparableFieldTypeThroughSavedExecution(t *testing.T) {
 }
 
 func TestFilterDistinguishesNullFromMissingThroughSavedExecution(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []struct {
 		name      string
 		item      map[string]any

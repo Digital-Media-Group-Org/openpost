@@ -14,8 +14,9 @@ import (
 	"github.com/openpost/backend/internal/services/publicationbuilder"
 	publicationservice "github.com/openpost/backend/internal/services/publications"
 	repostservice "github.com/openpost/backend/internal/services/reposts"
+	"github.com/openpost/backend/internal/services/workspaceaccess"
+	"github.com/openpost/backend/internal/textcards"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect"
 )
 
 type preparedPublicationCreate struct {
@@ -37,7 +38,7 @@ func (command publicationApplication) prepareCreate(
 	if err := validatePublicationCreateTiming(input, now); err != nil {
 		return preparedPublicationCreate{}, publicationservice.NewError(publicationservice.ErrorInvalidInput, err)
 	}
-	if err := command.handler.checkWorkspaceEditAccess(ctx, input.WorkspaceID, userID); err != nil {
+	if err := requireWorkspaceLevel(ctx, command.handler.db, input.WorkspaceID, userID, workspaceaccess.LevelEdit); err != nil {
 		return preparedPublicationCreate{}, err
 	}
 
@@ -58,6 +59,12 @@ func (command publicationApplication) prepareCreate(
 	accountMap, err := command.handler.loadAccounts(ctx, input.WorkspaceID, renditionAccountIDs(input.Renditions))
 	if err != nil {
 		return preparedPublicationCreate{}, err
+	}
+	if command.handler.textCards != nil {
+		for i := range input.Renditions {
+			rendition := &input.Renditions[i]
+			rendition.Settings = textcards.NewPostDefaults(accountMap[rendition.SocialAccountID].Platform, rendition.Settings)
+		}
 	}
 	if err := command.handler.validateMediaBelongsToWorkspace(
 		ctx,
@@ -99,7 +106,6 @@ func applySocialSetRenditionDefaults(input *CreatePublicationBody, accounts []So
 		}
 		if rendition.OutputProfile == "" && account.DefaultOutputProfile != "" {
 			rendition.OutputProfile = account.DefaultOutputProfile
-			rendition.FormatLocked = true
 		}
 		rendition.Settings = mergePublicationSettings(account.DefaultSettings, rendition.Settings)
 		if len(account.DefaultSegmentSettings) == 0 {
@@ -165,6 +171,9 @@ func (command publicationApplication) persistCreateTx(
 	); err != nil {
 		return PublicationResponse{}, err
 	}
+	if err := command.handler.refreshPublicationTextCards(ctx, tx, publication.ID, false); err != nil {
+		return PublicationResponse{}, err
+	}
 	if _, err := lifecycle.NewService(tx).Record(ctx, lifecycle.EventInput{
 		WorkspaceID: publication.WorkspaceID, PublicationID: publication.ID,
 		Type: lifecycle.EventDraftCreated, Status: lifecycle.StatusSucceeded,
@@ -205,10 +214,8 @@ func validateReadyPublicationMediaTx(
 		Where("processing_status = ?", "ready").
 		Where("trashed_at IS NULL").
 		Where("id IN (?)", bun.List(readyMediaIDs)).
-		Order("id ASC")
-	if tx.Dialect().Name() == dialect.PG {
-		query = query.For("UPDATE")
-	}
+		Order("id ASC").
+		For("NO KEY UPDATE")
 	if err := query.Scan(ctx); err != nil {
 		return fmt.Errorf("lock publication build source media: %w", err)
 	}

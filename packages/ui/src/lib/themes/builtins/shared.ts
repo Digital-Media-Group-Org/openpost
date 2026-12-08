@@ -1,12 +1,8 @@
 import type {
-  ResolvedTheme,
   ThemeColorTokens,
   ThemeComponentRecipes,
   ThemeCornerTokens,
   ThemeElevationTokens,
-  ThemeFamilyId,
-  ThemeIconPackId,
-  ThemeManifest,
   ThemeMotionTokens,
   ThemeMotionRecipe,
   ThemeMotionRecipeName,
@@ -333,7 +329,7 @@ export function roleTokens(
   return { ...base, ...override };
 }
 
-export function themeTypography(overrides: TypographyOverrides = {}): ThemeTypographyTokens {
+function themeTypography(overrides: TypographyOverrides = {}): ThemeTypographyTokens {
   return {
     display: roleTokens(workshopTypography.display, overrides.display),
     title: roleTokens(workshopTypography.title, overrides.title),
@@ -376,7 +372,7 @@ export function motionRecipe(
   return { ...base, ...override };
 }
 
-export function themeMotion(overrides: MotionOverrides = {}): ThemeMotionTokens {
+function themeMotion(overrides: MotionOverrides = {}): ThemeMotionTokens {
   return {
     press: motionRecipe(standardMotion.press, overrides.press),
     hover: motionRecipe(standardMotion.hover, overrides.hover),
@@ -414,51 +410,5 @@ export function scheme(
     motion: themeMotion(options.motion),
     shell: { ...standardShell, ...options.shell },
     components: { ...standardComponents, ...options.components },
-  };
-}
-
-export function companionScheme(
-  base: ThemeSchemeManifest,
-  colorSeed: ColorSeed,
-  protectedScheme: ThemeScheme,
-): ThemeSchemeManifest {
-  return {
-    ...base,
-    colors: colors(colorSeed),
-    protectedEditor: protectedEditorTokens(protectedScheme),
-  };
-}
-
-export function theme(
-  id: ThemeFamilyId,
-  name: string,
-  description: string,
-  iconPack: ThemeIconPackId,
-  schemes: Partial<Record<ThemeScheme, ThemeSchemeManifest>>,
-): ThemeManifest {
-  return {
-    schemaVersion: 1,
-    id,
-    revision: "builtin-v1",
-    name,
-    description,
-    iconPack,
-    supportedSchemes: (["light", "dark"] as const).filter((candidate) => schemes[candidate]),
-    schemes,
-    fonts: [],
-    assets: [],
-  };
-}
-
-export function themeV2(
-  id: ThemeFamilyId,
-  name: string,
-  description: string,
-  iconPack: ThemeIconPackId,
-  schemes: Partial<Record<ThemeScheme, ThemeSchemeManifest>>,
-): ThemeManifest {
-  return {
-    ...theme(id, name, description, iconPack, schemes),
-    revision: "builtin-v2",
   };
 }

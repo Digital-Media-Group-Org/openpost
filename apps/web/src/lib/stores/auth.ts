@@ -1,7 +1,7 @@
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 import { identifyTelemetryUser, resetTelemetryIdentity } from '@openpost/telemetry';
 import { writable } from 'svelte/store';
-import { client, type User } from '$lib/api/client';
+import { client, type User } from '#lib/api/client.ts';
 import {
 	appBootstrapQueryOptions,
 	authQueryKeys,
@@ -12,21 +12,29 @@ import {
 	type SecurityStatus
 } from '@openpost/query-catalog';
 import type { QueryClient } from '@tanstack/svelte-query';
-import { appBootstrapQueryAPI } from '$lib/query/bootstrap';
+import { appBootstrapQueryAPI } from '#lib/query/bootstrap.ts';
 import {
 	registerQueryAuthorizationBoundary,
 	type QueryAuthorizationIdentity
-} from '$lib/query/authorization-boundary';
-import { queryClient } from '$lib/query/client';
-import { getPasskeyAssertion } from '$lib/auth/webauthn';
-import { notificationInbox } from '$lib/stores/notifications.svelte';
-import { workspaceCtx } from '$lib/stores/workspace.svelte';
-import { purgeCloudVideoProjectDeviceData } from '$lib/video-editor/cloud/project-repository';
+} from '#lib/query/authorization-boundary.ts';
+import { queryClient } from '#lib/query/client.ts';
+import { getPasskeyAssertion } from '#lib/auth/webauthn.ts';
+import { notificationInbox } from '#lib/stores/notifications.svelte.ts';
+import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+import { purgeCloudVideoProjectDeviceData } from '#lib/video-editor/cloud/device-data.ts';
+import { ApiProblem, apiProblem, toUserMessage } from '#lib/errors.ts';
+import { m } from '#lib/paraglide/messages.js';
 
 interface AuthState {
 	user: User | null;
 	isLoading: boolean;
 	isAuthenticated: boolean;
+	/**
+	 * The server rejected the session while the person was signed in. The page,
+	 * its cached data and its pending saves stay in place until they sign in
+	 * again (same account: everything resumes) or leave for the sign-in page.
+	 */
+	sessionExpired: boolean;
 	initializationError: string;
 }
 
@@ -48,6 +56,7 @@ interface RegisterInput {
 	password: string;
 	acceptedLegal: boolean;
 	purchaseChoiceToken?: string;
+	invitationToken?: string;
 }
 
 interface UserProjectionToken {
@@ -111,6 +120,7 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 		user: null,
 		isLoading: true,
 		isAuthenticated: false,
+		sessionExpired: false,
 		initializationError: ''
 	});
 	let activeUserID: string | null = null;
@@ -191,9 +201,15 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 						selected_workspace_settings: null
 					};
 			// A user projection does not refetch the workspace inventory or its settings.
-			queryClient.setQueryData(queryKey, updated, { updatedAt: state?.dataUpdatedAt });
+			queryClient.setQueryData(queryKey, updated, {
+				updatedAt: state?.dataUpdatedAt
+			});
 			if (state?.isInvalidated) {
-				void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
+				void queryClient.invalidateQueries({
+					queryKey,
+					exact: true,
+					refetchType: 'none'
+				});
 			}
 		}
 	};
@@ -236,8 +252,23 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 			user: null,
 			isLoading: false,
 			isAuthenticated: false,
+			sessionExpired: false,
 			initializationError: ''
 		});
+	};
+	const sessionIsExpired = () => {
+		let expired = false;
+		subscribe((state) => {
+			expired = state.sessionExpired;
+		})();
+		return expired;
+	};
+	const markSessionExpired = () => {
+		if (!activeUser) {
+			clearAccountState();
+			return;
+		}
+		update((state) => (state.sessionExpired ? state : { ...state, sessionExpired: true }));
 	};
 	const setAuthenticatedUser = (user: User | null) => {
 		if (!user) {
@@ -254,9 +285,10 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 			user,
 			isLoading: false,
 			isAuthenticated: true,
+			sessionExpired: false,
 			initializationError: ''
 		});
-		identifyTelemetryUser(user.id);
+		identifyTelemetryUser(user.id, { isInstanceAdmin: user.is_admin });
 	};
 
 	return {
@@ -286,6 +318,10 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 					return;
 				}
 				if (!bootstrap.authenticated || !bootstrap.user) {
+					if (activeUser) {
+						markSessionExpired();
+						return;
+					}
 					clearAccountState();
 					queryClient.setQueryData(bootstrapOptions.queryKey, bootstrap);
 					seedAppBootstrap(queryClient, bootstrap);
@@ -312,15 +348,16 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 			const releaseAction = await acquireAuthActionTurn(actionGeneration);
 			if (!releaseAction) return { success: false };
 			try {
-				const { data, error } = await client.POST('/auth/login', {
+				const { data, error, response } = await client.POST('/auth/login', {
 					body: { email, password }
 				});
 				if (await discardSupersededSession(actionGeneration, data?.user)) {
 					return { success: false };
 				}
-				if (error || !data) throw new Error(error?.detail ?? 'Login failed');
+				if (error || !data) throw apiProblem({ error, response });
 				if (data.requires_mfa) {
-					clearAccountState();
+					// Re-signing in from an expired session keeps the open page through MFA.
+					if (!sessionIsExpired()) clearAccountState();
 					return {
 						success: false,
 						requiresMfa: true,
@@ -336,7 +373,10 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 				return { success: true };
 			} catch (e) {
 				if (!authActionIsCurrent(actionGeneration)) return { success: false };
-				return { success: false, error: errorMessage(e) };
+				return {
+					success: false,
+					error: authFailureMessage(e, m.auth_login_failed(), m.auth_login_invalid_credentials())
+				};
 			} finally {
 				releaseAction();
 			}
@@ -346,25 +386,27 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 			username,
 			password,
 			acceptedLegal,
-			purchaseChoiceToken
+			purchaseChoiceToken,
+			invitationToken
 		}: RegisterInput) {
 			const actionGeneration = beginAuthAction();
 			const releaseAction = await acquireAuthActionTurn(actionGeneration);
 			if (!releaseAction) return { success: false };
 			try {
-				const { data, error } = await client.POST('/auth/register', {
+				const { data, error, response } = await client.POST('/auth/register', {
 					body: {
 						email,
 						username: username || undefined,
 						password,
 						accepted_legal: acceptedLegal,
-						purchase_choice_token: purchaseChoiceToken
+						purchase_choice_token: purchaseChoiceToken,
+						invitation_token: invitationToken
 					}
 				});
 				if (await discardSupersededSession(actionGeneration, data?.user)) {
 					return { success: false };
 				}
-				if (error || !data) throw new Error(error?.detail || 'Registration failed');
+				if (error || !data) throw apiProblem({ error, response });
 				if (data.requires_email_verification) {
 					clearAccountState();
 					return emailVerificationResult(data);
@@ -373,7 +415,7 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 				return { success: true };
 			} catch (e) {
 				if (!authActionIsCurrent(actionGeneration)) return { success: false };
-				return { success: false, error: errorMessage(e) };
+				return { success: false, error: authFailureMessage(e, m.auth_register_failed()) };
 			} finally {
 				releaseAction();
 			}
@@ -383,33 +425,39 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 			const releaseAction = await acquireAuthActionTurn(actionGeneration);
 			if (!releaseAction) return { success: false };
 			try {
-				const { data, error } = await client.POST('/auth/email-verification/confirm', {
+				const { data, error, response } = await client.POST('/auth/email-verification/confirm', {
 					body: { challenge_id: challengeID, code }
 				});
 				if (await discardSupersededSession(actionGeneration, data?.user)) {
 					return { success: false };
 				}
-				if (error || !data?.user) throw new Error(error?.detail ?? 'Email verification failed');
+				if (error || !data?.user) throw apiProblem({ error, response });
 				setAuthenticatedUser(data.user);
 				return { success: true };
 			} catch (e) {
 				if (!authActionIsCurrent(actionGeneration)) return { success: false };
-				return { success: false, error: errorMessage(e) };
+				return {
+					success: false,
+					error: authFailureMessage(e, m.auth_verify_email_invalid(), m.auth_verify_email_invalid())
+				};
 			} finally {
 				releaseAction();
 			}
 		},
 		async resendEmailVerification(challengeID: string): Promise<AuthActionResult> {
 			try {
-				const { data, error } = await client.POST('/auth/email-verification/resend', {
+				const { data, error, response } = await client.POST('/auth/email-verification/resend', {
 					body: { challenge_id: challengeID }
 				});
 				if (error || !data?.requires_email_verification) {
-					throw new Error(error?.detail ?? 'Unable to send another verification code');
+					throw apiProblem({ error, response });
 				}
 				return emailVerificationResult(data);
 			} catch (e) {
-				return { success: false, error: errorMessage(e) };
+				return {
+					success: false,
+					error: authFailureMessage(e, m.auth_verify_email_delivery_failed())
+				};
 			}
 		},
 		async verifyTOTP(mfaToken: string, code: string): Promise<AuthActionResult> {
@@ -417,18 +465,25 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 			const releaseAction = await acquireAuthActionTurn(actionGeneration);
 			if (!releaseAction) return { success: false };
 			try {
-				const { data, error } = await client.POST('/auth/login/totp', {
+				const { data, error, response } = await client.POST('/auth/login/totp', {
 					body: { mfa_token: mfaToken, code }
 				});
 				if (await discardSupersededSession(actionGeneration, data?.user)) {
 					return { success: false };
 				}
-				if (error || !data) throw new Error(error?.detail ?? 'Authenticator verification failed');
+				if (error || !data) throw apiProblem({ error, response });
 				setAuthenticatedUser(data.user ?? null);
 				return { success: true };
 			} catch (e) {
 				if (!authActionIsCurrent(actionGeneration)) return { success: false };
-				return { success: false, error: errorMessage(e) };
+				return {
+					success: false,
+					error: authFailureMessage(
+						e,
+						m.auth_login_authenticator_failed(),
+						m.auth_login_authenticator_failed()
+					)
+				};
 			} finally {
 				releaseAction();
 			}
@@ -438,18 +493,25 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 			const releaseAction = await acquireAuthActionTurn(actionGeneration);
 			if (!releaseAction) return { success: false };
 			try {
-				const { data, error } = await client.POST('/auth/login/recovery-code', {
+				const { data, error, response } = await client.POST('/auth/login/recovery-code', {
 					body: { mfa_token: mfaToken, code }
 				});
 				if (await discardSupersededSession(actionGeneration, data?.user)) {
 					return { success: false };
 				}
-				if (error || !data) throw new Error(error?.detail ?? 'Recovery code verification failed');
+				if (error || !data) throw apiProblem({ error, response });
 				setAuthenticatedUser(data.user ?? null);
 				return { success: true };
 			} catch (e) {
 				if (!authActionIsCurrent(actionGeneration)) return { success: false };
-				return { success: false, error: errorMessage(e) };
+				return {
+					success: false,
+					error: authFailureMessage(
+						e,
+						m.auth_login_recovery_code_failed(),
+						m.auth_login_recovery_code_failed()
+					)
+				};
 			} finally {
 				releaseAction();
 			}
@@ -459,20 +521,21 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 			const releaseAction = await acquireAuthActionTurn(actionGeneration);
 			if (!releaseAction) return { success: false };
 			try {
-				const { data: beginData, error: beginError } = await client.POST(
-					'/auth/login/passkey/options',
-					{
-						body: { mfa_token: mfaToken }
-					}
-				);
+				const {
+					data: beginData,
+					error: beginError,
+					response: beginResponse
+				} = await client.POST('/auth/login/passkey/options', {
+					body: { mfa_token: mfaToken }
+				});
 				if (!authActionIsCurrent(actionGeneration)) return { success: false };
 				if (beginError || !beginData) {
-					throw new Error(beginError?.detail || 'Unable to start passkey verification');
+					throw apiProblem({ error: beginError, response: beginResponse });
 				}
 
 				const credential = await getPasskeyAssertion(beginData.options);
 				if (!authActionIsCurrent(actionGeneration)) return { success: false };
-				const { data, error } = await client.POST('/auth/login/passkey/verify', {
+				const { data, error, response } = await client.POST('/auth/login/passkey/verify', {
 					body: {
 						challenge_id: beginData.challenge_id,
 						credential
@@ -481,13 +544,16 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 				if (await discardSupersededSession(actionGeneration, data?.user)) {
 					return { success: false };
 				}
-				if (error || !data) throw new Error(error?.detail ?? 'Passkey verification failed');
+				if (error || !data) throw apiProblem({ error, response });
 
 				setAuthenticatedUser(data.user ?? null);
 				return { success: true };
 			} catch (e) {
 				if (!authActionIsCurrent(actionGeneration)) return { success: false };
-				return { success: false, error: errorMessage(e) };
+				return {
+					success: false,
+					error: authFailureMessage(e, m.auth_login_passkey_failed(), m.auth_login_passkey_failed())
+				};
 			} finally {
 				releaseAction();
 			}
@@ -518,6 +584,19 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 			}
 		},
 		clearLocal() {
+			purgeCloudVideoProjectDeviceData();
+			// Loaded on demand so signed-out pages never download draft storage.
+			void import('#lib/composer/unsaved-draft-storage.ts')
+				.then(({ purgeUnsavedDrafts }) => purgeUnsavedDrafts())
+				.catch(() => undefined);
+			clearAccountState();
+		},
+		/** Marks the session as rejected without discarding the open page. */
+		expireSession() {
+			markSessionExpired();
+		},
+		/** The person chose the sign-in page over signing in again in place. */
+		endExpiredSession() {
 			purgeCloudVideoProjectDeviceData();
 			clearAccountState();
 		},
@@ -562,7 +641,7 @@ export function createAuthStore(dependencyOverrides: Partial<AuthStoreDependenci
 		projectBootstrap(bootstrap: AppBootstrap | undefined, token: UserProjectionToken | undefined) {
 			if (!bootstrap || !token || activeUserID !== token.userID) return false;
 			if (!bootstrap.authenticated || !bootstrap.user) {
-				clearAccountState();
+				markSessionExpired();
 				return false;
 			}
 			if (bootstrap.user.id !== token.userID) {
@@ -585,14 +664,14 @@ export const auth = createAuthStore();
 export function registerAuthQueryAuthorizationBoundary(
 	store: Pick<
 		ReturnType<typeof createAuthStore>,
-		'captureIdentity' | 'isIdentityCurrent' | 'clearLocal'
+		'captureIdentity' | 'isIdentityCurrent' | 'expireSession'
 	>
 ) {
 	return registerQueryAuthorizationBoundary({
 		captureIdentity: () => store.captureIdentity(),
 		isIdentityCurrent: (identity) => store.isIdentityCurrent(identity),
 		settleUnauthorized: (identity) => {
-			if (store.isIdentityCurrent(identity)) store.clearLocal();
+			if (store.isIdentityCurrent(identity)) store.expireSession();
 		}
 	});
 }
@@ -678,13 +757,26 @@ function applyOptionalProjectedUserField<K extends OptionalProjectedUserField>(
 
 function userFieldEquals<T>(left: T, right: T) {
 	if (!Array.isArray(left) || !Array.isArray(right)) return Object.is(left, right);
+
 	return (
 		left.length === right.length && left.every((value, index) => Object.is(value, right[index]))
 	);
 }
 
 function errorMessage(cause: unknown): string {
-	return cause instanceof Error ? cause.message : String(cause);
+	return toUserMessage(cause, m.auth_session_check_failed());
+}
+
+/**
+ * The translated reason an auth action failed. A rejected password or code is
+ * the action's own message (`rejected`); limits, outages and validation map
+ * through `toUserMessage`, so raw server text never reaches the form.
+ */
+function authFailureMessage(cause: unknown, context: string, rejected = context): string {
+	if (cause instanceof ApiProblem && (cause.status === 401 || cause.status === 403)) {
+		return rejected;
+	}
+	return toUserMessage(cause, context);
 }
 
 function emailVerificationResult(data: {

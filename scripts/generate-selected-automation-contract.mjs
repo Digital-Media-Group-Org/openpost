@@ -2,21 +2,12 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const generatedDirectory = path.join(root, "packages/n8n-nodes-openpost/generated");
-const descriptionsDirectory = path.join(
-  root,
-  "packages/n8n-nodes-openpost/nodes/OpenPost/v1/descriptions/generated",
-);
-const actionsDirectory = path.join(
-  root,
-  "packages/n8n-nodes-openpost/nodes/OpenPost/v1/actions/generated",
-);
-const reportPath = path.join(root, "packages/n8n-nodes-openpost/docs/selected-contract-report.md");
 
 export const desiredActions = [
   action("workspace", "getMany", "list-workspaces", { fields: [] }),
@@ -29,6 +20,20 @@ export const desiredActions = [
       accountField(),
       stringField("regionCode", "Region Code", "Optional provider region code."),
       stringField("language", "Language", "Optional provider language code."),
+    ],
+  }),
+  action("account", "lookupMentions", "lookup-account-mentions", {
+    fields: [
+      workspaceField({ request: false }),
+      accountField(),
+      stringField(
+        "query",
+        "Search",
+        "Account search or exact LinkedIn company vanity name. Leave blank for Discord bot role and broadcast suggestions.",
+        {
+          location: "query",
+        },
+      ),
     ],
   }),
   action("account", "getProviderReadiness", "get-provider-readiness", {
@@ -85,18 +90,18 @@ export const desiredActions = [
       ],
     },
   ),
-  action("publication", "getMany", "list-publications", {
+  action("post", "getMany", "list-publications", {
     fields: [
       workspaceField(),
-      stringField("status", "Status", "Optional publication status filter."),
+      stringField("status", "Status", "Optional post status filter."),
       stringField("search", "Search", "Search title and source text."),
       numberField("limit", "Limit", "Maximum items to return.", 50),
     ],
   }),
-  action("publication", "create", "create-publication", {
+  action("post", "create", "create-publication", {
     fields: [
       workspaceField({ location: "body" }),
-      stringField("title", "Title", "Internal publication title.", { required: true }),
+      stringField("title", "Title", "Internal post title.", { required: true }),
       stringField("sourceText", "Source Text", "Canonical source text.", {
         type: "string",
         required: true,
@@ -132,7 +137,7 @@ export const desiredActions = [
       accountIdsField(),
       stringField("mediaIds", "Media IDs", "Comma-separated media IDs to attach in order."),
       stringField("sourceUrl", "Source URL", "Optional source URL."),
-      dateTimeField("scheduledAt", "Scheduled At", "Optional publication date and time."),
+      dateTimeField("scheduledAt", "Scheduled At", "Optional post date and time."),
       numberField(
         "randomDelayMinutes",
         "Random Delay Minutes",
@@ -146,13 +151,13 @@ export const desiredActions = [
       ),
     ],
   }),
-  action("publication", "get", "get-publication", {
-    fields: [workspaceField({ request: false }), publicationField()],
+  action("post", "get", "get-publication", {
+    fields: [workspaceField({ request: false }), postField()],
   }),
-  action("publication", "update", "update-publication", {
+  action("post", "update", "update-publication", {
     fields: [
       workspaceField({ request: false }),
-      publicationField(),
+      postField(),
       numberField(
         "expectedRevision",
         "Expected Revision",
@@ -160,9 +165,9 @@ export const desiredActions = [
         undefined,
         { required: true },
       ),
-      stringField("title", "Title", "Internal publication title."),
+      stringField("title", "Title", "Internal post title."),
       stringField("sourceText", "Source Text", "Canonical source text.", { rows: 4 }),
-      dateTimeField("scheduledAt", "Scheduled At", "Optional publication date and time."),
+      dateTimeField("scheduledAt", "Scheduled At", "Optional post date and time."),
       jsonField(
         "advancedJson",
         "Advanced JSON",
@@ -170,29 +175,34 @@ export const desiredActions = [
       ),
     ],
   }),
-  action("publication", "setRenditions", "upsert-publication-renditions", {
+  action("post", "setVariants", "upsert-publication-renditions", {
     fields: [
       workspaceField({ request: false }),
-      publicationField(),
+      postField(),
       numberField(
         "expectedRevision",
         "Expected Revision",
-        "Revision loaded before replacing renditions.",
+        "Revision loaded before replacing variants.",
         undefined,
         { required: true },
       ),
-      jsonField("renditionsJson", "Renditions JSON", "Array of RenditionInput objects.", {
-        required: true,
-      }),
+      jsonField(
+        "variantsJson",
+        "Variants JSON",
+        "Array of variant objects in the API RenditionInput shape.",
+        {
+          required: true,
+        },
+      ),
     ],
   }),
-  action("publication", "validate", "validate-publication", {
-    fields: [workspaceField({ request: false }), publicationField()],
+  action("post", "validate", "validate-publication", {
+    fields: [workspaceField({ request: false }), postField()],
   }),
-  action("publication", "schedule", "schedule-publication", {
+  action("post", "schedule", "schedule-publication", {
     fields: [
       workspaceField({ request: false }),
-      publicationField(),
+      postField(),
       numberField(
         "expectedRevision",
         "Expected Revision",
@@ -202,10 +212,10 @@ export const desiredActions = [
       ),
     ],
   }),
-  action("publication", "cancel", "cancel-publication", {
+  action("post", "cancel", "cancel-publication", {
     fields: [
       workspaceField({ request: false }),
-      publicationField(),
+      postField(),
       numberField(
         "expectedRevision",
         "Expected Revision",
@@ -215,10 +225,10 @@ export const desiredActions = [
       ),
     ],
   }),
-  action("publication", "publishNow", "publish-publication-now", {
+  action("post", "publishNow", "publish-publication-now", {
     fields: [
       workspaceField({ request: false }),
-      publicationField(),
+      postField(),
       numberField(
         "expectedRevision",
         "Expected Revision",
@@ -228,13 +238,13 @@ export const desiredActions = [
       ),
     ],
   }),
-  action("publication", "retryFailedRenditions", "retry-failed-publication-renditions", {
-    fields: [workspaceField({ request: false }), publicationField()],
+  action("post", "retryFailedVariants", "retry-failed-publication-renditions", {
+    fields: [workspaceField({ request: false }), postField()],
   }),
-  action("publication", "getEvents", "list-publication-events", {
+  action("post", "getEvents", "list-publication-events", {
     fields: [
       workspaceField({ request: false }),
-      publicationField(),
+      postField(),
       numberField("limit", "Limit", "Maximum events to return.", 50),
     ],
   }),
@@ -249,7 +259,7 @@ const resourceLabels = {
   socialSet: "Social Set",
   postingSchedule: "Posting Schedule",
   media: "Media",
-  publication: "Publication",
+  post: "Post",
   job: "Job",
 };
 
@@ -262,12 +272,12 @@ const operationLabels = {
   uploadBinary: "Upload Binary",
   create: "Create",
   update: "Update",
-  setRenditions: "Set Renditions",
+  setVariants: "Set Variants",
   validate: "Validate",
   schedule: "Schedule",
   cancel: "Cancel",
   publishNow: "Publish Now",
-  retryFailedRenditions: "Retry Failed Renditions",
+  retryFailedVariants: "Retry Failed Variants",
   getEvents: "Get Events",
 };
 
@@ -355,7 +365,11 @@ export function buildSelectedContract(openapi, desired = desiredActions) {
   return contract;
 }
 
-export async function writeSelectedContract(contract) {
+export async function writeSelectedContract(contract, outputRoot = root) {
+  const [contractPath, descriptionsPath, mappersPath, reportPath] = outputFiles(outputRoot);
+  const generatedDirectory = path.dirname(contractPath);
+  const descriptionsDirectory = path.dirname(descriptionsPath);
+  const actionsDirectory = path.dirname(mappersPath);
   await mkdir(generatedDirectory, { recursive: true });
   await mkdir(descriptionsDirectory, { recursive: true });
   await mkdir(actionsDirectory, { recursive: true });
@@ -378,47 +392,55 @@ export async function writeSelectedContract(contract) {
   await Bun.write(
     path.join(actionsDirectory, "requestMappers.ts"),
     generatedFile(
-      `export const generatedActionRequestMappers = ${stableJson(buildRequestMappers(contract))} as const;\n\nexport function findGeneratedAction(resource: string, operation: string) {\n\treturn generatedActionRequestMappers.find((action) => action.actionKey === resource + "." + operation);\n}\n`,
+      `export const generatedActionRequestMappers = ${stableJson(buildRequestMappers(contract))} as const;\n`,
     ),
   );
 
   await Bun.write(reportPath, buildReport(contract));
-  formatGeneratedFiles();
+  formatGeneratedFiles(outputFiles(outputRoot));
 }
 
 export async function checkGeneratedContract(contract) {
-  const before = await generatedFileHashes();
-  await writeSelectedContract(contract);
-  const after = await generatedFileHashes();
-  return [...after.keys()].filter((file) => before.get(file) !== after.get(file));
-}
-
-async function generatedFileHashes() {
-  const entries = await Promise.all(
-    outputFiles().map(async (file) => {
-      let contents = "";
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "openpost-selected-contract-"));
+  try {
+    await writeSelectedContract(contract, temporaryRoot);
+    const expectedFiles = outputFiles(temporaryRoot);
+    const currentFiles = outputFiles(root);
+    const stale = [];
+    for (let index = 0; index < currentFiles.length; index += 1) {
+      let current = null;
       try {
-        contents = await readFile(file, "utf8");
+        current = await readFile(currentFiles[index]);
       } catch (error) {
         if (error?.code !== "ENOENT") throw error;
       }
-      return [path.relative(root, file), createHash("sha256").update(contents).digest("hex")];
-    }),
-  );
-  return new Map(entries);
+      const expected = await readFile(expectedFiles[index]);
+      if (current === null || !current.equals(expected))
+        stale.push(path.relative(root, currentFiles[index]));
+    }
+    return stale;
+  } finally {
+    await rm(temporaryRoot, { recursive: true, force: true });
+  }
 }
 
-function outputFiles() {
+function outputFiles(outputRoot = root) {
   return [
-    path.join(generatedDirectory, "selectedContract.ts"),
-    path.join(descriptionsDirectory, "descriptions.ts"),
-    path.join(actionsDirectory, "requestMappers.ts"),
-    reportPath,
+    path.join(outputRoot, "packages/n8n-nodes-openpost/generated/selectedContract.ts"),
+    path.join(
+      outputRoot,
+      "packages/n8n-nodes-openpost/nodes/OpenPost/v1/descriptions/generated/descriptions.ts",
+    ),
+    path.join(
+      outputRoot,
+      "packages/n8n-nodes-openpost/nodes/OpenPost/v1/actions/generated/requestMappers.ts",
+    ),
+    path.join(outputRoot, "packages/n8n-nodes-openpost/docs/selected-contract-report.md"),
   ];
 }
 
-function formatGeneratedFiles() {
-  const result = spawnSync("bunx", ["oxfmt", "--write", ...outputFiles()], {
+function formatGeneratedFiles(files) {
+  const result = spawnSync("bunx", ["oxfmt", "--write", ...files], {
     cwd: root,
     stdio: "inherit",
   });
@@ -729,10 +751,10 @@ function accountField(options = {}) {
   });
 }
 
-function publicationField(options = {}) {
-  return field("publicationId", "id", "Publication", "Publication ID.", {
+function postField(options = {}) {
+  return field("postId", "id", "Post", "Post ID.", {
     required: true,
-    selector: "searchPublications",
+    selector: "searchPosts",
     location: "path",
     ...options,
   });

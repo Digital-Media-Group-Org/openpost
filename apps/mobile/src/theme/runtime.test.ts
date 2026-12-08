@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { createBuiltinThemeContract } from "./builtins";
+import { createTestThemeContract } from "./test-themes.test";
 import type { NativeThemeManifest } from "./contract";
 import { themeAssetFor } from "./presentation";
 import { resolveEffectiveScheme, resolveNativeTheme } from "./runtime";
@@ -14,9 +14,9 @@ describe("native theme runtime", () => {
   });
 
   test("falls back atomically instead of retaining a prior workspace theme", () => {
-    const priorContract = createBuiltinThemeContract({
-      familyId: "studio",
-      identity: "studio@1",
+    const priorContract = createTestThemeContract({
+      themeId: "org-theme",
+      identity: "org-theme@1",
       workspaceId: "workspace-1",
     });
     const prior = resolveNativeTheme({
@@ -32,8 +32,8 @@ describe("native theme runtime", () => {
       workspaceId: "workspace-2",
     });
 
-    expect(prior.familyId).toBe("studio");
-    expect(afterSwitch.familyId).toBe("workshop");
+    expect(prior.familyId).toBe("org-theme");
+    expect(afterSwitch.familyId).toBe("dither-orange");
     expect(afterSwitch.source).toEqual({
       kind: "fallback",
       reason: "stale-contract",
@@ -44,11 +44,17 @@ describe("native theme runtime", () => {
   });
 
   test("falls back as one complete theme when the selected family lacks the effective scheme", () => {
-    const contract = createBuiltinThemeContract({
-      familyId: "midnight",
-      identity: "midnight@1",
+    // Built-ins ship both schemes, so model an organization theme that only has dark.
+    const both = createTestThemeContract({
+      themeId: "other-theme",
+      identity: "other-theme@1",
       workspaceId: "workspace-1",
     });
+    const contract = {
+      ...both,
+      supportedSchemes: ["dark" as const],
+      manifests: { dark: both.manifests.dark },
+    };
 
     const resolved = resolveNativeTheme({
       contract,
@@ -58,18 +64,18 @@ describe("native theme runtime", () => {
     });
 
     expect(resolved.effectiveScheme).toBe("light");
-    expect(resolved.familyId).toBe("workshop");
+    expect(resolved.familyId).toBe("dither-orange");
     expect(resolved.source).toEqual({
       kind: "fallback",
       reason: "unsupported-scheme",
     });
-    expect(resolved.manifest.id).toBe("workshop-light-builtin-v3");
+    expect(resolved.manifest.id).toBe("dither-orange-light-builtin-v1");
   });
 
   test("falls back on invalid contract manifests before they reach React Native", () => {
-    const base = createBuiltinThemeContract({
-      familyId: "studio",
-      identity: "studio@invalid",
+    const base = createTestThemeContract({
+      themeId: "org-theme",
+      identity: "org-theme@invalid",
       workspaceId: "workspace-1",
     });
     const manifest = base.manifests.light!;
@@ -104,7 +110,7 @@ describe("native theme runtime", () => {
         workspaceId: "workspace-1",
       });
 
-      expect(resolved.familyId, name).toBe("workshop");
+      expect(resolved.familyId, name).toBe("dither-orange");
       expect(resolved.source, name).toEqual({
         kind: "fallback",
         reason: "invalid-contract",
@@ -113,9 +119,9 @@ describe("native theme runtime", () => {
   });
 
   test("activates a resource-backed theme only after the exact complete set is staged", () => {
-    const base = createBuiltinThemeContract({
-      familyId: "studio",
-      identity: "studio@7",
+    const base = createTestThemeContract({
+      themeId: "org-theme",
+      identity: "org-theme@7",
       workspaceId: "workspace-1",
     });
     const contract = {
@@ -130,7 +136,7 @@ describe("native theme runtime", () => {
         },
       },
       resources: {
-        identity: "studio@7:resources:font-1,texture-1",
+        identity: "org-theme@7:resources:font-1,texture-1",
         fonts: [
           {
             id: "font-1",
@@ -254,8 +260,8 @@ describe("native theme runtime", () => {
     });
     expect(active.source).toEqual({
       kind: "contract",
-      identity: "studio@7",
-      revision: "builtin-v2",
+      identity: "org-theme@7",
+      revision: "builtin-v1",
       resolutionSource: "builtin",
     });
     expect(active.resources?.assets).toEqual({

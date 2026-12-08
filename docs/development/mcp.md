@@ -160,8 +160,12 @@ inside a candidate range before making a precise claim.
 `video_edit` and `image_edit` require `project_id`, `expected_revision`, a
 stable `request_id`, and typed actions. Retry an identical request with the
 same key after a lost reply. A changed request with that key is rejected.
-Each short batch commits as one undoable change. Edits run in the open browser
-and appear in its existing timeline or canvas.
+Each batch commits as one undoable change. Edits run in the open browser
+and appear in its existing timeline or canvas. Video actions run the editor's
+registered commands (`editor_reference` with `kind: "command"` lists them with
+JSON Schema arguments), up to 50 per batch, with `$1.id`-style references to
+earlier results. `project_create` and `project_open` move one tab through many
+projects; see `docs/specs/editor-agent-mcp.md`.
 `export_start` renders the active Video Editor sequence as MP4 or WebM into
 the Video Project's export storage, or one Image Editor page as PNG, JPEG, or
 WebP into Workspace Media. Pass the exact current authored revision and a
@@ -219,6 +223,43 @@ Recent MCP tool calls are available under **Settings → Personal → Developer 
 GET /api/v1/mcp/activity?limit=20
 GET /api/v1/mcp/activity?workspace_id=<workspace-id>
 ```
+
+## Errors
+
+JSON-RPC errors are reserved for protocol failures: malformed requests
+(`-32600`, `-32700`), unknown tools or operations, arguments that do not match
+the tool's input schema (`-32602`), and a server result that breaks the
+advertised output schema (`-32603`).
+
+A failure while a tool runs is a tool result with `isError: true`, as the [MCP
+specification](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#error-handling)
+recommends, so the model can read it and recover. The first text block is the
+human message; the second repeats it as JSON with a stable code:
+
+```json
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "this action needs edit access to this workspace"
+    },
+    {
+      "type": "text",
+      "text": "{\"error\":{\"code\":\"workspace_role_required\",\"message\":\"this action needs edit access to this workspace\"}}"
+    }
+  ],
+  "isError": true
+}
+```
+
+Codes match the REST problem `code` where both surfaces share a check:
+`workspace_id_required`, `workspace_access_denied`, `workspace_role_required`,
+`workspace_outside_token_scope`, `not_found`, and the post command categories
+`invalid_input`, `revision_conflict`, `invalid_lifecycle_state`,
+`provider_readiness` and `temporary_unavailable`. A state-changing call with
+an `mcp:read` token returns `insufficient_scope`. Other failures use
+`invalid_arguments` or `internal_error`. Error results carry no
+`structuredContent`.
 
 ## Advertised tools
 
@@ -352,41 +393,14 @@ timestamp-plus-ID pattern everywhere.
 
 ## Retired operation names and sunset policy
 
-The post/variant names above replaced the original publication/rendition
-names. `tools/list`, `search_operations`, and `prompts/list` advertise the new
-names only. The retired names below remain callable through `tools/call`,
-`query_operation`, and `execute_operation`, and retired argument keys
-(`publication_id`, `rendition_id`, `renditions`, `failed_rendition_count`) are
-accepted wherever their replacements (`post_id`, `variant_id`, `variants`,
-`failed_variant_count`) are documented; when a call sends both forms, the new
-key wins. Audit rows record the canonical name. Structured output uses the new
-names, except the top-level `publication` and `publications` keys, which are
-unchanged:
-
-| Retired                            | Canonical                    |
-| ---------------------------------- | ---------------------------- |
-| `create_publication`               | `create_post`                |
-| `list_publications`                | `list_posts`                 |
-| `get_publication`                  | `get_post`                   |
-| `update_publication`               | `update_post`                |
-| `set_publication_renditions`       | `set_post_variants`          |
-| `reply_to_rendition`               | `reply_to_variant`           |
-| `validate_publication`             | `validate_post`              |
-| `schedule_publication`             | `schedule_post`              |
-| `cancel_publication`               | `cancel_post`                |
-| `publish_publication_now`          | `publish_post_now`           |
-| `list_publication_events`          | `list_post_events`           |
-| `list_rendition_comments`          | `list_variant_comments`      |
-| prompt `adapt_platform_renditions` | prompt `adapt_post_variants` |
-
-The scheduler widget accepts both `renditions` and `variants` views. Retired
-names follow the same precedent as the legacy `search`/`query`/`execute`
-aliases: they stay callable indefinitely for cached clients, are never
-advertised, and are removed only by an explicitly announced breaking change
-that names the removal version, the migration window, and the replacement
-names. REST paths and bodies, OpenAPI, CLI nouns, database columns, and
-internal identifiers keep the publication/rendition terms; only the MCP
-assistant-facing surface uses post/variant names.
+MCP uses post/variant names only. The earlier publication/rendition tool names
+(`create_publication`, `set_publication_renditions`, `reply_to_rendition`, the
+`adapt_platform_renditions` prompt, and the rest), the `publication_id`,
+`rendition_id`, and `renditions` parameters, the `publication`/`publications`
+result keys, and the unprefixed `search`/`query`/`execute` tool names are
+removed and rejected. REST paths and bodies, OpenAPI, CLI nouns, database
+columns, and internal identifiers keep the publication/rendition terms; only the
+MCP assistant-facing surface uses post/variant names.
 
 ## Registry listing version and compatibility
 
@@ -419,7 +433,7 @@ This policy follows the [Official MCP Registry versioning guidance](https://mode
 - Publishes MCP protected-resource metadata and returns `WWW-Authenticate` plus `_meta["mcp/www_authenticate"]` challenges for unauthenticated MCP requests.
 - Rejects untrusted browser origins, non-JSON requests, oversized request bodies, unsupported post-initialization protocol versions, and authenticated tokens with insufficient scope.
 - Supports MCP `ping` and accepts `notifications/*` messages with HTTP `202 Accepted`, which keeps standard initialization handshakes quiet.
-- Publishes OAuth authorization-server metadata for public PKCE clients, including `S256`, `mcp:read`, `mcp:full`, client ID metadata document support, and RFC 9207 issuer identification.
+- Publishes OAuth authorization-server metadata for public PKCE clients, including `S256`, `mcp:read`, `mcp:full`, client ID metadata document support, dynamic client registration when the operator enables it (see external-applications.md; a registered client approved for `mcp:read` or `mcp:full` receives an installation-bound MCP token, and one approved for granular scopes receives a delegated REST token), and RFC 9207 issuer identification.
 - Provides a browser approval page at `/oauth/authorize` and a form-encoded `/oauth/token` code exchange that mints the requested `mcp:read` or `mcp:full` API token; omitted scope defaults to `mcp:full`.
 - Validates client metadata redirect URIs for URL-based client IDs, accepts ChatGPT fallback redirects for predefined clients, and binds OAuth-issued MCP tokens to the `/mcp` resource audience.
 - Advertises and enforces `mcp:read` and `mcp:full` OAuth scopes, with optional single-workspace session boundaries for API-token and OAuth-issued MCP clients. Read tokens never receive `execute_operation` and the server rejects cached or direct mutation calls.

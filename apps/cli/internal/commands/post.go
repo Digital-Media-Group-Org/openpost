@@ -18,33 +18,39 @@ import (
 )
 
 type postFlags struct {
-	content     string
-	file        string
-	accounts    string
-	schedule    string
-	media       []string
-	mediaAlt    []string
-	threadDraft string
-	randomDelay int
-	limit       int
-	offset      int
-	status      string
+	format       postActionFlags
+	segmentsFile string
+	content      string
+	file         string
+	accounts     string
+	schedule     string
+	media        []string
+	mediaAlt     []string
+	threadDraft  string
+	randomDelay  int
+	limit        int
+	offset       int
+	status       string
 }
 
 func newPostCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "post",
-		Short: "Create, list, view, update, and delete posts",
-		Long:  "Create, list, view, update, and delete posts. The post command is the friendly name for Publication workflows; every command creates, reads, and mutates Publications and Renditions through the canonical API.",
+		Short: "Create, list, view, update, schedule, and publish posts",
+		Long:  "Create, list, view, update, schedule, publish, and delete posts and their per-account variants. Machine-readable --json output keeps its existing field names.",
 	}
 	cmd.AddCommand(newPostCreateCmd())
 	cmd.AddCommand(newPostListCmd())
 	cmd.AddCommand(newPostViewCmd())
 	cmd.AddCommand(newPostUpdateCmd())
 	cmd.AddCommand(newPostDeleteCmd())
-	cmd.AddCommand(newPublicationScheduleCmd())
+	addPostActionCommands(cmd)
 	return cmd
 }
+
+// formatFlagNames are the create flags that select the format-first path,
+// which builds one variant per account from the content profile.
+var formatFlagNames = []string{"content-profile", "title", "url", "description", "caption", "video-title", "video-description", "privacy", "tiktok-method", "tiktok-privacy"}
 
 func newPostCreateCmd() *cobra.Command {
 	var flags postFlags
@@ -61,6 +67,13 @@ func newPostCreateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			segments, err := readOptionalPublicationSegments(flags.segmentsFile)
+			if err != nil {
+				return err
+			}
+			if len(segments) > 0 {
+				content = segments[0].Body
+			}
 			accountIDs, err := resolveAccounts(cmd, client, workspaceID, flags.accounts)
 			if err != nil {
 				return err
@@ -76,9 +89,16 @@ func newPostCreateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			formatFirst := false
+			for _, name := range formatFlagNames {
+				formatFirst = formatFirst || cmd.Flags().Changed(name)
+			}
+			if formatFirst {
+				return createFormatFirstPost(cmd, cfg, client, workspaceID, flags, segments, content, accountIDs, scheduledAt, mediaIDs)
+			}
 			intent := "post"
 			profile := "short_text"
-			if flags.threadDraft != "" {
+			if flags.threadDraft != "" || len(segments) > 1 {
 				intent = "thread"
 				profile = "thread"
 			}
@@ -87,6 +107,7 @@ func newPostCreateCmd() *cobra.Command {
 				randomDelay = &flags.randomDelay
 			}
 			publication, err := client.CreatePublication(cmd.Context(), api.CreatePublicationInput{
+				Segments:           segments,
 				WorkspaceID:        workspaceID,
 				Title:              defaultString(firstLineCLI(content), "Untitled post"),
 				Intent:             intent,
@@ -103,18 +124,19 @@ func newPostCreateCmd() *cobra.Command {
 			}
 			if scheduledAt != nil {
 				if _, err := client.SchedulePublication(cmd.Context(), publication.ID, publication.Revision); err != nil {
-					return fmt.Errorf("draft created (publication %s), but scheduling failed: %w\nRetry scheduling the existing publication: openpost post schedule %s --at %s\nDo not rerun post create; it creates another draft", publication.ID, err, publication.ID, scheduledAt.Format(time.RFC3339Nano))
+					return fmt.Errorf("draft created (post %s), but scheduling failed: %w\nRetry scheduling the existing post: openpost post schedule %s --at %s\nDo not rerun post create; it creates another draft", publication.ID, err, publication.ID, scheduledAt.Format(time.RFC3339Nano))
 				}
 				publicationID := publication.ID
 				publication, err = client.GetPublication(cmd.Context(), publicationID)
 				if err != nil {
-					return fmt.Errorf("publication %s created and scheduling accepted, but fetching its status failed: %w\nCheck it with: openpost post view %s", publicationID, err, publicationID)
+					return fmt.Errorf("post %s created and scheduling accepted, but fetching its status failed: %w\nCheck it with: openpost post view %s", publicationID, err, publicationID)
 				}
 			}
 			return printPostPublicationSummary(cfg, publication)
 		},
 	}
 	addCreatePostFlags(cmd, &flags)
+	addFormatPostFlags(cmd, &flags.format)
 	return cmd
 }
 
@@ -129,7 +151,7 @@ func newPostListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			publications, err := client.ListPublications(cmd.Context(), api.ListPublicationsInput{WorkspaceID: workspaceID, Status: flags.status, Limit: flags.limit, Offset: flags.offset})
+			publications, err := client.ListPublications(cmd.Context(), api.ListPublicationsInput{WorkspaceID: workspaceID, Status: flags.status, ContentProfile: flags.format.profile, Limit: flags.limit, Offset: flags.offset})
 			if err != nil {
 				return err
 			}
@@ -152,6 +174,7 @@ func newPostListCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&flags.status, "status", "", "filter by status: draft, scheduled, published, failed")
+	cmd.Flags().StringVar(&flags.format.profile, "content-profile", "", "filter by content profile")
 	cmd.Flags().IntVar(&flags.limit, "limit", 0, "maximum number of posts to return")
 	cmd.Flags().IntVar(&flags.offset, "offset", 0, "number of posts to skip")
 	return cmd
@@ -192,7 +215,7 @@ func newPostViewCmd() *cobra.Command {
 				{"destination_count", strconv.Itoa(len(publication.Renditions))},
 			})
 			for _, rendition := range publication.Renditions {
-				p.Printf("rendition %s\t%s\t%s\t%s", rendition.SocialAccountID, rendition.Platform, rendition.Status, emptyDash(rendition.ErrorMessage))
+				p.Printf("variant %s\t%s\t%s\t%s", rendition.SocialAccountID, rendition.Platform, rendition.Status, emptyDash(rendition.ErrorMessage))
 			}
 			return nil
 		},
@@ -214,12 +237,32 @@ func newPostUpdateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			in := api.UpdatePublicationInput{ExpectedRevision: current.Revision}
-			changed := false
-			if cmd.Flags().Changed("content") {
-				in.SourceText = &flags.content
-				title := defaultString(firstLineCLI(flags.content), "Untitled post")
+			segments, err := readOptionalPublicationSegments(flags.segmentsFile)
+			if err != nil {
+				return err
+			}
+			in := api.UpdatePublicationInput{ExpectedRevision: current.Revision, Segments: segments, Force: flags.format.force}
+			changed := len(segments) > 0
+			if cmd.Flags().Changed("content") || cmd.Flags().Changed("file") {
+				text, err := contentFromFlags(flags.content, flags.file)
+				if err != nil {
+					return err
+				}
+				in.SourceText = &text
+				title := defaultString(firstLineCLI(text), "Untitled post")
 				in.Title = &title
+				changed = true
+			}
+			if cmd.Flags().Changed("title") {
+				in.Title = &flags.format.title
+				changed = true
+			}
+			if cmd.Flags().Changed("content-profile") {
+				in.ContentProfile = &flags.format.profile
+				changed = true
+			}
+			if cmd.Flags().Changed("url") {
+				in.SourceURL = &flags.format.url
 				changed = true
 			}
 			if cmd.Flags().Changed("accounts") {
@@ -227,7 +270,10 @@ func newPostUpdateCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				in.Renditions = renditionInputsForAccounts(accountIDs, current.SourceText)
+				in.Renditions, err = retainedRenditionsForAccounts(accountIDs, current)
+				if err != nil {
+					return err
+				}
 				changed = true
 			}
 			if cmd.Flags().Changed("schedule") {
@@ -257,7 +303,14 @@ func newPostUpdateCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				in.Renditions = renditionInputsWithMedia(current.Renditions, publicationMediaInputs(mediaIDs))
+				if len(in.Segments) == 0 {
+					in.Segments = canonicalSegmentInputs(current)
+				}
+				in.Segments[0].Media = publicationMediaInputs(mediaIDs)
+				if in.SourceText != nil {
+					in.Segments[0].Body = *in.SourceText
+					delete(in.Segments[0].Settings, "mentions")
+				}
 				changed = true
 			}
 			if !changed {
@@ -271,16 +324,24 @@ func newPostUpdateCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&flags.content, "content", "", "post content")
+	cmd.Flags().StringVar(&flags.file, "file", "", "read post content from a file or '-' for stdin")
+	cmd.Flags().StringVar(&flags.format.title, "title", "", "post title")
+	cmd.Flags().StringVar(&flags.format.profile, "content-profile", "", "content profile")
+	cmd.Flags().StringVar(&flags.format.url, "url", "", "source URL; pass an empty value to clear")
+	cmd.Flags().BoolVar(&flags.format.force, "force", false, "overwrite after reviewing a revision conflict")
+	cmd.Flags().StringVar(&flags.segmentsFile, "segments-file", "", "Ordered segment JSON with settings.mentions and UTF-8 byte ranges; use - for stdin")
 	cmd.Flags().StringVar(&flags.schedule, "schedule", "", "natural-language, RFC3339, next-slot, now, or draft; empty string unschedules")
 	cmd.Flags().StringVar(&flags.accounts, "accounts", "", "comma-separated account selectors")
 	cmd.Flags().IntVar(&flags.randomDelay, "random-delay", 0, "random delay in minutes")
 	cmd.Flags().StringArrayVar(&flags.media, "media", nil, "replacement media id or local file path; repeatable; pass an empty value to clear")
 	cmd.Flags().StringArrayVar(&flags.mediaAlt, "media-alt", nil, "alt text for the matching uploaded --media")
+	cmd.MarkFlagsMutuallyExclusive("segments-file", "file", "content")
 	return cmd
 }
 
 func newPostDeleteCmd() *cobra.Command {
-	return &cobra.Command{
+	var confirm bool
+	cmd := &cobra.Command{
 		Use:   "delete <post-id>",
 		Short: "Delete a draft or scheduled post",
 		Args:  cobra.ExactArgs(1),
@@ -293,9 +354,12 @@ func newPostDeleteCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ok, err := confirmMutation(cfg, fmt.Sprintf("Delete post %s?", args[0]))
-			if err != nil {
-				return err
+			ok := confirm
+			if !ok {
+				ok, err = confirmMutation(cfg, fmt.Sprintf("Delete post %s?", args[0]))
+				if err != nil {
+					return err
+				}
 			}
 			if !ok {
 				printerFrom(cfg).Printf("Canceled.")
@@ -316,10 +380,13 @@ func newPostDeleteCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&confirm, "confirm", false, "skip the confirmation prompt")
+	return cmd
 }
 
 func addCreatePostFlags(cmd *cobra.Command, flags *postFlags) {
 	cmd.Flags().StringVar(&flags.content, "content", "", "post content")
+	cmd.Flags().StringVar(&flags.segmentsFile, "segments-file", "", "Ordered segment JSON with settings.mentions and UTF-8 byte ranges; use - for stdin")
 	cmd.Flags().StringVar(&flags.file, "file", "", "read post content from a file")
 	cmd.Flags().StringVar(&flags.accounts, "accounts", "", "comma-separated account selectors")
 	cmd.Flags().StringVar(&flags.schedule, "schedule", "", "natural-language, RFC3339, next-slot, now, or draft")
@@ -327,6 +394,7 @@ func addCreatePostFlags(cmd *cobra.Command, flags *postFlags) {
 	cmd.Flags().StringArrayVar(&flags.mediaAlt, "media-alt", nil, "alt text for the matching uploaded --media")
 	cmd.Flags().StringVar(&flags.threadDraft, "thread-draft", "", "encoded thread draft to attach")
 	cmd.Flags().IntVar(&flags.randomDelay, "random-delay", 0, "random delay in minutes")
+	cmd.MarkFlagsMutuallyExclusive("segments-file", "content", "file", "thread-draft")
 }
 
 func postRuntime(cmd *cobra.Command) (*config.Runtime, *api.Client, string, *api.WorkspaceSettings, error) {
@@ -543,28 +611,73 @@ func publicationMediaInputs(mediaIDs []string) []api.PublicationMediaInput {
 	return media
 }
 
-func renditionInputsForAccounts(accountIDs []string, body string) []api.RenditionInput {
-	renditions := make([]api.RenditionInput, 0, len(accountIDs))
-	for _, accountID := range accountIDs {
-		renditions = append(renditions, api.RenditionInput{SocialAccountID: accountID, Body: body})
+func canonicalSegmentInputs(current *api.Publication) []api.PublicationSegmentInput {
+	out := make([]api.PublicationSegmentInput, 0, len(current.Segments))
+	for _, segment := range current.Segments {
+		settings := make(map[string]any, len(segment.Settings))
+		for key, value := range segment.Settings {
+			settings[key] = value
+		}
+		out = append(out, api.PublicationSegmentInput{ID: segment.ID, Body: segment.Body, Title: segment.Title, Description: segment.Description, URL: segment.URL, Settings: settings, Media: authoredMediaInputs(segment.Media)})
 	}
-	return renditions
+	if len(out) == 0 {
+		out = append(out, api.PublicationSegmentInput{Body: current.SourceText, Media: authoredMediaInputs(current.Media)})
+	}
+	return out
 }
 
-func renditionInputsWithMedia(current []api.Rendition, media []api.PublicationMediaInput) []api.RenditionInput {
-	renditions := make([]api.RenditionInput, 0, len(current))
-	for _, rendition := range current {
-		renditions = append(renditions, api.RenditionInput{
-			SocialAccountID: rendition.SocialAccountID,
-			Profile:         rendition.Profile,
-			Body:            rendition.Body,
-			Title:           rendition.Title,
-			Description:     rendition.Description,
-			Settings:        rendition.Settings,
-			Media:           media,
-		})
+func authoredMediaInputs(media []api.MediaSummary) []api.PublicationMediaInput {
+	out := make([]api.PublicationMediaInput, 0, len(media))
+	for _, item := range media {
+		out = append(out, api.PublicationMediaInput{MediaID: item.ID, Role: item.Role, AltText: item.AltText, ThumbnailTimestampMS: item.ThumbnailTimestampMS, Settings: item.Settings})
 	}
-	return renditions
+	return out
+}
+
+func retainedRenditionsForAccounts(accountIDs []string, current *api.Publication) ([]api.RenditionInput, error) {
+	out := make([]api.RenditionInput, 0, len(current.Renditions))
+	for _, accountID := range accountIDs {
+		found := false
+		for _, rendition := range current.Renditions {
+			if rendition.SocialAccountID != accountID {
+				continue
+			}
+			found = true
+			input, err := authoredRenditionInput(rendition, current.Segments)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, input)
+		}
+		if !found {
+			out = append(out, api.RenditionInput{SocialAccountID: accountID})
+		}
+	}
+	return out, nil
+}
+
+func authoredRenditionInput(rendition api.Rendition, canonical []api.PublicationSegment) (api.RenditionInput, error) {
+	out := api.RenditionInput{SocialAccountID: rendition.SocialAccountID, TargetKey: rendition.TargetKey, Profile: rendition.Profile, OutputProfile: rendition.OutputProfile, FormatLocked: new(rendition.FormatLocked), Settings: rendition.Settings}
+	if rendition.ScheduleOverride != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, rendition.ScheduleOverride)
+		if err != nil {
+			return out, fmt.Errorf("invalid stored variant schedule: %w", err)
+		}
+		out.ScheduleOverride = &parsed
+	}
+	for _, segment := range rendition.Segments {
+		if strings.HasPrefix(segment.ID, "legacy:") {
+			out.Body = rendition.Body
+			out.Title = rendition.Title
+			out.Description = rendition.Description
+			out.Media = authoredMediaInputs(rendition.Media)
+			continue
+		}
+		inherited := segment.MediaInherited
+		bodyOverride := retainedSegmentBody(segment, rendition, canonical)
+		out.Segments = append(out.Segments, api.RenditionSegmentInput{PublicationSegmentID: segment.PublicationSegmentID, BodyOverride: bodyOverride, TitleOverride: segment.TitleOverride, DescriptionOverride: segment.DescriptionOverride, URLOverride: segment.URLOverride, Settings: segment.Settings, SourceOverrides: segment.SourceOverrides, MediaInherited: &inherited, Media: authoredMediaInputs(segment.Media)})
+	}
+	return out, nil
 }
 
 func scheduleLabel(s string) string {
@@ -583,4 +696,104 @@ func preview(s string, n int) string {
 		return s[:n]
 	}
 	return s[:n-3] + "..."
+}
+
+// Legacy ordinary variants may own text without a persisted override. Preserve
+// that ownership when retaining accounts, before a canonical edit is applied.
+func retainedSegmentBody(segment api.RenditionSegment, rendition api.Rendition, canonical []api.PublicationSegment) *string {
+	if segment.BodyOverride != nil || len(segment.SourceOverrides) > 0 || (len(rendition.Segments) == 1 && len(canonical) > 1) {
+		return segment.BodyOverride
+	}
+	for _, source := range canonical {
+		if source.ID != segment.PublicationSegmentID {
+			continue
+		}
+		// Generated poll/link text belongs to their projection owners.
+		if source.Settings["poll"] != nil || source.Settings["link"] != nil || source.Body == segment.Body {
+			return nil
+		}
+		body := segment.Body
+		return &body
+	}
+	return nil
+}
+
+func addFormatPostFlags(cmd *cobra.Command, flags *postActionFlags) {
+	cmd.Flags().StringVar(&flags.profile, "content-profile", "", "content profile: short_text, thread, link_share, image_post, carousel, story, short_video, long_video")
+	cmd.Flags().StringVar(&flags.title, "title", "", "post title")
+	cmd.Flags().StringVar(&flags.url, "url", "", "source URL for link shares")
+	cmd.Flags().StringVar(&flags.description, "description", "", "description field for link/video outputs")
+	cmd.Flags().StringVar(&flags.caption, "caption", "", "caption for image, carousel, story, or social video outputs")
+	cmd.Flags().StringVar(&flags.videoTitle, "video-title", "", "YouTube video title")
+	cmd.Flags().StringVar(&flags.videoDescription, "video-description", "", "YouTube video description")
+	cmd.Flags().StringVar(&flags.privacy, "privacy", "", "YouTube privacy status: private, unlisted, or public")
+	cmd.Flags().StringVar(&flags.tiktokMethod, "tiktok-method", "DIRECT_POST", "TikTok content posting method")
+	cmd.Flags().StringVar(&flags.tiktokPrivacy, "tiktok-privacy", "SELF_ONLY", "TikTok privacy level")
+}
+
+// createFormatFirstPost creates a post with one variant per account, shaped by
+// the content profile and its format flags.
+func createFormatFirstPost(cmd *cobra.Command, cfg *config.Runtime, client *api.Client, workspaceID string, flags postFlags, segments []api.PublicationSegmentInput, content string, accountIDs []string, scheduledAt *time.Time, mediaIDs []string) error {
+	format := flags.format
+	media := make([]api.PublicationMediaInput, 0, len(mediaIDs))
+	for _, mediaID := range mediaIDs {
+		media = append(media, api.PublicationMediaInput{MediaID: mediaID, Role: "attachment"})
+	}
+	profile := defaultString(format.profile, "short_text")
+	if len(segments) > 1 && !cmd.Flags().Changed("content-profile") {
+		profile = "thread"
+	}
+	sourceText := publicationSourceText(profile, content, format)
+	title := publicationTitle(profile, sourceText, format)
+	accounts := []api.SocialAccount{}
+	var err error
+	if len(accountIDs) > 0 {
+		accounts, err = client.ListAccounts(cmd.Context(), workspaceID)
+		if err != nil {
+			return err
+		}
+	}
+	versionContent := content
+	if len(segments) > 0 {
+		versionContent = ""
+		sourceText = segments[0].Body
+	}
+	versions := buildPublicationRenditions(profile, versionContent, format, accounts, accountIDs, media)
+	if len(segments) > 0 && format.title == "" && format.videoTitle == "" {
+		for i := range versions {
+			versions[i].Title = ""
+			delete(versions[i].Settings, "title")
+		}
+	}
+	var randomDelay *int
+	if cmd.Flags().Changed("random-delay") {
+		randomDelay = &flags.randomDelay
+	}
+	publication, err := client.CreatePublication(cmd.Context(), api.CreatePublicationInput{
+		Segments:           segments,
+		WorkspaceID:        workspaceID,
+		Title:              title,
+		ContentProfile:     profile,
+		SourceText:         sourceText,
+		SourceURL:          format.url,
+		ScheduledAt:        scheduledAt,
+		RandomDelayMinutes: randomDelay,
+		SocialAccountIDs:   accountIDs,
+		Media:              media,
+		Renditions:         versions,
+		Metadata:           map[string]interface{}{"created_from": "cli"},
+	})
+	if err != nil {
+		return err
+	}
+	if scheduledAt != nil {
+		if _, err := client.SchedulePublication(cmd.Context(), publication.ID, publication.Revision); err != nil {
+			return err
+		}
+		publication, err = client.GetPublication(cmd.Context(), publication.ID)
+		if err != nil {
+			return err
+		}
+	}
+	return printPublicationSummary(cfg, publication)
 }

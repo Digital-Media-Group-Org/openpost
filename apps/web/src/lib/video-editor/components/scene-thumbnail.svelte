@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { ProtectedIcon } from '$lib/themes/icons';
-	import { getSceneThumbnail } from '$lib/video-editor/workspace-fs/scene-analysis';
+	import { ProtectedIcon } from '#lib/themes/icons/index.ts';
+	import { getSceneThumbnail } from '#lib/video-editor/workspace-fs/scene-analysis.ts';
 
 	let {
 		relPath,
@@ -58,6 +58,6 @@
 	{#if url}
 		<img src={url} {alt} class="size-full object-cover" draggable="false" />
 	{:else}
-		<ProtectedIcon icon="editor-scenes" class="size-4 text-[oklch(0.5_0.015_55)]" />
+		<ProtectedIcon icon="editor-scenes" class="size-4 text-[var(--video-editor-muted)]" />
 	{/if}
 </div>

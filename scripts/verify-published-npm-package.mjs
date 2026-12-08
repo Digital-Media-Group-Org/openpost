@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { parseNpmViewResult } from "./npm-view-result.mjs";
+import { parseNpmViewResult } from "./npm-registry.mjs";
 
 function option(name) {
   const index = process.argv.indexOf(name);
@@ -72,10 +72,7 @@ try {
       token: "smoke",
       timeoutMs: 15_000,
     });
-    if (
-      typeof client.publications?.create !== "function" ||
-      typeof client.media?.upload !== "function"
-    ) {
+    if (typeof client.posts?.create !== "function" || typeof client.media?.upload !== "function") {
       throw new Error("The registry-installed SDK is missing expected resources.");
     }
     const workspaces = await client.workspaces.list().catch((error) => error);

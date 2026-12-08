@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"image"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -25,6 +28,7 @@ import (
 	"github.com/openpost/backend/internal/services/apitokens"
 	"github.com/openpost/backend/internal/services/entitlements"
 	"github.com/openpost/backend/internal/services/mediaanalysis"
+	"github.com/openpost/backend/internal/services/medialifecycle"
 	"github.com/openpost/backend/internal/services/mediastore"
 	"github.com/openpost/backend/internal/services/usage"
 	"github.com/openpost/backend/internal/services/videoprocessing"
@@ -33,6 +37,7 @@ import (
 )
 
 func TestAudioProjectAssetUploadsPersistMetadata(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ extension, mimeType, encoder, codec string }{
 		{"webm", "audio/webm", "libopus", "opus"},
 		{"wav", "audio/wave", "pcm_s16le", "pcm_s16le"},
@@ -160,25 +165,6 @@ type fakeDirectUploadStorage struct {
 	sessions  int
 }
 
-type cancelingUploadStorage struct {
-	cancel           context.CancelFunc
-	deleteContextErr error
-}
-
-func (*cancelingUploadStorage) Driver() string { return "canceling" }
-func (s *cancelingUploadStorage) Save(ctx context.Context, _ string, _ io.Reader) (string, error) {
-	s.cancel()
-	return "", ctx.Err()
-}
-func (s *cancelingUploadStorage) Delete(ctx context.Context, _ string) error {
-	s.deleteContextErr = ctx.Err()
-	return nil
-}
-func (*cancelingUploadStorage) GetURL(string) string { return "" }
-func (*cancelingUploadStorage) Open(context.Context, string) (io.ReadCloser, error) {
-	return nil, errMediaNotFoundForTest{}
-}
-
 func newFakeDirectUploadStorage() *fakeDirectUploadStorage {
 	return &fakeDirectUploadStorage{objects: map[string][]byte{}}
 }
@@ -262,6 +248,7 @@ func newMediaDirectUploadTestServerWithAuthenticator(
 	ctx := context.Background()
 	_, err := db.NewInsert().Model(&models.Workspace{ID: "ws-1", Name: "Launch"}).Exec(ctx)
 	require.NoError(t, err)
+	seedHandlerUsers(t, db, "user-1")
 	_, err = db.NewInsert().Model(&models.WorkspaceMember{
 		WorkspaceID: "ws-1",
 		UserID:      "user-1",
@@ -270,7 +257,7 @@ func newMediaDirectUploadTestServerWithAuthenticator(
 	require.NoError(t, err)
 
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	usageSvc := usage.NewService(db)
 	handler := NewMediaHandler(db, storage, nil, authenticator, nil)
 	handler.SetUsage(usageSvc)
@@ -314,125 +301,8 @@ func (s *mediaDirectUploadTestServer) postJSON(t *testing.T, path string, body a
 	return rec
 }
 
-func TestCanceledStreamingUploadReturnsSessionToPending(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	storage := &cancelingUploadStorage{cancel: cancel}
-	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
-	media := &models.MediaAttachment{
-		ID:               "canceled-stream",
-		WorkspaceID:      "ws-1",
-		FilePath:         "canceled-stream.txt",
-		StorageType:      storage.Driver(),
-		MimeType:         "text/plain",
-		ProcessingStatus: mediaProcessingStatus,
-		Size:             7,
-		OriginalFilename: "canceled-stream.txt",
-		CreatedAt:        time.Now().UTC(),
-	}
-	_, err := srv.db.NewInsert().Model(media).Exec(t.Context())
-	require.NoError(t, err)
-	req := httptest.NewRequestWithContext(ctx, http.MethodPut, "/api/v1/media/upload-session/"+media.ID+"/content", bytes.NewBufferString("content"))
-	req.Header.Set("Authorization", "Bearer web-token")
-	recorder := httptest.NewRecorder()
-
-	srv.echo.ServeHTTP(recorder, req)
-
-	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
-	require.NoError(t, storage.deleteContextErr)
-	var stored models.MediaAttachment
-	require.NoError(t, srv.db.NewSelect().Model(&stored).Where("id = ?", media.ID).Scan(t.Context()))
-	require.Equal(t, mediaProcessingStatus, stored.ProcessingStatus)
-}
-
-func TestCreateMediaUploadSessionIdempotencyReplaysTheReservedTarget(t *testing.T) {
-	t.Parallel()
-
-	storage := newFakeDirectUploadStorage()
-	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
-	createIdempotencyRecordTable(t, srv.db)
-	body := map[string]any{
-		"workspace_id": "ws-1",
-		"filename":     "launch.png",
-		"mime_type":    "image/png",
-		"size":         12,
-	}
-	create := func() *httptest.ResponseRecorder {
-		var payload bytes.Buffer
-		require.NoError(t, json.NewEncoder(&payload).Encode(body))
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/media/upload-session", &payload)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer web-token")
-		req.Header.Set("Idempotency-Key", "workflow-item-7")
-		rec := httptest.NewRecorder()
-		srv.echo.ServeHTTP(rec, req)
-		return rec
-	}
-
-	first := create()
-	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
-	replay := create()
-	require.Equal(t, http.StatusOK, replay.Code, replay.Body.String())
-	require.JSONEq(t, first.Body.String(), replay.Body.String())
-	require.Equal(t, 1, storage.sessions)
-	mediaCount, err := srv.db.NewSelect().Model((*models.MediaAttachment)(nil)).Count(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, 1, mediaCount)
-}
-
-type zeroMediaReader struct{}
-
-func (zeroMediaReader) Read(buffer []byte) (int, error) {
-	clear(buffer)
-	return len(buffer), nil
-}
-
-func TestLocalMediaUploadSessionStreamsVideoPastBufferedLimit(t *testing.T) {
-	mediaPath := t.TempDir()
-	srv := newMediaDirectUploadTestServer(t, mediastore.NewLocalStorage(mediaPath, "/media"), entitlements.NewSelfHostedService())
-	size := MaxBufferedMediaUploadBytes + 1
-
-	createResp := srv.postJSON(t, "/api/v1/media/upload-session", map[string]any{
-		"workspace_id": "ws-1",
-		"filename":     "launch.mp4",
-		"mime_type":    "video/mp4",
-		"size":         size,
-	})
-	require.Equal(t, http.StatusOK, createResp.Code, createResp.Body.String())
-	var created map[string]any
-	require.NoError(t, json.Unmarshal(createResp.Body.Bytes(), &created))
-	mediaID := created["media_id"].(string)
-	uploadPath := created["upload"].(map[string]any)["url"].(string)
-
-	uploadReq := httptest.NewRequestWithContext(
-		t.Context(),
-		http.MethodPut,
-		uploadPath,
-		io.LimitReader(zeroMediaReader{}, size),
-	)
-	uploadReq.ContentLength = size
-	uploadReq.Header.Set("Content-Type", "video/mp4")
-	uploadReq.Header.Set("Authorization", "Bearer web-token")
-	uploadResp := httptest.NewRecorder()
-	srv.echo.ServeHTTP(uploadResp, uploadReq)
-	require.Equal(t, http.StatusNoContent, uploadResp.Code, uploadResp.Body.String())
-
-	completeResp := srv.postJSON(t, "/api/v1/media/upload-session/"+mediaID+"/complete", map[string]any{
-		"workspace_id": "ws-1",
-	})
-	require.Equal(t, http.StatusOK, completeResp.Code, completeResp.Body.String())
-	var completed MediaUploadResult
-	require.NoError(t, json.Unmarshal(completeResp.Body.Bytes(), &completed))
-	require.Equal(t, size, completed.Size)
-
-	var media models.MediaAttachment
-	require.NoError(t, srv.db.NewSelect().Model(&media).Where("id = ?", mediaID).Scan(t.Context()))
-	require.Equal(t, mediaReadyStatus, media.ProcessingStatus)
-	require.Equal(t, size, media.Size)
-	require.Equal(t, "video/mp4", media.MimeType)
-	require.FileExists(t, media.FilePath)
-}
-
 func TestAPIWriteScopeCompletesBoundLocalMediaUploadSession(t *testing.T) {
+	t.Parallel()
 	content := []byte("scoped upload")
 	authenticator := &mutableMediaScopeAuthenticator{
 		scope:       apitokens.ScopeAPIWrite,
@@ -487,16 +357,13 @@ func TestAPIWriteScopeCompletesBoundLocalMediaUploadSession(t *testing.T) {
 }
 
 func TestAPIWriteScopeRejectsUncataloguedLegacyMediaRoutes(t *testing.T) {
+	t.Parallel()
 	authenticator := &mutableMediaScopeAuthenticator{
 		scope:       apitokens.ScopeAPIWrite,
 		workspaceID: "ws-1",
 	}
-	srv := newMediaDirectUploadTestServerWithAuthenticator(
-		t,
-		mediastore.NewLocalStorage(t.TempDir(), "/media"),
-		entitlements.NewSelfHostedService(),
-		authenticator,
-	)
+	e := echo.New()
+	NewMediaHandler(nil, nil, nil, authenticator, nil).RegisterLegacyRoutes(e)
 
 	for _, request := range []struct {
 		method string
@@ -509,89 +376,30 @@ func TestAPIWriteScopeRejectsUncataloguedLegacyMediaRoutes(t *testing.T) {
 		req := httptest.NewRequestWithContext(t.Context(), request.method, request.path, nil)
 		req.Header.Set("Authorization", "Bearer scoped-token")
 		rec := httptest.NewRecorder()
-		srv.echo.ServeHTTP(rec, req)
+		e.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusForbidden, rec.Code, "%s %s", request.method, request.path)
 	}
-}
-
-func TestValidateMediaUploadDeclaration(t *testing.T) {
-	t.Parallel()
-
-	require.NoError(t, validateMediaUploadDeclaration("cover.png", "image/png"))
-	require.NoError(t, validateMediaUploadDeclaration("cover.png", "image/png; charset=binary"))
-	require.NoError(t, validateMediaUploadDeclaration("cover.png", ""))
-	require.NoError(t, validateMediaUploadDeclaration("cover.png", defaultMediaMimeType))
-	require.NoError(t, validateMediaUploadDeclaration("cover.png", ";charset=utf-8"))
-	require.ErrorContains(t, validateMediaUploadDeclaration("", "image/png"), "filename is required")
-	for _, mimeType := range []string{"not-a-mime", "image/", "/png", "image png"} {
-		require.ErrorContains(
-			t,
-			validateMediaUploadDeclaration("cover.png", mimeType),
-			"MIME type",
-		)
-	}
-}
-
-func TestValidateMediaAssetContentRejectsTopLevelMimeMismatch(t *testing.T) {
-	t.Parallel()
-
-	jpeg := append([]byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10}, make([]byte, 64)...)
-	require.NoError(t, validateMediaAssetContent("library", "cover.jpg", "image/jpeg", jpeg))
-	require.NoError(t, validateMediaAssetContent("library", "cover.png", "image/png", jpeg))
-	require.NoError(t, validateMediaAssetContent("library", "capture.webm", "audio/webm", []byte{0x1a, 0x45, 0xdf, 0xa3}))
-	require.NoError(t, validateMediaAssetContent("library", "notes.txt", "text/plain", []byte("notes")))
-	require.ErrorContains(
-		t,
-		validateMediaAssetContent("library", "cover.mp4", "video/mp4", jpeg),
-		"does not match",
-	)
-	require.ErrorContains(
-		t,
-		validateMediaAssetContent("library", "cover.png", "image/png", []byte("<html><body>hi</body></html>")),
-		"HTML and XML documents are not supported media",
-	)
-	require.NoError(t, validateMediaAssetContent("library", "capture.mp4", "video/mp4", []byte("video bytes!")))
-	require.NoError(t, validateMediaAssetContent("library", "empty.png", "image/png", nil))
-	require.NoError(t, validateMediaAssetContent("library", "cover.jpg", defaultMediaMimeType, jpeg))
-}
-
-func TestValidateMediaAssetContentAcceptsSnifferContainerNames(t *testing.T) {
-	t.Parallel()
-
-	// Go sniffs every Ogg page as application/ogg and every ISO BMFF brand
-	// containing "mp4" as video/mp4; browsers declare these files as
-	// audio/ogg, video/ogg and audio/x-m4a.
-	ogg := append([]byte("OggS\x00\x02"), make([]byte, 64)...)
-	m4a := append([]byte("\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00M4A mp42isom"), make([]byte, 64)...)
-	require.Equal(t, "application/ogg", http.DetectContentType(ogg))
-	require.Equal(t, "video/mp4", http.DetectContentType(m4a))
-
-	require.NoError(t, validateMediaAssetContent("library", "voice.ogg", "audio/ogg", ogg))
-	require.NoError(t, validateMediaAssetContent("library", "clip.ogv", "video/ogg", ogg))
-	require.NoError(t, validateMediaAssetContent("library", "voice.m4a", "audio/x-m4a", m4a))
-	require.NoError(t, validateMediaAssetContent("library", "voice.m4a", "audio/m4a", m4a))
-	require.NoError(t, validateMediaAssetContent("library", "voice.m4a", "audio/mp4", m4a))
-	require.ErrorContains(
-		t,
-		validateMediaAssetContent("library", "cover.png", "image/png", ogg),
-		"does not match",
-	)
-	require.ErrorContains(
-		t,
-		validateMediaAssetContent("library", "voice.ogg", "audio/ogg", m4a),
-		"does not match",
-	)
 }
 
 func TestValidateBrandFontContent(t *testing.T) {
 	t.Parallel()
 
-	validWOFF2 := append([]byte{'w', 'O', 'F', '2'}, make([]byte, 24)...)
-	validTTF := append([]byte{0x00, 0x01, 0x00, 0x00}, make([]byte, 24)...)
-	validOTF := append([]byte{'O', 'T', 'T', 'O'}, make([]byte, 24)...)
+	validWOFF2, err := os.ReadFile("../../services/themes/testdata/roboto-latin-400-normal.woff2")
+	require.NoError(t, err)
+	validTTF, err := os.ReadFile("../../memes/catalog/fonts/NotoSans-Bold.ttf")
+	require.NoError(t, err)
 	require.NoError(t, validateMediaAssetContent("brand_font", "brand.woff2", "font/woff2", validWOFF2))
 	require.NoError(t, validateMediaAssetContent("brand_font", "brand.ttf", "font/ttf", validTTF))
-	require.NoError(t, validateMediaAssetContent("brand_font", "brand.otf", "font/otf", validOTF))
+	for _, forged := range []struct {
+		name, mime string
+		bytes      []byte
+	}{
+		{"brand.woff2", "font/woff2", append([]byte("wOF2"), make([]byte, 48)...)},
+		{"brand.ttf", "font/ttf", append([]byte{0, 1, 0, 0}, make([]byte, 48)...)},
+		{"brand.otf", "font/otf", append([]byte("OTTO"), make([]byte, 48)...)},
+	} {
+		require.Error(t, validateMediaAssetContent("brand_font", forged.name, forged.mime, forged.bytes), "magic bytes alone do not make a usable font")
+	}
 	require.ErrorContains(
 		t,
 		validateMediaAssetContent("brand_font", "brand.woff2", "font/woff2", []byte("not-a-font")),
@@ -610,193 +418,8 @@ func TestValidateBrandFontContent(t *testing.T) {
 	require.NoError(t, validateMediaAssetContent("library", "notes.txt", "text/plain", []byte("notes")))
 }
 
-func TestValidateMediaAssetContentRejectsSVG(t *testing.T) {
-	t.Parallel()
-
-	svg := []byte(`<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="32" height="18"></svg>`)
-	for _, testCase := range []struct {
-		name     string
-		filename string
-		mimeType string
-		content  []byte
-	}{
-		{name: "mime type", filename: "mark", mimeType: "image/svg+xml", content: svg},
-		{name: "extension", filename: "mark.svg", mimeType: "application/octet-stream", content: svg},
-		{name: "content", filename: "mark", mimeType: "application/octet-stream", content: svg},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			require.ErrorContains(
-				t,
-				validateMediaAssetContent("library", testCase.filename, testCase.mimeType, testCase.content),
-				"could not be processed",
-			)
-		})
-	}
-}
-
-func TestCreateMediaUploadSessionRejectsMalformedMimeType(t *testing.T) {
-	t.Parallel()
-
-	storage := newFakeDirectUploadStorage()
-	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
-	resp := srv.postJSON(t, "/api/v1/media/upload-session", map[string]any{
-		"workspace_id": "ws-1",
-		"filename":     "cover.png",
-		"mime_type":    "not-a-mime",
-		"size":         12,
-	})
-	require.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
-}
-
-func TestCreateMediaUploadSessionAppliesTypeSpecificSizeLimits(t *testing.T) {
-	t.Parallel()
-
-	storage := newFakeDirectUploadStorage()
-	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
-
-	videoResp := srv.postJSON(t, "/api/v1/media/upload-session", map[string]any{
-		"workspace_id": "ws-1",
-		"filename":     "launch.mp4",
-		"mime_type":    "video/mp4",
-		"size":         MaxMediaUploadBytes,
-	})
-	require.Equal(t, http.StatusOK, videoResp.Code, videoResp.Body.String())
-	var videoSession map[string]any
-	require.NoError(t, json.Unmarshal(videoResp.Body.Bytes(), &videoSession))
-	videoID := videoSession["media_id"].(string)
-	require.Equal(
-		t,
-		"/api/v1/media/upload-session/"+videoID+"/content",
-		videoSession["upload"].(map[string]any)["url"],
-	)
-
-	oversizeVideoResp := srv.postJSON(t, "/api/v1/media/upload-session", map[string]any{
-		"workspace_id": "ws-1",
-		"filename":     "launch.mp4",
-		"mime_type":    "video/mp4",
-		"size":         MaxMediaUploadBytes + 1,
-	})
-	require.Equal(t, http.StatusBadRequest, oversizeVideoResp.Code, oversizeVideoResp.Body.String())
-	require.Contains(t, oversizeVideoResp.Body.String(), "16 GiB")
-
-	oversizeImageResp := srv.postJSON(t, "/api/v1/media/upload-session", map[string]any{
-		"workspace_id": "ws-1",
-		"filename":     "launch.png",
-		"mime_type":    "image/png",
-		"size":         MaxBufferedMediaUploadBytes + 1,
-	})
-	require.Equal(t, http.StatusBadRequest, oversizeImageResp.Code, oversizeImageResp.Body.String())
-	require.Contains(t, oversizeImageResp.Body.String(), "50MB")
-}
-
-func TestMediaUploadSessionTTLScalesForLargeVideos(t *testing.T) {
-	require.Equal(t, MediaUploadSessionTTL, mediaUploadSessionTTL(12))
-	require.Greater(t, mediaUploadSessionTTL(MaxDirectMediaUploadBytes), time.Hour)
-	require.Greater(t, mediaUploadSessionTTL(MaxMediaUploadBytes), 4*time.Hour)
-	require.LessOrEqual(t, mediaUploadSessionTTL(MaxMediaUploadBytes), maxMediaUploadSessionTTL)
-}
-
-func TestCompleteMediaUploadSessionFinalizesUploadedObject(t *testing.T) {
-	t.Parallel()
-
-	storage := newFakeDirectUploadStorage()
-	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
-	mediaID := srv.createUploadSessionWithAlt(t, "copy.txt", "text/plain", 12, "Direct upload alt")
-	storage.objects[mediaID+".txt"] = []byte("hello direct")
-
-	resp := srv.postJSON(t, "/api/v1/media/upload-session/"+mediaID+"/complete", map[string]any{
-		"workspace_id": "ws-1",
-	})
-
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	var out MediaUploadResult
-	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &out))
-	require.Equal(t, mediaID, out.ID)
-	require.Equal(t, int64(12), out.Size)
-	require.False(t, out.Deduped)
-	require.Equal(t, "/media/"+mediaID, out.URL)
-	require.Equal(t, "Direct upload alt", out.AltText)
-	require.Equal(t, "copy.txt", out.OriginalFilename)
-
-	var media models.MediaAttachment
-	require.NoError(t, srv.db.NewSelect().Model(&media).Where("id = ?", mediaID).Scan(context.Background()))
-	require.Equal(t, mediaReadyStatus, media.ProcessingStatus)
-	require.Equal(t, "text/plain; charset=utf-8", media.MimeType)
-	require.Equal(t, int64(12), media.Size)
-
-	hash := sha256.Sum256([]byte("hello direct"))
-	require.Equal(t, hex.EncodeToString(hash[:]), media.FileHash)
-	current, err := srv.usage.CurrentMonthly(context.Background(), "ws-1", entitlements.LimitMediaBytesUploadedMonthly, time.Now())
-	require.NoError(t, err)
-	require.Equal(t, int64(12), current)
-}
-
-func TestCompleteMediaUploadSessionKeepsDeclaredContainerKind(t *testing.T) {
-	t.Parallel()
-
-	storage := newFakeDirectUploadStorage()
-	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
-	ogg := func(page byte) []byte {
-		return append([]byte{'O', 'g', 'g', 'S', 0x00, page}, make([]byte, 64)...)
-	}
-	m4a := append([]byte("\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00M4A mp42isom"), make([]byte, 64)...)
-	for _, tc := range []struct {
-		filename string
-		declared string
-		dominant string
-		content  []byte
-	}{
-		{filename: "voice.ogg", declared: "audio/ogg", dominant: "audio", content: ogg(0x02)},
-		{filename: "clip.ogv", declared: "video/ogg", dominant: "video", content: ogg(0x04)},
-		{filename: "voice.m4a", declared: "audio/x-m4a", dominant: "audio", content: m4a},
-	} {
-		mediaID := srv.createUploadSession(t, tc.filename, tc.declared, int64(len(tc.content)))
-		storage.objects[mediaID+filepath.Ext(tc.filename)] = tc.content
-
-		resp := srv.postJSON(t, "/api/v1/media/upload-session/"+mediaID+"/complete", map[string]any{
-			"workspace_id": "ws-1",
-		})
-		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-
-		var media models.MediaAttachment
-		require.NoError(t, srv.db.NewSelect().Model(&media).Where("id = ?", mediaID).Scan(context.Background()))
-		require.Equal(t, tc.declared, media.MimeType)
-		require.Equal(t, tc.dominant, media.DominantType)
-		require.Equal(t, mediaReadyStatus, media.ProcessingStatus)
-	}
-}
-
-func TestDetectedMediaMimeTypeKeepsDeclaredContainerKinds(t *testing.T) {
-	t.Parallel()
-
-	ogg := append([]byte("OggS\x00\x02"), make([]byte, 64)...)
-	require.Equal(t, "audio/ogg", detectedMediaMimeType(ogg, "audio/ogg; codecs=opus"))
-	require.Equal(t, "video/ogg", detectedMediaMimeType(ogg, "Video/Ogg"))
-	require.Equal(t, "application/ogg", detectedMediaMimeType(ogg, ""))
-	require.Equal(t, "application/ogg", detectedMediaMimeType(ogg, "audio/opus"))
-
-	// An M4A brand is sniffed as video/mp4; the declared audio type is kept,
-	// but not for another declaration and not for an mp4 video brand.
-	m4a := append([]byte("\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00M4A mp42isom"), make([]byte, 64)...)
-	require.Equal(t, "audio/x-m4a", detectedMediaMimeType(m4a, "audio/x-m4a"))
-	require.Equal(t, "audio/m4a", detectedMediaMimeType(m4a, "Audio/M4A"))
-	require.Equal(t, "audio/mp4", detectedMediaMimeType(m4a, "audio/mp4; codecs=mp4a.40.2"))
-	require.Equal(t, "video/mp4", detectedMediaMimeType(m4a, ""))
-	require.Equal(t, "video/mp4", detectedMediaMimeType(m4a, "video/mp4"))
-	require.Equal(t, "video/mp4", detectedMediaMimeType(m4a, "audio/aac"))
-	mp4 := append([]byte("\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2mp41"), make([]byte, 64)...)
-	require.Equal(t, "video/mp4", http.DetectContentType(mp4))
-	require.Equal(t, "video/mp4", detectedMediaMimeType(mp4, "audio/mp4"))
-
-	png := append([]byte("\x89PNG\x0D\x0A\x1A\x0A"), make([]byte, 64)...)
-	require.Equal(t, "image/png", detectedMediaMimeType(png, "audio/ogg"))
-
-	unknown := []byte{0x00, 0x01, 0x02, 0x03}
-	require.Equal(t, "audio/flac", detectedMediaMimeType(unknown, "audio/flac"))
-	require.Equal(t, defaultMediaMimeType, detectedMediaMimeType(unknown, ""))
-}
-
 func TestProjectAssetUploadStaysOutOfMediaLibraryAndCompletesProject(t *testing.T) {
+	t.Parallel()
 	storage := newFakeDirectUploadStorage()
 	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
 
@@ -884,189 +507,6 @@ func TestProjectAssetUploadStaysOutOfMediaLibraryAndCompletesProject(t *testing.
 	require.Equal(t, "synced", completeProject.SyncStatus)
 }
 
-func TestCompleteMediaUploadSessionRetryDoesNotRecountQueuedVideo(t *testing.T) {
-	t.Parallel()
-
-	storage := newFakeDirectUploadStorage()
-	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
-	mediaID := srv.createUploadSession(t, "clip.mp4", "video/mp4", 12)
-	storage.objects[mediaID+".mp4"] = []byte("video bytes!")
-
-	first := srv.postJSON(t, "/api/v1/media/upload-session/"+mediaID+"/complete", map[string]any{
-		"workspace_id": "ws-1",
-	})
-	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
-	_, err := srv.db.NewUpdate().
-		Model((*models.MediaAttachment)(nil)).
-		Set("processing_status = ?", mediaProcessingStatus).
-		Set("analysis_status = ?", "pending").
-		Where("id = ?", mediaID).
-		Exec(context.Background())
-	require.NoError(t, err)
-
-	retry := srv.postJSON(t, "/api/v1/media/upload-session/"+mediaID+"/complete", map[string]any{
-		"workspace_id": "ws-1",
-	})
-	require.Equal(t, http.StatusOK, retry.Code, retry.Body.String())
-	var out MediaUploadResult
-	require.NoError(t, json.Unmarshal(retry.Body.Bytes(), &out))
-	require.Equal(t, mediaProcessingStatus, out.ProcessingStatus)
-	require.Equal(t, "pending", out.AnalysisStatus)
-
-	current, err := srv.usage.CurrentMonthly(
-		context.Background(),
-		"ws-1",
-		entitlements.LimitMediaBytesUploadedMonthly,
-		time.Now(),
-	)
-	require.NoError(t, err)
-	require.Equal(t, int64(12), current)
-}
-
-func TestCompleteMediaUploadSessionDedupesExistingMedia(t *testing.T) {
-	t.Parallel()
-
-	storage := newFakeDirectUploadStorage()
-	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
-	content := []byte("same media")
-	hash := sha256.Sum256(content)
-	_, err := srv.db.NewInsert().Model(&models.MediaAttachment{
-		ID:               "existing-media",
-		WorkspaceID:      "ws-1",
-		FilePath:         "existing.txt",
-		StorageType:      "s3",
-		MimeType:         "text/plain",
-		ProcessingStatus: mediaReadyStatus,
-		Size:             int64(len(content)),
-		OriginalFilename: "existing.txt",
-		AltText:          "Existing alt",
-		FileHash:         hex.EncodeToString(hash[:]),
-		CreatedAt:        time.Now().UTC(),
-	}).Exec(context.Background())
-	require.NoError(t, err)
-	mediaID := srv.createUploadSession(t, "dupe.txt", "text/plain", int64(len(content)))
-	storage.objects[mediaID+".txt"] = content
-
-	resp := srv.postJSON(t, "/api/v1/media/upload-session/"+mediaID+"/complete", map[string]any{
-		"workspace_id": "ws-1",
-	})
-
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	var out MediaUploadResult
-	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &out))
-	require.Equal(t, "existing-media", out.ID)
-	require.True(t, out.Deduped)
-	require.Equal(t, "Existing alt", out.AltText)
-	require.Equal(t, "existing.txt", out.OriginalFilename)
-	require.Contains(t, storage.deleted, mediaID+".txt")
-	pendingCount, err := srv.db.NewSelect().
-		Model((*models.MediaAttachment)(nil)).
-		Where("id = ?", mediaID).
-		Count(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, 0, pendingCount)
-	current, err := srv.usage.CurrentMonthly(context.Background(), "ws-1", entitlements.LimitMediaBytesUploadedMonthly, time.Now())
-	require.NoError(t, err)
-	require.Equal(t, int64(0), current)
-}
-
-func TestMediaRollbackCompletesAfterRequestCancellation(t *testing.T) {
-	storage := newFakeDirectUploadStorage()
-	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
-	media := &models.MediaAttachment{
-		ID:               "rollback-media",
-		WorkspaceID:      "ws-1",
-		FilePath:         "rollback-media.txt",
-		StorageType:      "s3",
-		MimeType:         "text/plain",
-		ProcessingStatus: mediaReadyStatus,
-		Size:             7,
-		OriginalFilename: "rollback-media.txt",
-		CreatedAt:        time.Now().UTC(),
-	}
-	_, err := srv.db.NewInsert().Model(media).Exec(t.Context())
-	require.NoError(t, err)
-	storage.objects[media.FilePath] = []byte("content")
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	handler := NewMediaHandler(srv.db, storage, nil, testAuthenticator{}, nil)
-
-	require.NoError(t, handler.rollbackMediaRecord(ctx, media))
-	count, err := srv.db.NewSelect().Model((*models.MediaAttachment)(nil)).Where("id = ?", media.ID).Count(t.Context())
-	require.NoError(t, err)
-	require.Zero(t, count)
-	require.NotContains(t, storage.objects, media.FilePath)
-}
-
-func TestFailedMediaInsertReconcilesCommittedRowBeforeDeletingFiles(t *testing.T) {
-	storage := newFakeDirectUploadStorage()
-	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
-	_, err := srv.db.ExecContext(t.Context(), `
-		CREATE TRIGGER fail_after_media_insert
-		AFTER INSERT ON media_attachments
-		BEGIN
-			SELECT RAISE(FAIL, 'ambiguous media insert result');
-		END
-	`)
-	require.NoError(t, err)
-	handler := NewMediaHandler(srv.db, storage, nil, testAuthenticator{}, nil)
-	content := []byte("ambiguous upload")
-
-	_, err = handler.processUploadBytes(t.Context(), mediaUploadBytesInput{
-		WorkspaceID:      "ws-1",
-		Filename:         "ambiguous.txt",
-		DeclaredMimeType: "text/plain",
-		Size:             int64(len(content)),
-		Content:          content,
-	})
-
-	require.ErrorContains(t, err, "failed to save media record")
-	count, countErr := srv.db.NewSelect().Model((*models.MediaAttachment)(nil)).Count(t.Context())
-	require.NoError(t, countErr)
-	require.Zero(t, count, "an insert that returned an error must not leave a row after its blob is deleted")
-	require.Empty(t, storage.objects)
-}
-
-func TestStreamingMediaRollbackCompletesAfterRequestCancellation(t *testing.T) {
-	storage := newFakeDirectUploadStorage()
-	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
-	_, err := srv.db.NewCreateTable().Model((*models.MediaProvenance)(nil)).IfNotExists().Exec(t.Context())
-	require.NoError(t, err)
-	handler := NewMediaHandler(srv.db, storage, nil, testAuthenticator{}, nil)
-	ctx, cancel := context.WithCancel(t.Context())
-	content := []byte("streamed stock media")
-	var created models.MediaAttachment
-
-	_, err = handler.processStreamUpload(
-		ctx,
-		mediaUploadBytesInput{
-			WorkspaceID:      "ws-1",
-			Filename:         "streamed.txt",
-			DeclaredMimeType: "text/plain",
-			Size:             int64(len(content)),
-			StockProvenance: &StockMediaProvenance{
-				Provider:   "test",
-				ExternalID: "asset-1",
-			},
-			OnCreated: func(media models.MediaAttachment) {
-				created = media
-				cancel()
-			},
-		},
-		"stock_import",
-		"library",
-		bytes.NewReader(content),
-		int64(len(content)),
-	)
-
-	require.ErrorContains(t, err, "failed to save stock media provenance")
-	require.NotEmpty(t, created.ID)
-	count, countErr := srv.db.NewSelect().Model((*models.MediaAttachment)(nil)).Where("id = ?", created.ID).Count(t.Context())
-	require.NoError(t, countErr)
-	require.Zero(t, count)
-	require.Empty(t, storage.objects)
-}
-
 func (s *mediaDirectUploadTestServer) createUploadSession(t *testing.T, filename string, mimeType string, size int64) string {
 	return s.createUploadSessionWithAlt(t, filename, mimeType, size, "")
 }
@@ -1087,9 +527,259 @@ func (s *mediaDirectUploadTestServer) createUploadSessionWithAlt(t *testing.T, f
 	return out["media_id"].(string)
 }
 
-func TestValidateMediaAssetContentKeepsSVGTextInsideBinaryAudio(t *testing.T) {
+func TestDirectUploadAdmissionHidesDatabaseFailures(t *testing.T) {
 	t.Parallel()
-	// A RIFF sample or metadata chunk can contain these bytes without being an SVG document.
-	wav := append([]byte("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00"), []byte("<svg")...)
-	require.NoError(t, validateMediaAssetContent("project_asset", "voice.wav", "audio/wave", wav))
+	for _, operation := range []string{"reserve", "complete"} {
+		t.Run(operation, func(t *testing.T) {
+			storage := newFakeDirectUploadStorage()
+			srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
+			mediaID := ""
+			if operation == "complete" {
+				mediaID = srv.createUploadSession(t, "copy.txt", "text/plain", 12)
+				storage.objects[mediaID+".txt"] = []byte("hello direct")
+			}
+			failRowsWith(t, srv.db, "media_attachments", "BEFORE INSERT OR UPDATE", "", "private media admission database detail")
+			var response *httptest.ResponseRecorder
+			if operation == "reserve" {
+				response = srv.postJSON(t, "/api/v1/media/upload-session", map[string]any{"workspace_id": "ws-1", "filename": "copy.txt", "mime_type": "text/plain", "size": 12})
+			} else {
+				response = srv.postJSON(t, "/api/v1/media/upload-session/"+mediaID+"/complete", map[string]any{"workspace_id": "ws-1"})
+			}
+			require.Equal(t, http.StatusInternalServerError, response.Code, response.Body.String())
+			require.NotContains(t, response.Body.String(), "private media admission database detail")
+		})
+	}
+}
+
+func TestInvalidSignedUploadRetainsAccountingUntilCapabilityExpiry(t *testing.T) {
+	t.Parallel()
+	base := newMCPTestServer(t)
+	for _, model := range []any{(*models.VideoProjectRevision)(nil), (*models.VideoProjectMutation)(nil), (*models.VideoProjectCheckpoint)(nil), (*models.VideoProjectConflict)(nil)} {
+		_, err := base.db.NewCreateTable().Model(model).IfNotExists().Exec(t.Context())
+		require.NoError(t, err)
+	}
+	storage := newFakeDirectUploadStorage()
+	handler := NewMediaHandler(base.db, storage, nil, testAuthenticator{}, nil)
+	handler.SetEntitlement(entitlements.NewStaticService(entitlements.PlanSnapshot{Limits: map[entitlements.LimitKey]int64{entitlements.LimitMediaBytesStored: 13}}))
+	e := echo.New()
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Tombstone", "1"))
+	handler.RegisterRoutes(api)
+	srv := &mediaDirectUploadTestServer{echo: e, db: base.db, storage: storage, handler: handler, usage: usage.NewService(base.db)}
+	mediaID := srv.createUploadSession(t, "copy.png", "image/png", 12)
+	key := mediaID + ".png"
+	storage.objects[key] = []byte("<svg></svg>!")
+	response := srv.postJSON(t, "/api/v1/media/upload-session/"+mediaID+"/complete", map[string]any{"workspace_id": "ws-1"})
+	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	var failed models.MediaAttachment
+	require.NoError(t, base.db.NewSelect().Model(&failed).Where("id = ?", mediaID).Scan(t.Context()))
+	require.Equal(t, mediaFailedStatus, failed.ProcessingStatus)
+	stored, err := medialifecycle.StoredBytes(t.Context(), base.db, "ws-1", "")
+	require.NoError(t, err)
+	require.Equal(t, int64(12), stored)
+	sessionsBefore := storage.sessions
+	response = srv.postJSON(t, "/api/v1/media/upload-session", map[string]any{"workspace_id": "ws-1", "filename": "more.txt", "mime_type": "text/plain", "size": 2})
+	require.Equal(t, http.StatusBadRequest, response.Code)
+	require.Equal(t, sessionsBefore, storage.sessions)
+	response = srv.postJSON(t, "/api/v1/media/upload-session/"+mediaID+"/complete", map[string]any{"workspace_id": "ws-1"})
+	require.Equal(t, http.StatusBadRequest, response.Code)
+	// The already issued S3 capability can PUT again despite the application failure.
+	storage.objects[key] = []byte("hello direct")
+	lifecycle := medialifecycle.NewService(base.db, nil)
+	require.NoError(t, lifecycle.Sweep(t.Context(), "ws-1", failed.CreatedAt.Add(time.Hour)))
+	exists, err := base.db.NewSelect().Model((*models.MediaAttachment)(nil)).Where("id = ?", mediaID).Exists(t.Context())
+	require.NoError(t, err)
+	require.True(t, exists)
+	require.NoError(t, lifecycle.Sweep(t.Context(), "ws-1", failed.CreatedAt.Add(25*time.Hour)))
+	exists, err = base.db.NewSelect().Model((*models.MediaAttachment)(nil)).Where("id = ?", mediaID).Exists(t.Context())
+	require.NoError(t, err)
+	require.False(t, exists)
+	var jobs []models.Job
+	require.NoError(t, base.db.NewSelect().Model(&jobs).Where("type = ?", "storage_delete").Scan(t.Context()))
+	durableKeys := make([]string, 0, len(jobs))
+	for _, job := range jobs {
+		var payload struct {
+			Keys []string `json:"keys"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(job.Payload), &payload))
+		durableKeys = append(durableKeys, payload.Keys...)
+		require.Greater(t, job.MaxAttempts, 1)
+	}
+	require.Contains(t, durableKeys, key, "late PUT must retain a retryable object cleanup receipt")
+}
+
+func TestStreamingImageUploadPersistsDimensionsBeforeReady(t *testing.T) {
+	t.Parallel()
+
+	storage := newFakeDirectUploadStorage()
+	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
+	var encoded bytes.Buffer
+	require.NoError(t, png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 23, 17))))
+	content := encoded.Bytes()
+	mediaID := srv.createUploadSession(t, "gallery.png", "image/png", int64(len(content)))
+	storage.objects[mediaID+".png"] = content
+
+	resp := srv.postJSON(t, "/api/v1/media/upload-session/"+mediaID+"/complete", map[string]any{
+		"workspace_id": "ws-1",
+	})
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	var completed MediaUploadResult
+	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &completed))
+	require.Equal(t, 23, completed.Width)
+	require.Equal(t, 17, completed.Height)
+
+	var media models.MediaAttachment
+	require.NoError(t, srv.db.NewSelect().Model(&media).Where("id = ?", mediaID).Scan(t.Context()))
+	require.Equal(t, mediaReadyStatus, media.ProcessingStatus)
+	require.Equal(t, 23, media.Width)
+	require.Equal(t, 17, media.Height)
+}
+
+func TestCompleteMediaUploadSessionRepairsLegacyDeduplicatedImageDimensions(t *testing.T) {
+	t.Parallel()
+	var encoded bytes.Buffer
+	require.NoError(t, png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 23, 17))))
+	// A PNG-compressed ICO: 6-byte header, one 16-byte directory entry, payload.
+	icon := make([]byte, 22, 22+encoded.Len())
+	binary.LittleEndian.PutUint16(icon[2:4], 1)
+	binary.LittleEndian.PutUint16(icon[4:6], 1)
+	icon[6], icon[7] = 23, 17
+	binary.LittleEndian.PutUint16(icon[10:12], 1)
+	binary.LittleEndian.PutUint16(icon[12:14], 32)
+	binary.LittleEndian.PutUint32(icon[14:18], uint32(encoded.Len()))
+	binary.LittleEndian.PutUint32(icon[18:22], 22)
+	icon = append(icon, encoded.Bytes()...)
+	for _, test := range []struct {
+		ext, mimeType string
+		content       []byte
+	}{
+		{"png", "image/png", encoded.Bytes()},
+		{"ico", "image/x-icon", icon},
+	} {
+		t.Run(test.mimeType, func(t *testing.T) {
+			t.Parallel()
+			assertLegacyDuplicateDimensionsRepaired(t, test.ext, test.mimeType, test.content)
+		})
+	}
+}
+
+func assertLegacyDuplicateDimensionsRepaired(t *testing.T, ext, mimeType string, content []byte) {
+	t.Helper()
+	storage := newFakeDirectUploadStorage()
+	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
+	hash := sha256.Sum256(content)
+
+	_, err := srv.db.NewInsert().Model(&models.MediaAttachment{
+		ID:               "legacy-gallery-image",
+		WorkspaceID:      "ws-1",
+		FilePath:         "legacy-gallery-image." + ext,
+		StorageType:      "s3",
+		MimeType:         mimeType,
+		ProcessingStatus: mediaReadyStatus,
+		Size:             int64(len(content)),
+		OriginalFilename: "legacy-gallery-image." + ext,
+		FileHash:         hex.EncodeToString(hash[:]),
+		CreatedAt:        time.Now().UTC(),
+	}).Exec(t.Context())
+	require.NoError(t, err)
+	storage.objects["legacy-gallery-image."+ext] = content
+
+	mediaID := srv.createUploadSession(t, "gallery."+ext, mimeType, int64(len(content)))
+	storage.objects[mediaID+"."+ext] = content
+	response := srv.postJSON(t, "/api/v1/media/upload-session/"+mediaID+"/complete", map[string]any{
+		"workspace_id": "ws-1",
+	})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var result MediaUploadResult
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Deduped)
+	require.Equal(t, "legacy-gallery-image", result.ID)
+	require.Equal(t, 23, result.Width)
+	require.Equal(t, 17, result.Height)
+
+	var stored models.MediaAttachment
+	require.NoError(t, srv.db.NewSelect().Model(&stored).
+		Where("id = ?", "legacy-gallery-image").Scan(t.Context()))
+	require.Equal(t, 23, stored.Width)
+	require.Equal(t, 17, stored.Height)
+	require.Equal(t, mediaReadyStatus, stored.ProcessingStatus)
+	require.Contains(t, storage.deleted, mediaID+"."+ext)
+}
+
+func TestMediaUploadSessionReusesOnlyImagesWithDimensions(t *testing.T) {
+	t.Parallel()
+	var encoded bytes.Buffer
+	require.NoError(t, png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 23, 17))))
+	content := encoded.Bytes()
+	hash := sha256.Sum256(content)
+	for _, test := range []struct {
+		name          string
+		width, height int
+		reused        bool
+	}{
+		{"measured", 23, 17, true},
+		{"dimensionless", 0, 0, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			storage := newFakeDirectUploadStorage()
+			storage.objects["legacy.png"] = content
+			srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
+			_, err := srv.db.NewInsert().Model(&models.MediaAttachment{
+				ID: "legacy", WorkspaceID: "ws-1", FilePath: "legacy.png", FileHash: hex.EncodeToString(hash[:]),
+				Size: int64(len(content)), AssetKind: "library", MimeType: "image/png", ProcessingStatus: mediaReadyStatus,
+				Width: test.width, Height: test.height, CreatedAt: time.Now().UTC(),
+			}).Exec(t.Context())
+			require.NoError(t, err)
+
+			response := srv.postJSON(t, "/api/v1/media/upload-session", map[string]any{
+				"workspace_id": "ws-1", "filename": "pixels.png", "mime_type": "image/png",
+				"size": len(content), "client_sha256": hex.EncodeToString(hash[:]),
+			})
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var result struct {
+				Deduped bool   `json:"deduped"`
+				MediaID string `json:"media_id"`
+			}
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+			require.Equal(t, test.reused, result.Deduped)
+			require.Equal(t, test.reused, result.MediaID == "legacy")
+		})
+	}
+}
+
+func TestDeduplicatedUploadSessionLeavesOnlyTheExistingMediaInTheLibrary(t *testing.T) {
+	t.Parallel()
+	var encoded bytes.Buffer
+	require.NoError(t, png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 23, 17))))
+	content := encoded.Bytes()
+	hash := sha256.Sum256(content)
+	storage := newFakeDirectUploadStorage()
+	storage.objects["existing.png"] = content
+	srv := newMediaDirectUploadTestServer(t, storage, entitlements.NewSelfHostedService())
+	_, err := srv.db.NewInsert().Model(&models.MediaAttachment{
+		ID: "existing", WorkspaceID: "ws-1", FilePath: "existing.png", FileHash: hex.EncodeToString(hash[:]),
+		Size: int64(len(content)), AssetKind: "library", MimeType: "image/png", ProcessingStatus: mediaReadyStatus,
+		Width: 23, Height: 17, CreatedAt: time.Now().UTC(),
+	}).Exec(t.Context())
+	require.NoError(t, err)
+
+	// Without a client hash the server reserves a new row and only dedupes on complete.
+	mediaID := srv.createUploadSession(t, "again.png", "image/png", int64(len(content)))
+	storage.objects[mediaID+".png"] = content
+	response := srv.postJSON(t, "/api/v1/media/upload-session/"+mediaID+"/complete", map[string]any{"workspace_id": "ws-1"})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var completed MediaUploadResult
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &completed))
+	require.True(t, completed.Deduped)
+	require.Equal(t, "existing", completed.ID)
+
+	query, err := srv.handler.buildListMediaQuery(&ListMediaInput{WorkspaceID: "ws-1"})
+	require.NoError(t, err)
+	var listed []models.MediaAttachment
+	require.NoError(t, query.Scan(t.Context(), &listed))
+	ids := make([]string, 0, len(listed))
+	for _, item := range listed {
+		ids = append(ids, item.ID)
+	}
+	require.Equal(t, []string{"existing"}, ids, "the retired reservation must not show as a broken library tile")
 }

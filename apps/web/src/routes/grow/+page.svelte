@@ -7,7 +7,7 @@ FORM: Flat bordered cards in Workshop list grammar, centered page-container rhyt
 FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance
 -->
 <script lang="ts">
-	import { ThemeIcon, ProtectedIcon } from '$lib/themes/icons';
+	import { ThemeIcon, ProtectedIcon } from '#lib/themes/icons/index.ts';
 	import {
 		accountFeaturesQueryOptions,
 		growthQueryKeys,
@@ -17,30 +17,30 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 	} from '@openpost/query-catalog';
 	import { createQuery } from '@tanstack/svelte-query';
 	import { onDestroy, onMount } from 'svelte';
-	import { client } from '$lib/api/client';
-	import { queryAPI } from '$lib/query/api';
-	import { queryClient } from '$lib/query/client';
+	import { client } from '#lib/api/client.ts';
+	import { queryAPI } from '#lib/query/api.ts';
+	import { queryClient } from '#lib/query/client.ts';
 	import {
 		captureQueryMutationSession,
 		queryMutationSessionIsCurrent,
 		settleQueryMutationSession,
 		type QueryMutationSession
-	} from '$lib/query/authorization-boundary';
-	import { reconcileQueryMutation } from '$lib/query/mutation-reconciliation';
-	import { featureQueryAPI } from '$lib/query/features';
-	import { growthQueryAPI } from '$lib/query/growth';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import PageContainer from '$lib/components/page-container.svelte';
-	import EmptyState from '$lib/components/empty-state.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import AppToast from '$lib/components/app-toast.svelte';
-	import GrowthProfileCard from '$lib/components/growth-profile-card.svelte';
-	import SocialAccountIdentity from '$lib/components/social-account-identity.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import * as Select from '$lib/components/ui/select';
-	import { m } from '$lib/paraglide/messages';
-	import { getLocaleTag } from '$lib/i18n';
-	import { formatSocialAccountName, getPlatformName } from '$lib/utils';
+	} from '#lib/query/authorization-boundary.ts';
+	import { reconcileQueryMutation } from '#lib/query/mutation-reconciliation.ts';
+	import { featureQueryAPI } from '#lib/query/features.ts';
+	import { growthQueryAPI } from '#lib/query/growth.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import PageContainer from '#lib/components/page-container.svelte';
+	import EmptyState from '#lib/components/empty-state.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import AppToast from '#lib/components/app-toast.svelte';
+	import GrowthProfileCard from '#lib/components/growth-profile-card.svelte';
+	import SocialAccountIdentity from '#lib/components/social-account-identity.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { formatSocialAccountName, getPlatformName } from '#lib/utils.ts';
 	import {
 		compatibleAccounts,
 		selectInitialAccount,
@@ -51,16 +51,16 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 		growthMutualBucket,
 		applyGrowthControls,
 		terminalRemovalDelay
-	} from '$lib/growth-helpers';
+	} from '#lib/growth-helpers.ts';
 	import type {
 		GrowthSort,
 		GrowthView,
 		RecommendationView,
 		SocialAccount,
 		SyncStateView
-	} from '$lib/growth-helpers';
+	} from '#lib/growth-helpers.ts';
 	import { captureTelemetryEvent } from '@openpost/telemetry';
-	import { isFeatureEffective, type FeatureState } from '$lib/feature-disabled';
+	import { isFeatureEffective, type FeatureState } from '#lib/feature-disabled.ts';
 
 	let selectedAccountID = $state<string | null>(null);
 	let items = $state.raw<RecommendationView[]>([]);
@@ -676,7 +676,6 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 
 <PageContainer
 	title={m.grow_title()}
-	description={m.grow_description()}
 	themeIconRole="growth"
 	loading={initialLoading}
 	loadingLayout="grid"
@@ -693,7 +692,7 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 				data-testid="grow-refresh-button"
 			>
 				{#if busy}
-					<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+					<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
 					{m.grow_refreshing()}
 				{:else}
 					<ThemeIcon role="refresh" class="size-4" />
@@ -704,6 +703,16 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 	{/snippet}
 
 	{#snippet navigation()}
+		<Button
+			href="/inbox/engagement"
+			variant="ghost"
+			size="sm"
+			class="-ms-2"
+			data-testid="grow-back-to-inbox"
+		>
+			<ThemeIcon role="arrow-left" class="size-4" />
+			{m.communications_navigation()}
+		</Button>
 		{#if showAccountSelector}
 			<div class="flex flex-wrap items-center gap-3">
 				<label for="grow-account-select" class="text-sm font-medium">{m.grow_for_label()}</label>
@@ -754,7 +763,10 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 						class="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
 						aria-live="polite"
 					>
-						<ProtectedIcon icon="loading" class="size-3.5 animate-spin" />
+						<ProtectedIcon
+							icon="loading"
+							class="size-3.5 animate-spin motion-reduce:animate-none"
+						/>
 						{m.grow_refreshing()}
 					</span>
 				{/if}
@@ -950,11 +962,6 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 						</Select.Root>
 					</div>
 				</div>
-				{#if growthSort === 'follow_back'}
-					<p class="mt-2 text-xs leading-5 text-muted-foreground">
-						{m.grow_follow_back_explanation()}
-					</p>
-				{/if}
 			</section>
 		{/if}
 
@@ -962,7 +969,6 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 			<EmptyState
 				themeIconRole="users"
 				title={m.grow_no_compatible_title()}
-				description={m.grow_no_compatible_description()}
 				actionLabel={m.grow_connect_account()}
 				actionHref="/settings?tab=accounts"
 			/>
@@ -970,7 +976,6 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 			<EmptyState
 				themeIconRole="users"
 				title={m.grow_feature_all_disabled_title()}
-				description={m.grow_feature_all_disabled_description()}
 				actionLabel={m.feature_disabled_open_details()}
 				actionHref="/settings?tab=accounts"
 			/>
@@ -979,7 +984,6 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 				<EmptyState
 					themeIconRole="users"
 					title={m.grow_no_filter_results_title()}
-					description={m.grow_no_filter_results_description()}
 					actionLabel={m.grow_reset_filters()}
 					onAction={resetControls}
 				/>
@@ -988,10 +992,9 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 					class="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3"
 					data-testid="growth-grid"
 				>
-					{#each visibleItems as rec, index (rec.id)}
+					{#each visibleItems as rec (rec.id)}
 						<GrowthProfileCard
 							recommendation={rec}
-							position={index + 1}
 							onFollow={() => {}}
 							onDismiss={handleDismiss}
 							onOpenProfile={handleOpenProfile}
@@ -1015,7 +1018,6 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 			<EmptyState
 				themeIconRole="growth"
 				title={m.grow_never_generated_title()}
-				description={m.grow_never_generated_description()}
 				actionLabel={m.grow_find_people()}
 				onAction={canRefresh ? handleRefresh : undefined}
 			/>
@@ -1023,7 +1025,6 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 			<EmptyState
 				themeIconRole="users"
 				title={m.grow_empty_title()}
-				description={m.grow_empty_description()}
 				actionLabel={m.grow_refresh()}
 				onAction={canRefresh ? handleRefresh : undefined}
 			/>
@@ -1031,7 +1032,6 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 			<EmptyState
 				themeIconRole="users"
 				title={m.grow_no_filter_results_title()}
-				description={m.grow_no_filter_results_description()}
 				actionLabel={m.grow_reset_filters()}
 				onAction={resetControls}
 			/>
@@ -1045,10 +1045,9 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 				class="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3"
 				data-testid="growth-grid"
 			>
-				{#each visibleItems as rec, index (rec.id)}
+				{#each visibleItems as rec (rec.id)}
 					<GrowthProfileCard
 						recommendation={rec}
-						position={index + 1}
 						onFollow={canFollow ? handleFollow : () => {}}
 						onDismiss={handleDismiss}
 						onOpenProfile={handleOpenProfile}

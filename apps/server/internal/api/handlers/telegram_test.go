@@ -44,6 +44,7 @@ func (issueCodeBotAPI) SetWebhook(context.Context, telegramservice.SetWebhookReq
 }
 
 func TestTelegramConnectionCodeIsWorkspaceBoundAndReturnedOnlyAtIssuance(t *testing.T) {
+	t.Parallel()
 	db := createHandlerTestDB(t,
 		(*models.User)(nil), (*models.Workspace)(nil), (*models.WorkspaceMember)(nil),
 		(*models.BotConnectionNonce)(nil), (*models.SocialAccount)(nil),
@@ -64,7 +65,7 @@ func TestTelegramConnectionCodeIsWorkspaceBoundAndReturnedOnlyAtIssuance(t *test
 	telegram := telegramservice.NewService(db, issueCodeBotAPI{}, "openpost_bot", "private-webhook-secret")
 	telegram.SetProviderReadiness(issueCodeReadiness{})
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	NewTelegramConnectionHandler(db, testAuthenticator{}, ingress, telegram, nil).RegisterRoutes(api)
 
 	payload := bytes.NewBufferString(`{"workspace_id":"workspace-1","expected_chat_id":"-1001"}`)
@@ -97,5 +98,5 @@ func TestTelegramConnectionCodeIsWorkspaceBoundAndReturnedOnlyAtIssuance(t *test
 	require.Equal(t, http.StatusUnprocessableEntity, missingChatResponse.Code)
 	count, err := db.NewSelect().Model((*models.BotConnectionNonce)(nil)).Count(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 1, count)
+	require.EqualValues(t, 1, count)
 }

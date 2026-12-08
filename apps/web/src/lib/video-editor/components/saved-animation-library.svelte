@@ -1,15 +1,16 @@
 <script lang="ts">
 	import LibraryFavorite from './library-favorite.svelte';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Input } from '$lib/components/ui/input';
-	import { m } from '$lib/paraglide/messages';
-	import type { AnimationPreset } from '$lib/video-editor/project/types';
-	import { applySavedAnimation } from '$lib/video-editor/timeline/actions/saved-animation';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import type { AnimationPreset } from '#lib/video-editor/project/types.ts';
+	import { applySavedAnimation } from '#lib/video-editor/timeline/actions/saved-animation.ts';
 	import {
 		captureAnimationFromItem,
 		getAnimationPresetCompatibility
-	} from '$lib/video-editor/timeline/saved-animation';
-	import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
+	} from '#lib/video-editor/timeline/saved-animation.ts';
+	import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
 
 	let {
 		itemId,
@@ -55,8 +56,7 @@
 		Boolean(
 			sourceItem &&
 			(Object.values(sourceItem.keyframes ?? {}).some((track) => Boolean(track?.frames.length)) ||
-				Object.values(sourceItem.vectorKeyframes ?? {}).some((track) => Boolean(track?.length)) ||
-				sourceItem.motionModifiers?.some((modifier) => modifier.enabled && modifier.amplitude > 0))
+				Object.values(sourceItem.vectorKeyframes ?? {}).some((track) => Boolean(track?.length)))
 		)
 	);
 	const filteredPresets = $derived(
@@ -133,9 +133,13 @@
 <section class="saved-library" aria-labelledby="saved-animation-title">
 	<div class="library-heading">
 		<div>
-			<h3 id="saved-animation-title" title={m.video_editor_saved_animation_description()}>
-				{m.video_editor_saved_animation_title()}
-			</h3>
+			<Tip label={m.video_editor_saved_animation_description()} side="bottom">
+				{#snippet trigger(props)}
+					<h3 {...props} id="saved-animation-title">
+						{m.video_editor_saved_animation_title()}
+					</h3>
+				{/snippet}
+			</Tip>
 		</div>
 		<button type="button" class="save-button" disabled={!canSave} onclick={openSave}>
 			{m.video_editor_saved_animation_save()}
@@ -149,7 +153,7 @@
 				id="saved-animation-name"
 				bind:value={presetName}
 				maxlength={80}
-				class="h-[22px] min-h-0 rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-field)] px-2 text-[0.6rem] text-[var(--video-editor-field-text)]"
+				class="h-[var(--editor-22,22px)] min-h-0 rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-field)] px-2 text-[0.6rem] text-[var(--video-editor-field-text)]"
 				onkeydown={(event) => event.key === 'Enter' && savePreset()}
 			/>
 			<div>
@@ -172,7 +176,7 @@
 						type="search"
 						bind:value={localQuery}
 						placeholder={m.video_editor_saved_animation_search()}
-						class="h-[22px] min-h-0 rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-field)] px-2 text-[0.6rem] text-[var(--video-editor-field-text)]"
+						class="h-[var(--editor-22,22px)] min-h-0 rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-field)] px-2 text-[0.6rem] text-[var(--video-editor-field-text)]"
 					/>
 				</label>
 			{/if}
@@ -220,17 +224,23 @@
 							>
 								{m.video_editor_saved_animation_delete()}
 							</button>
-							<button
-								type="button"
-								class="accent"
-								disabled={reason !== null}
-								title={reason ?? m.video_editor_saved_animation_apply_hint()}
-								onclick={() => applyPreset(preset)}
-							>
-								{mode === 'replace'
-									? m.video_editor_saved_animation_replace()
-									: m.video_editor_saved_animation_add()}
-							</button>
+							<Tip label={reason ?? m.video_editor_saved_animation_apply_hint()}>
+								{#snippet trigger(props)}
+									<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+									<span {...props} class="inline-flex" tabindex={reason !== null ? 0 : undefined}>
+										<button
+											type="button"
+											class="accent"
+											disabled={reason !== null}
+											onclick={() => applyPreset(preset)}
+										>
+											{mode === 'replace'
+												? m.video_editor_saved_animation_replace()
+												: m.video_editor_saved_animation_add()}
+										</button>
+									</span>
+								{/snippet}
+							</Tip>
 						</div>
 					{/if}
 				</article>
@@ -266,13 +276,13 @@
 		margin: 0;
 	}
 	h3 {
-		font-size: 0.65rem;
+		font-size: 0.75rem;
 		color: var(--video-editor-text);
 	}
 	.empty,
 	.status {
 		margin-top: 0.15rem;
-		font-size: 0.5625rem;
+		font-size: 0.75rem;
 		line-height: 1.4;
 		color: var(--video-editor-muted);
 	}
@@ -286,7 +296,7 @@
 		}
 		border-radius: 0.32rem;
 		padding: 0.25rem 0.5rem;
-		font-size: 0.5625rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		cursor: pointer;
 	}
@@ -298,7 +308,14 @@
 		outline: 2px solid var(--video-editor-focus);
 		outline-offset: 2px;
 	}
-	.save-button,
+	.save-button {
+		border: 1px solid var(--video-editor-border);
+		background: transparent;
+		color: var(--video-editor-text);
+	}
+	.save-button:hover:not(:disabled) {
+		background: var(--video-editor-control-hover);
+	}
 	.accent {
 		border: 1px solid var(--video-editor-primary);
 		background: var(--video-editor-primary);
@@ -332,7 +349,7 @@
 	.library-controls label {
 		display: grid;
 		gap: 0.2rem;
-		font-size: 0.5625rem;
+		font-size: 0.75rem;
 		color: var(--video-editor-muted);
 	}
 	.library-controls .retime-toggle {
@@ -352,13 +369,13 @@
 	}
 	.saved-card strong {
 		overflow: hidden;
-		font-size: 0.6rem;
+		font-size: 0.75rem;
 		color: var(--video-editor-text);
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 	.saved-card span {
-		font-size: 0.5rem;
+		font-size: 0.75rem;
 		color: var(--video-editor-muted);
 	}
 	.card-actions {

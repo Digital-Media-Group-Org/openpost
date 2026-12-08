@@ -40,8 +40,9 @@ type WorkflowRevisionInput struct {
 	WorkspaceID string `query:"workspace_id" required:"true"`
 	ID          string `path:"id"`
 	Body        struct {
-		ExpectedRevision    int `json:"expected_revision" minimum:"1"`
-		PublicationRevision int `json:"publication_revision,omitempty" minimum:"0"`
+		ExpectedRevision    int     `json:"expected_revision" minimum:"1"`
+		ReplyText           *string `json:"reply_text,omitempty" maxLength:"20000"`
+		PublicationRevision int     `json:"publication_revision,omitempty" minimum:"0"`
 	}
 }
 type WorkflowStartInput struct {
@@ -52,6 +53,11 @@ type WorkflowStartInput struct {
 		Mode             string         `json:"mode" enum:"preview,live"`
 		Source           map[string]any `json:"source"`
 	}
+}
+type WorkflowRetryInput struct {
+	WorkspaceID string `query:"workspace_id" required:"true"`
+	ID          string `path:"id"`
+	Body        workflows.WorkflowRunRetryRequest
 }
 type WorkflowNodeTestInput struct {
 	WorkspaceID string `query:"workspace_id" required:"true"`
@@ -77,6 +83,9 @@ type WorkflowOutput struct{ Body workflows.Workflow }
 type WorkflowListOutput struct{ Body []workflows.Workflow }
 type WorkflowRunOutput struct{ Body workflows.Run }
 type WorkflowRunsOutput struct{ Body []workflows.Run }
+type WorkflowRunSummariesOutput struct {
+	Body []workflows.WorkflowRunSummary
+}
 type WorkflowSampleOutput struct{ Body []workflows.SourceItem }
 type WorkflowConnectionsOutput struct{ Body []workflows.Connection }
 type WorkflowConnectionOutput struct{ Body workflows.Connection }
@@ -102,6 +111,10 @@ func (h *WorkflowHandler) RegisterRoutes(api huma.API) {
 	huma.Register(api, operation("list-workflows", http.MethodGet, "/workflows", "List workspace workflows"), func(ctx context.Context, in *WorkflowListInput) (*WorkflowListOutput, error) {
 		items, err := h.service.List(ctx, workspaceActor(ctx, middleware.GetUserID(ctx)), in.WorkspaceID)
 		return &WorkflowListOutput{Body: items}, workflowHTTPError(err)
+	})
+	huma.Register(api, operation("stop-workflow-replies", http.MethodPost, "/workflows/{id}/stop-replies", "Stop new runs and pending automatic replies"), func(ctx context.Context, in *WorkflowRevisionInput) (*WorkflowOutput, error) {
+		item, err := h.service.StopReplies(ctx, workspaceActor(ctx, middleware.GetUserID(ctx)), in.WorkspaceID, in.ID, in.Body.ExpectedRevision)
+		return &WorkflowOutput{Body: item}, workflowHTTPError(err)
 	})
 	huma.Register(api, operation("create-workflow", http.MethodPost, "/workflows", "Create a workflow draft"), func(ctx context.Context, in *WorkflowSaveInput) (*WorkflowOutput, error) {
 		item, err := h.service.Save(ctx, workspaceActor(ctx, middleware.GetUserID(ctx)), in.WorkspaceID, "", in.Body)
@@ -137,6 +150,10 @@ func (h *WorkflowHandler) RegisterRoutes(api huma.API) {
 		items, err := h.service.Runs(ctx, workspaceActor(ctx, middleware.GetUserID(ctx)), in.WorkspaceID, in.WorkflowID)
 		return &WorkflowRunsOutput{Body: items}, workflowHTTPError(err)
 	})
+	huma.Register(api, operation("list-workflow-run-summaries", http.MethodGet, "/workflow-run-summaries", "List the latest 50 workflow runs without source data or step payloads"), func(ctx context.Context, in *WorkflowListInput) (*WorkflowRunSummariesOutput, error) {
+		items, err := h.service.RunSummaries(ctx, workspaceActor(ctx, middleware.GetUserID(ctx)), in.WorkspaceID, in.WorkflowID)
+		return &WorkflowRunSummariesOutput{Body: items}, workflowHTTPError(err)
+	})
 	huma.Register(api, operation("get-workflow-run", http.MethodGet, "/workflow-runs/{id}", "Inspect a workflow run and its step results"), func(ctx context.Context, in *WorkflowPathInput) (*WorkflowRunOutput, error) {
 		item, err := h.service.GetRun(ctx, workspaceActor(ctx, middleware.GetUserID(ctx)), in.WorkspaceID, in.ID)
 		return &WorkflowRunOutput{Body: item}, workflowHTTPError(err)
@@ -145,8 +162,16 @@ func (h *WorkflowHandler) RegisterRoutes(api huma.API) {
 		item, err := h.service.Cancel(ctx, workspaceActor(ctx, middleware.GetUserID(ctx)), in.WorkspaceID, in.ID, in.Body.ExpectedRevision)
 		return &WorkflowRunOutput{Body: item}, workflowHTTPError(err)
 	})
+	huma.Register(api, operation("retry-workflow-run", http.MethodPost, "/workflow-runs/{id}/retry", "Retry a finished workflow run from its failed step"), func(ctx context.Context, in *WorkflowRetryInput) (*WorkflowRunOutput, error) {
+		item, err := h.service.Retry(ctx, workspaceActor(ctx, middleware.GetUserID(ctx)), in.WorkspaceID, in.ID, in.Body.From)
+		return &WorkflowRunOutput{Body: item}, workflowHTTPError(err)
+	})
 	huma.Register(api, operation("approve-workflow-run", http.MethodPost, "/workflow-runs/{id}/approve", "Approve the exact reviewed post revision and continue"), func(ctx context.Context, in *WorkflowRevisionInput) (*WorkflowRunOutput, error) {
-		item, err := h.service.Approve(ctx, workspaceActor(ctx, middleware.GetUserID(ctx)), in.WorkspaceID, in.ID, in.Body.ExpectedRevision, in.Body.PublicationRevision)
+		var replyText []string
+		if in.Body.ReplyText != nil {
+			replyText = []string{*in.Body.ReplyText}
+		}
+		item, err := h.service.Approve(ctx, workspaceActor(ctx, middleware.GetUserID(ctx)), in.WorkspaceID, in.ID, in.Body.ExpectedRevision, in.Body.PublicationRevision, replyText...)
 		return &WorkflowRunOutput{Body: item}, workflowHTTPError(err)
 	})
 	huma.Register(api, operation("sample-workflow-source", http.MethodPost, "/workflow-sources/sample", "Read source examples without advancing a production cursor"), func(ctx context.Context, in *WorkflowSampleInput) (*WorkflowSampleOutput, error) {

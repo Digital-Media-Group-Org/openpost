@@ -24,10 +24,22 @@
       "bun": "./src/paint.ts",
       "react-native": "./src/paint.ts",
       "default": "./dist/paint.js"
+    },
+    "./engine": {
+      "types": "./src/engine/index.ts",
+      "bun": "./src/engine/index.ts",
+      "default": "./dist/engine/index.js"
+    },
+    "./theme-validation": {
+      "types": "./src/theme-validation.ts",
+      "bun": "./src/theme-validation.ts",
+      "react-native": "./src/theme-validation.ts",
+      "default": "./dist/theme-validation.js"
     }
   },
   "scripts": {
     "check": "tsc --noEmit",
+    "test": "bun test ./src",
     "build": "tsc --outDir dist --declaration && cp src/style.css dist/style.css",
     "prepack": "bun run build"
   },

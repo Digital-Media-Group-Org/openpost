@@ -10,11 +10,15 @@
 	data-slot="toaster"
 	theme={mode.current}
 	class="toaster group"
-	mobileOffset={{ top: 'calc(env(safe-area-inset-top, 0px) + 4rem)' }}
+	offset={{ bottom: 'calc(var(--toast-bottom-clearance, 0px) + 24px)' }}
+	mobileOffset={{
+		top: 'calc(env(safe-area-inset-top, 0px) + 4rem)',
+		bottom: 'calc(var(--toast-bottom-clearance, 0px) + 16px)'
+	}}
 	style="--normal-bg: var(--popover); --normal-text: var(--popover-foreground); --normal-border: var(--border);"
 	{...restProps}
 >
-	{#snippet loadingIcon()}<ProtectedIcon icon="loading" class="size-4 animate-spin" />{/snippet}
+	{#snippet loadingIcon()}<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />{/snippet}
 	{#snippet successIcon()}<ProtectedIcon icon="success" class="size-4" />{/snippet}
 	{#snippet errorIcon()}<ProtectedIcon icon="error" class="size-4" />{/snippet}
 	{#snippet infoIcon()}<ProtectedIcon icon="info" class="size-4" />{/snippet}

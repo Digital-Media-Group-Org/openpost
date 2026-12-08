@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { ProtectedIcon } from '$lib/themes/icons';
-	import { m } from '$lib/paraglide/messages';
+	import { ProtectedIcon } from '#lib/themes/icons/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
 </script>
 
 <!--
@@ -13,5 +13,5 @@
 	role="status"
 	aria-label={m.common_loading()}
 >
-	<ProtectedIcon icon="loading" class="size-5 animate-spin" />
+	<ProtectedIcon icon="loading" class="size-5 animate-spin motion-reduce:animate-none" />
 </div>

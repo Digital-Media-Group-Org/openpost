@@ -1,11 +1,35 @@
-import type { Project, ProjectTimeline, TimelineItem, TimelineTrack } from './types';
+import { legacyCssEffectToGpu, type LegacyCssEffectType } from '../effects/legacy-css-effects';
+import type { ItemEffect } from '../effects/types';
+import { normalizeTransitionPresentation } from '../transitions/presentation-aliases';
+import type {
+	Project,
+	ProjectTimeline,
+	SubComposition,
+	TimelineItem,
+	TimelineTrack,
+	TimelineTransition
+} from './types';
+import { migrateProjectEasings } from './easing-migration';
+import { bakeLiveMotion } from './legacy-live-motion/bake';
+import type { LegacyLiveMotionItem } from './legacy-live-motion/types';
 
-export const CURRENT_SCHEMA_VERSION = 11;
+export const CURRENT_SCHEMA_VERSION = 16;
 
 export interface ProjectMigration {
 	version: number;
 	description: string;
 	migrate(project: Project): Project;
+}
+
+function collapseTransitionVariant(transition: TimelineTransition): TimelineTransition {
+	if (!transition.presentation) return transition;
+	const { presentation, properties } = normalizeTransitionPresentation(
+		transition.presentation,
+		transition.properties
+	);
+	return presentation === transition.presentation
+		? transition
+		: { ...transition, presentation, properties };
 }
 
 function renumberTracks(tracks: TimelineTrack[]): TimelineTrack[] {
@@ -39,6 +63,41 @@ function persistCompositionAudioOwnership(items: TimelineItem[]): TimelineItem[]
 	});
 }
 
+interface StoredCssEffect {
+	id: string;
+	enabled: boolean;
+	type: LegacyCssEffectType;
+	amount?: number;
+}
+
+// CSS-filter effects stored `{ type, amount }`; the GPU model is the only one now.
+function convertLegacyCssEffects(effects: ItemEffect[] | undefined): ItemEffect[] | undefined {
+	if (!effects) return effects;
+	let changed = false;
+	// SAFETY: Stored projects predating schema 12 hold CSS-shaped effects the current type no longer names; `type` is checked before any CSS field is read.
+	const stored = effects as ReadonlyArray<ItemEffect | StoredCssEffect>;
+	const converted = stored.map((effect): ItemEffect => {
+		if (effect.type === 'gpu') return effect;
+		changed = true;
+		const target = legacyCssEffectToGpu(effect.type, effect.amount ?? 0);
+		return {
+			type: 'gpu',
+			id: effect.id,
+			enabled: effect.enabled && target.enabled,
+			effectId: target.effectId,
+			params: target.params
+		} satisfies ItemEffect;
+	});
+	return changed ? converted : effects;
+}
+
+function migrateLegacyCssEffects(items: TimelineItem[]): TimelineItem[] {
+	return items.map((item) => {
+		const effects = convertLegacyCssEffects(item.effects);
+		return effects === item.effects ? item : { ...item, effects };
+	});
+}
+
 function migrateTimelineIdentity(timeline: ProjectTimeline): ProjectTimeline {
 	return {
 		...timeline,
@@ -67,6 +126,62 @@ const CROP_KEYFRAME_PROPERTIES = [
 	'cropBottom',
 	'cropSoftness'
 ] as const;
+
+/** Before schema 16 a composition could open in the Motion page instead of the Edit timeline. */
+type LegacySubComposition = SubComposition & { editorKind?: 'sequence' | 'composite-2d' };
+
+function isLegacyMotionComposition(composition: SubComposition): boolean {
+	// SAFETY: documents older than schema 16 may still carry the removed optional field.
+	return (composition as LegacySubComposition).editorKind === 'composite-2d';
+}
+
+/**
+ * Every composition becomes an ordinary nested sequence. Canvas, background,
+ * duration and template fields carry over unchanged, so instances render the same.
+ */
+function openCompositionsAsSequences(project: Project): Project {
+	if (!project.timeline?.compositions) return project;
+	return {
+		...project,
+		timeline: {
+			...project.timeline,
+			compositions: project.timeline.compositions.map((composition) => {
+				// SAFETY: documents older than schema 16 may still carry the removed optional field.
+				const { editorKind: _editorKind, ...sequence } = composition as LegacySubComposition;
+				return sequence;
+			})
+		}
+	};
+}
+
+/**
+ * Behaviours, property links and expressions became keyframes over each clip's
+ * range, sampled with the evaluators that rendered them. Saved animations keep
+ * their keyframes and motion layers; their behaviours have no keyframe form.
+ */
+function bakeProjectLiveMotion(project: Project): Project {
+	const timeline = project.timeline;
+	return {
+		...project,
+		...(timeline && {
+			timeline: {
+				...timeline,
+				items: bakeLiveMotion(timeline.items, project.metadata),
+				compositions: timeline.compositions?.map((composition) => ({
+					...composition,
+					items: bakeLiveMotion(composition.items, composition)
+				}))
+			}
+		}),
+		animationPresets: project.animationPresets?.map((preset) => {
+			// SAFETY: presets saved before schema 16 may still carry the removed behaviours field.
+			const { motionModifiers: _behaviours, ...rest } = preset as typeof preset & {
+				motionModifiers?: LegacyLiveMotionItem['motionModifiers'];
+			};
+			return rest;
+		})
+	};
+}
 
 function recoverGeneratedMotionFill(item: TimelineItem): TimelineItem {
 	if (item.type !== 'video' || item.mediaId || item.compositionId) return item;
@@ -121,6 +236,31 @@ function migrateCropKeyframesToPixels(
 		}
 		return changed ? { ...item, keyframes } : item;
 	});
+}
+
+/**
+ * Scene-description caption layers are no longer generated or kept in sync with their clip.
+ * Their clip-local cue frames become sequence frames so the text stays where it was.
+ */
+function detachSceneCaptionLayer(item: TimelineItem): TimelineItem {
+	// SAFETY: 'ai-captions' left the CaptionSource union with this migration; saved projects can still hold it.
+	const source = item.captionSource as { type: string } | undefined;
+	if (source?.type !== 'ai-captions') return item;
+	const shift = (frame: number) => frame + item.from;
+	const { captionSource: _removed, ...rest } = item;
+	return {
+		...rest,
+		cues: item.cues?.map((cue) => ({
+			...cue,
+			startFrame: shift(cue.startFrame),
+			endFrame: shift(cue.endFrame),
+			words: cue.words?.map((word) => ({
+				...word,
+				startFrame: shift(word.startFrame),
+				endFrame: shift(word.endFrame)
+			}))
+		}))
+	};
 }
 
 /**
@@ -258,8 +398,11 @@ const PROJECT_MIGRATIONS: ReadonlyMap<number, ProjectMigration> = new Map([
 					timeline: {
 						...project.timeline,
 						compositions: project.timeline.compositions.map((composition) =>
-							composition.editorKind === 'composite-2d'
-								? { ...composition, items: composition.items.map(recoverGeneratedMotionFill) }
+							isLegacyMotionComposition(composition)
+								? {
+										...composition,
+										items: composition.items.map(recoverGeneratedMotionFill)
+									}
 								: composition
 						)
 					}
@@ -286,6 +429,87 @@ const PROJECT_MIGRATIONS: ReadonlyMap<number, ProjectMigration> = new Map([
 					}
 				};
 			}
+		}
+	],
+	[
+		12,
+		{
+			version: 12,
+			description: 'Detach scene-description caption layers into plain subtitles',
+			migrate: (project) => {
+				if (!project.timeline) return project;
+				return {
+					...project,
+					timeline: {
+						...project.timeline,
+						items: project.timeline.items.map(detachSceneCaptionLayer),
+						compositions: project.timeline.compositions?.map((composition) => ({
+							...composition,
+							items: composition.items.map(detachSceneCaptionLayer)
+						}))
+					}
+				};
+			}
+		}
+	],
+	[
+		13,
+		{
+			version: 13,
+			description: 'Convert CSS-filter effects to GPU effects',
+			migrate: (project) => ({
+				...project,
+				timeline: project.timeline && {
+					...project.timeline,
+					items: migrateLegacyCssEffects(project.timeline.items),
+					compositions: project.timeline.compositions?.map((composition) => ({
+						...composition,
+						items: migrateLegacyCssEffects(composition.items)
+					}))
+				},
+				animationPresets: project.animationPresets?.map((preset) => ({
+					...preset,
+					effects: convertLegacyCssEffects(preset.effects) ?? []
+				}))
+			})
+		}
+	],
+	[
+		14,
+		{
+			version: 14,
+			description: 'Collapse the Iris and Shape transition variants into one transition each',
+			migrate: (project) => {
+				if (!project.timeline) return project;
+				return {
+					...project,
+					timeline: {
+						...project.timeline,
+						transitions: project.timeline.transitions?.map(collapseTransitionVariant),
+						compositions: project.timeline.compositions?.map((composition) => ({
+							...composition,
+							transitions: (composition.transitions ?? []).map(collapseTransitionVariant)
+						}))
+					}
+				};
+			}
+		}
+	],
+	[
+		15,
+		{
+			version: 15,
+			description: 'Store easing as named curves or custom curves with exact parameters',
+			migrate: migrateProjectEasings
+		}
+	],
+	[
+		16,
+		{
+			version: 16,
+			description:
+				'Open Motion compositions as nested sequences and bake live motion into keyframes',
+			migrate: (project) => bakeProjectLiveMotion(openCompositionsAsSequences(project))
 		}
 	]
 ]);

@@ -7,10 +7,10 @@ import {
 	workspaceSocialSetsQueryOptions,
 	type OpenPostQueryAPI
 } from '@openpost/query-catalog';
-import { queryAPI } from '$lib/query/api';
-import { queryClient } from '$lib/query/client';
+import { queryAPI } from '#lib/query/api.ts';
+import { queryClient } from '#lib/query/client.ts';
 
-export function createPerformanceCache(client: QueryClient, api: OpenPostQueryAPI) {
+function createPerformanceCache(client: QueryClient, api: OpenPostQueryAPI) {
 	async function loadPublicationDetail(publicationId: string, workspaceId: string, force = false) {
 		const options = publicationDetailQueryOptions(api, workspaceId, publicationId);
 		if (force) {

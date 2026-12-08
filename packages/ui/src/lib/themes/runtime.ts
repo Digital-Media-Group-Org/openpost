@@ -1,28 +1,17 @@
 import { DITHER_GRADIENT_MASK } from "@openpost/dither";
-import { resolveWorkshopTheme } from "./workshop.js";
+import { defaultTheme } from "./builtins/default.js";
+import { resolveDefaultTheme } from "./default-theme.js";
 import {
-  THEME_COLOR_TOKEN_KEYS,
-  THEME_BORDER_STYLES,
   THEME_ASSET_MIME_TYPES,
-  THEME_CANVAS_TREATMENTS,
   THEME_COMPONENT_RECIPE_KEYS,
-  THEME_COMPONENT_RECIPE_OPTIONS,
-  THEME_DENSITIES,
   THEME_DITHER_MAX_OPACITY,
   THEME_DITHER_BUTTON_OPACITY,
-  THEME_MOTION_RECIPE_KEYS,
-  THEME_PROTECTED_EDITOR_TOKEN_KEYS,
-  THEME_REDUCED_MOTION_OPTIONS,
-  THEME_TYPOGRAPHY_ROLE_KEYS,
   type ResolvedTheme,
   type ThemeAsset,
   type ThemeAssetSlot,
   type ThemeComponentRecipe,
   type ThemeIconPackId,
-  type ThemeMotionRecipe,
-  type ThemeScheme,
   type ThemeSchemeManifest,
-  type ThemeTypographyRoleTokens,
   type WebResolvedTheme,
 } from "./contracts.js";
 import {
@@ -32,8 +21,7 @@ import {
   type ThemeFontPlan,
   type ThemeFontStage,
 } from "./font-stage.js";
-import { PROTECTED_EDITOR_TOKENS } from "./protected.js";
-import { isSafeThemeSchemeManifestValues } from "./validation.js";
+import { hasThemeSchemeManifestShape } from "./manifest-shape.js";
 
 export interface ThemeScope {
   style: {
@@ -67,48 +55,6 @@ export interface ThemeCssVariables {
   [variable: `--${string}`]: string;
 }
 
-const typographyRoleKeys = [
-  "family",
-  "fallbacks",
-  "weight",
-  "size",
-  "lineHeight",
-  "tracking",
-] as const;
-const spacingKeys = [
-  "density",
-  "base",
-  "controlHeight",
-  "compactControlHeight",
-  "touchTarget",
-  "pageGutter",
-  "sectionGap",
-  "componentGap",
-] as const;
-const spacingValueKeys = spacingKeys.filter((key) => key !== "density");
-const cornerKeys = [
-  "radius",
-  "radiusSm",
-  "radiusMd",
-  "radiusLg",
-  "radiusMedia",
-  "radiusPill",
-  "borderWidth",
-  "borderStyle",
-] as const;
-const cornerValueKeys = cornerKeys.filter((key) => key !== "borderStyle");
-const elevationKeys = ["card", "popover", "dialog", "focalAction"] as const;
-const motionKeys = [...THEME_MOTION_RECIPE_KEYS, "reducedMotion"] as const;
-const motionRecipeKeys = ["duration", "easing", "distance", "opacity"] as const;
-const motionRecipeValueKeys = ["duration", "easing", "distance"] as const;
-const shellKeys = [
-  "contentMaxWidth",
-  "sidebarWidth",
-  "headerHeight",
-  "mobileNavigationHeight",
-  "canvasTreatment",
-] as const;
-const shellValueKeys = shellKeys.filter((key) => key !== "canvasTreatment");
 const assetVariables = {
   "background-texture": "--theme-asset-background-texture",
   "sidebar-decoration": "--theme-asset-sidebar-decoration",
@@ -143,111 +89,6 @@ const componentAttributes = {
   editorChrome: "data-theme-editor-chrome",
   decoration: "data-theme-decoration",
 } satisfies Record<ThemeComponentRecipe, `data-theme-${string}`>;
-
-const schemeManifestKeys = [
-  "colors",
-  "protectedEditor",
-  "typography",
-  "spacing",
-  "shape",
-  "elevation",
-  "motion",
-  "shell",
-  "components",
-] as const;
-
-function hasKeys<Owner extends object>(
-  value: Owner | null | undefined,
-  keys: readonly (keyof Owner)[],
-): boolean {
-  if (!value) return false;
-  return Object.keys(value).length === keys.length && keys.every((key) => value[key] !== undefined);
-}
-
-function isString(value: unknown): value is string {
-  return value !== Object(value) && Object.prototype.toString.call(value) === "[object String]";
-}
-
-function hasStringValues<Owner extends object>(
-  value: Owner | null | undefined,
-  keys: readonly (keyof Owner)[],
-): boolean {
-  return Boolean(value && keys.every((key) => isString(value[key])));
-}
-
-function isCompleteTypographyRole(value: ThemeTypographyRoleTokens | undefined): boolean {
-  return Boolean(
-    hasKeys(value, typographyRoleKeys) &&
-    isString(value?.family) &&
-    Array.isArray(value?.fallbacks) &&
-    value.fallbacks.every(isString) &&
-    Number.isInteger(value.weight) &&
-    value.weight >= 100 &&
-    value.weight <= 900 &&
-    value.weight % 100 === 0 &&
-    isString(value.size) &&
-    isString(value.lineHeight) &&
-    isString(value.tracking),
-  );
-}
-
-function isCompleteMotionRecipe(value: ThemeMotionRecipe | undefined): boolean {
-  if (!value || !hasKeys(value, motionRecipeKeys)) return false;
-  return (
-    hasStringValues(value, motionRecipeValueKeys) &&
-    Number.isFinite(value.opacity) &&
-    value.opacity >= 0 &&
-    value.opacity <= 1
-  );
-}
-
-export function isCompleteThemeSchemeManifest(
-  value: unknown,
-  scheme?: ThemeScheme,
-): value is ThemeSchemeManifest {
-  if (value !== Object(value)) return false;
-  // SAFETY: only known manifest properties are read, and every nested field is checked below.
-  const candidate = value as Partial<ThemeSchemeManifest>;
-  const protectedEditor = candidate.protectedEditor;
-  // SAFETY: the ordered guards establish the complete manifest shape before the strict value validator runs.
-  return (
-    hasKeys(candidate, schemeManifestKeys) &&
-    hasKeys(candidate.colors, THEME_COLOR_TOKEN_KEYS) &&
-    hasStringValues(candidate.colors, THEME_COLOR_TOKEN_KEYS) &&
-    hasKeys(protectedEditor, THEME_PROTECTED_EDITOR_TOKEN_KEYS) &&
-    hasKeys(candidate.typography, THEME_TYPOGRAPHY_ROLE_KEYS) &&
-    THEME_TYPOGRAPHY_ROLE_KEYS.every((role) =>
-      isCompleteTypographyRole(candidate.typography?.[role]),
-    ) &&
-    hasKeys(candidate.spacing, spacingKeys) &&
-    hasStringValues(candidate.spacing, spacingValueKeys) &&
-    THEME_DENSITIES.some((density) => density === candidate.spacing?.density) &&
-    hasKeys(candidate.shape, cornerKeys) &&
-    hasStringValues(candidate.shape, cornerValueKeys) &&
-    THEME_BORDER_STYLES.some((style) => style === candidate.shape?.borderStyle) &&
-    hasKeys(candidate.elevation, elevationKeys) &&
-    hasStringValues(candidate.elevation, elevationKeys) &&
-    hasKeys(candidate.motion, motionKeys) &&
-    THEME_MOTION_RECIPE_KEYS.every((recipe) =>
-      isCompleteMotionRecipe(candidate.motion?.[recipe]),
-    ) &&
-    THEME_REDUCED_MOTION_OPTIONS.some((option) => option === candidate.motion?.reducedMotion) &&
-    hasKeys(candidate.shell, shellKeys) &&
-    hasStringValues(candidate.shell, shellValueKeys) &&
-    THEME_CANVAS_TREATMENTS.some((treatment) => treatment === candidate.shell?.canvasTreatment) &&
-    hasKeys(candidate.components, THEME_COMPONENT_RECIPE_KEYS) &&
-    THEME_COMPONENT_RECIPE_KEYS.every((recipe) =>
-      THEME_COMPONENT_RECIPE_OPTIONS[recipe].some(
-        (option) => option === candidate.components?.[recipe],
-      ),
-    ) &&
-    isSafeThemeSchemeManifestValues(candidate as ThemeSchemeManifest) &&
-    (!scheme ||
-      THEME_PROTECTED_EDITOR_TOKEN_KEYS.every(
-        (key) => protectedEditor?.[key] === PROTECTED_EDITOR_TOKENS[scheme][key],
-      ))
-  );
-}
 
 export function isSameOriginThemeResourceUrl(
   sourceUrl: string,
@@ -386,7 +227,7 @@ function cssFontName(name: string): string {
   return JSON.stringify(name);
 }
 
-function cssFontFamily(family: string, fallbacks: readonly string[]): string {
+export function cssFontFamily(family: string, fallbacks: readonly string[]): string {
   return [family, ...fallbacks].map(cssFontName).join(", ");
 }
 
@@ -493,7 +334,7 @@ export function themeSchemeToCssVariables(
   theme: WebResolvedTheme,
   familyNames = createThemeFontPlan(theme)?.familyNames ?? new Map<string, string>(),
 ): ThemeCssVariables {
-  if (!isCompleteThemeSchemeManifest(theme.manifest, theme.scheme)) {
+  if (!hasThemeSchemeManifestShape(theme.manifest, theme.scheme)) {
     throw new Error("Theme manifest is incomplete");
   }
 
@@ -707,11 +548,28 @@ export function createBrowserThemeRuntimeLoaders(
 
 export const browserThemeRuntimeLoaders = createBrowserThemeRuntimeLoaders();
 
+/**
+ * The compiled default manifest is validated by tests, so an exact copy of it
+ * applies without loading the color validator. Startup pages that only show the
+ * default theme then never download the CSS color engine.
+ */
+async function hasSafeManifest(theme: WebResolvedTheme): Promise<boolean> {
+  if (!hasThemeSchemeManifestShape(theme.manifest, theme.scheme)) return false;
+  const builtIn = defaultTheme.schemes[theme.scheme];
+  if (builtIn && JSON.stringify(theme.manifest) === JSON.stringify(builtIn)) return true;
+  try {
+    const { isSafeThemeSchemeManifestValues } = await import("./validation.js");
+    return isSafeThemeSchemeManifestValues(theme.manifest);
+  } catch {
+    return false;
+  }
+}
+
 function fallbackTheme(
   theme: WebResolvedTheme,
   reason: "invalid-manifest" | "unsafe-resource" | "resource-failed",
 ): ResolvedTheme {
-  const fallback = resolveWorkshopTheme(theme.requestedScheme);
+  const fallback = resolveDefaultTheme(theme.requestedScheme);
   return { ...fallback, source: "fallback", fallbackReason: reason };
 }
 
@@ -731,7 +589,7 @@ export class WebThemeRuntime {
     theme: WebResolvedTheme,
     runtimeScope: "application" | "preview" = "application",
   ): Promise<PreparedTheme> {
-    let candidate = isCompleteThemeSchemeManifest(theme.manifest, theme.scheme)
+    let candidate = (await hasSafeManifest(theme))
       ? hasSafeResources(theme, runtimeScope)
         ? theme
         : fallbackTheme(theme, "unsafe-resource")

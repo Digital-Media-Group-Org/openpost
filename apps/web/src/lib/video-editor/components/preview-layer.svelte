@@ -1,113 +1,122 @@
 <!-- One frame-synced visual layer in the composited editor preview. -->
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
-	import { createLogger } from '$lib/video-editor/workspace-fs/logger';
-	import type { CropSettings, ItemTransform, TimelineItem } from '$lib/video-editor/project/types';
-	import { editorSession } from '$lib/video-editor/editor.svelte';
-	import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
-	import { resolveAnimatedItemAt } from '$lib/video-editor/timeline/animated-properties';
+	import { createLogger } from '@openpost/editor-shared/workspace';
+	import type {
+		CropSettings,
+		ItemTransform,
+		TimelineItem
+	} from '#lib/video-editor/project/types.ts';
+	import { editorSession } from '#lib/video-editor/editor.svelte.ts';
+	import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
+	import { playhead } from '#lib/video-editor/preview/playhead.svelte.ts';
+	import { resolveAnimatedItemAt } from '#lib/video-editor/timeline/animated-properties.ts';
 	import {
 		getShuttleMediaPlaybackRate,
 		isReverseShuttleRate
-	} from '$lib/video-editor/preview/shuttle';
+	} from '#lib/video-editor/preview/shuttle.ts';
 	import {
 		resolveAudioOwner,
 		resolveReverseShuttleAudioUrl
-	} from '$lib/video-editor/preview/audio-owner';
-	import { effectsToCssFilter } from '$lib/video-editor/effects/filter';
-	import { SeekScheduler, seekDriftExceeded } from '$lib/video-editor/preview/seek-throttle';
+	} from '#lib/video-editor/preview/audio-owner.ts';
+	import { SeekScheduler, seekDriftExceeded } from '#lib/video-editor/preview/seek-throttle.ts';
+	import { createVideoScrubber } from '#lib/video-editor/preview/video-scrubber.ts';
 	import {
 		clearTransitionHold,
 		findTransitionHold,
 		synchronizePausedTransitionMedia
-	} from '$lib/video-editor/preview/transition-prearm';
+	} from '#lib/video-editor/preview/transition-prearm.ts';
 	import {
 		resolveReversePlaybackWindowPlan,
 		shouldQueueReversePlaybackWindow
-	} from '$lib/video-editor/preview/reverse-window';
-	import { previewDiagnostics } from '$lib/video-editor/preview/diagnostics.svelte';
-	import { frameToSourceSeconds } from '$lib/video-editor/media/render-plan';
+	} from '#lib/video-editor/preview/reverse-window.ts';
+	import { previewDiagnostics } from '#lib/video-editor/preview/diagnostics.svelte.ts';
+	import { frameToSourceSeconds } from '#lib/video-editor/media/render-plan.ts';
 	import {
 		audioClipFadeGainAtFrame,
 		visualClipFadeOpacityAtFrame
-	} from '$lib/video-editor/media/clip-fades';
-	import { mediaPool } from '$lib/video-editor/media/pool.svelte';
+	} from '#lib/video-editor/media/clip-fades.ts';
+	import { mediaPool } from '#lib/video-editor/media/pool.svelte.ts';
 	import {
 		conformReversePreview,
 		reverseConformObjectUrl,
 		sourceSecondsToReverseConformSeconds,
 		type ReverseConformResult
-	} from '$lib/video-editor/media/reverse-conform-service';
+	} from '#lib/video-editor/media/reverse-conform-service.ts';
 	import {
 		createGpuCompositor,
 		type GpuCompositor,
 		type GpuRenderEffect
-	} from '$lib/video-editor/effects/gpu/compositor';
-	import { getGpuEffectDefaultParams } from '$lib/video-editor/effects/gpu/registry';
-	import { isNonNormalBlend } from '$lib/video-editor/effects/gpu/blend-modes';
+	} from '#lib/video-editor/effects/gpu/compositor.ts';
+	import { getGpuEffectDefaultParams } from '#lib/video-editor/effects/gpu/registry.ts';
+	import { isNonNormalBlend } from '#lib/video-editor/effects/gpu/blend-modes.ts';
 	import {
 		resolveScopeSampleSize,
 		scopeCaptureDue,
 		scopeSamples
-	} from '$lib/video-editor/effects/scope-samples.svelte';
-	import { colorPreviewStore } from '$lib/video-editor/effects/color-preview-store.svelte';
-	import { selectCuesAtFrame } from '$lib/video-editor/media/render-plan';
-	import { captionTimelineOffset } from '$lib/video-editor/transcript/caption-source-mapping';
-	import { previewPlaybackSettings } from '$lib/video-editor/preview/playback-settings.svelte';
+	} from '#lib/video-editor/effects/scope-samples.svelte.ts';
+	import { colorPreviewStore } from '#lib/video-editor/effects/color-preview-store.svelte.ts';
+	import { selectCuesAtFrame } from '#lib/video-editor/media/render-plan.ts';
+	import { captionTimelineOffset } from '#lib/video-editor/transcript/caption-source-mapping.ts';
+	import { previewPlaybackSettings } from '#lib/video-editor/preview/playback-settings.svelte.ts';
 	import {
 		previewItemVolume,
 		previewItemVolumeWithFade
-	} from '$lib/video-editor/preview/playback-settings';
+	} from '#lib/video-editor/preview/playback-settings.ts';
 	import {
 		audioCrossfadeGainAtFrame,
 		hasLinkedAudioCompanion
-	} from '$lib/video-editor/audio/transition-crossfade';
-	import { transitionsStore } from '$lib/video-editor/timeline/actions/transitions.svelte';
-	import { requiresProcessedPreviewAudioForTimeline } from '$lib/video-editor/audio/preview-processing';
+	} from '#lib/video-editor/audio/transition-crossfade.ts';
+	import { transitionsStore } from '#lib/video-editor/timeline/actions/transitions.svelte.ts';
+	import { requiresProcessedPreviewAudioForTimeline } from '#lib/video-editor/audio/preview-processing.ts';
 	import {
 		renderSubtitleCueRaster,
 		renderSubtitleRaster,
 		renderTextItemRaster
-	} from '$lib/video-editor/media/text-raster';
-	import { isTextMotionActive } from '$lib/video-editor/timeline/text-motion-eval';
-	import { renderShapeItemRaster } from '$lib/video-editor/shapes/render';
-	import type { ItemEffect } from '$lib/video-editor/effects/types';
-	import type { RegisterPreviewSource } from '$lib/video-editor/preview/source-provider';
-	import { TimelineFrameRenderer } from '$lib/video-editor/media/render-export';
-	import { sequenceStore } from '$lib/video-editor/sequences/sequence-store.svelte';
-	import { applyCompositionControlOverrides } from '$lib/video-editor/sequences/composition-controls';
+	} from '#lib/video-editor/media/text-raster.ts';
+	import { isTextMotionActive } from '#lib/video-editor/timeline/text-motion-eval.ts';
+	import { renderShapeItemRaster } from '#lib/video-editor/shapes/render.ts';
+	import {
+		requestTextFonts,
+		textFontRevision
+	} from '#lib/video-editor/typography/text-fonts.svelte.ts';
+	import type { ItemEffect } from '#lib/video-editor/effects/types.ts';
+	import type { RegisterPreviewSource } from '#lib/video-editor/preview/source-provider.ts';
+	import { TimelineFrameRenderer } from '#lib/video-editor/media/render-export.ts';
+	import { sequenceStore } from '#lib/video-editor/sequences/sequence-store.svelte.ts';
+	import { applyCompositionControlOverrides } from '#lib/video-editor/sequences/composition-controls.ts';
 	import {
 		LottieRenderer,
 		mapTimelineFrameToLottieFrame
-	} from '$lib/video-editor/lottie/frame-provider';
+	} from '#lib/video-editor/lottie/frame-provider.ts';
 	import {
 		resolveLottieRenderSpec,
 		type LottieRenderSpec
-	} from '$lib/video-editor/lottie/render-spec';
-	import { replaceTextSpanCopy } from '$lib/video-editor/typography/text-item-spans';
+	} from '#lib/video-editor/lottie/render-spec.ts';
+	import { replaceTextSpanCopy } from '#lib/video-editor/typography/text-item-spans.ts';
 	import {
 		animatedImageCache,
 		type AnimatedImageFrames
-	} from '$lib/video-editor/media/animated-image-client';
+	} from '#lib/video-editor/media/animated-image-client.ts';
 	import {
 		animatedFrameIndexForItem,
 		isAnimatedImageMedia
-	} from '$lib/video-editor/media/animated-image-plan';
-	import { PROXY_SEEK_STALL_MS } from '$lib/video-editor/preview/scrub-proxy-fallback';
+	} from '#lib/video-editor/media/animated-image-plan.ts';
+	import { PROXY_SEEK_STALL_MS } from '#lib/video-editor/preview/scrub-proxy-fallback.ts';
 	import {
 		invalidateScrubFallbacks,
 		requestScrubFallback,
 		warmScrubProxyFallback
-	} from '$lib/video-editor/preview/scrub-proxy-scheduler';
-	import { clonePrewarmedPreviewFrame } from '$lib/video-editor/preview/decoder-prewarm-client';
+	} from '#lib/video-editor/preview/scrub-proxy-scheduler.ts';
+	import { clonePrewarmedPreviewFrame } from '#lib/video-editor/preview/decoder-prewarm-client.ts';
 	import {
 		decodedPreviewAudio,
 		previewAudioContext
-	} from '$lib/video-editor/audio/reverse-preview-audio';
-	import { timelineOffsetToSourceFrame } from '$lib/video-editor/timeline/source-time-map';
-	import { createReverseShuttleScheduler } from '$lib/video-editor/audio/reverse-shuttle-scheduler';
-	import { attachAudioSourceToMixer, setMixerMaster } from '$lib/video-editor/audio/audio-mixer';
-	import { mixerDbToGain } from '$lib/video-editor/audio/mixer-utils';
+	} from '#lib/video-editor/audio/reverse-preview-audio.ts';
+	import { timelineOffsetToSourceFrame } from '#lib/video-editor/timeline/source-time-map.ts';
+	import { createReverseShuttleScheduler } from '#lib/video-editor/audio/reverse-shuttle-scheduler.ts';
+	import { attachAudioSourceToMixer, setMixerMaster } from '#lib/video-editor/audio/audio-mixer.ts';
+	import { mixerDbToGain } from '#lib/video-editor/audio/mixer-utils.ts';
 
 	const logger = createLogger('PreviewLayer');
 
@@ -169,6 +178,7 @@
 	let proxyFallbackRevision = $state(0);
 	let proxyFallbackGeneration = 0;
 	let proxyFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+	let proxyFallbackTarget = 0;
 	let reverseConform = $state<ReverseConformResult | null>(null);
 	let reverseConformUrl = $state<string | null>(null);
 	let imageElement = $state<HTMLImageElement | null>(null);
@@ -205,13 +215,10 @@
 	});
 	const visualFrame = $derived(
 		active
-			? (displayFrame ?? timelineStore.currentFrame)
+			? (displayFrame ?? playhead.frame)
 			: Math.max(
 					item.from,
-					Math.min(
-						item.from + item.durationInFrames - 1,
-						displayFrame ?? timelineStore.currentFrame
-					)
+					Math.min(item.from + item.durationInFrames - 1, displayFrame ?? playhead.frame)
 				)
 	);
 	const nestedSourceFrame = $derived.by(() => {
@@ -233,6 +240,7 @@
 			fps: timelineStore.fps,
 			frameWidth: canvasWidth,
 			frameHeight: canvasHeight,
+			itemById: timelineStore.itemById,
 			items: timelineStore.items
 		})
 	);
@@ -249,7 +257,7 @@
 	const renderEffects = $derived(effectiveEffects ?? resolved.effects ?? []);
 	const gpuEffects = $derived.by<GpuRenderEffect[]>(() =>
 		renderEffects.flatMap((effect) =>
-			effect.type === 'gpu' && effect.enabled
+			effect.enabled
 				? [
 						{
 							effectId: effect.effectId,
@@ -294,7 +302,6 @@
 						)
 			}`,
 			`border-radius:${(Math.max(0, transform.cornerRadius ?? 0) / canvasWidth) * 100}cqw`,
-			`filter:${deferEffects ? 'none' : effectsToCssFilter(renderEffects)}`,
 			`clip-path:inset(${Math.max(0, crop.top) * 100}% ${Math.max(0, crop.right) * 100}% ${Math.max(0, crop.bottom) * 100}% ${Math.max(0, crop.left) * 100}%)`
 		].join(';');
 	});
@@ -315,13 +322,13 @@
 	const crossfadeGain = $derived(
 		audioCrossfadeGainAtFrame(
 			resolved,
-			timelineStore.currentFrame,
+			playhead.frame,
 			transitionsStore.list,
 			timelineStore.itemById
 		)
 	);
 	const clipFadeGain = $derived(
-		audioClipFadeGainAtFrame(resolved, timelineStore.currentFrame, timelineStore.fps)
+		audioClipFadeGainAtFrame(resolved, playhead.frame, timelineStore.fps)
 	);
 	const previewVolume = $derived(
 		active ? previewItemVolumeWithFade(basePreviewVolume, crossfadeGain, clipFadeGain) : 0
@@ -395,9 +402,7 @@
 					getSourceTimeAtOffset: (offset) =>
 						timelineOffsetToSourceFrame(
 							item,
-							timelineStore.currentFrame -
-								item.from +
-								offset * editorSession.playbackRate * editorSession.fps,
+							playhead.frame - item.from + offset * editorSession.playbackRate * editorSession.fps,
 							editorSession.fps
 						) / (item.sourceFps && item.sourceFps > 0 ? item.sourceFps : editorSession.fps),
 					getTransportRate: () => editorSession.playbackRate,
@@ -575,14 +580,17 @@
 
 	function scheduleSeekFallback(timestampSeconds: number): void {
 		if (editorSession.isPlaying || !item.mediaId) return;
+		proxyFallbackTarget = timestampSeconds;
+		// Keep the stall timer running across a continuous drag; restarting it
+		// per move would never show the fallback while the decoder is behind.
+		if (proxyFallbackTimer !== null) return;
 		warmScrubProxyFallback();
 		invalidateScrubFallbacks(item.mediaId);
 		const generation = ++proxyFallbackGeneration;
-		if (proxyFallbackTimer !== null) clearTimeout(proxyFallbackTimer);
 		proxyFallbackTimer = setTimeout(() => {
 			proxyFallbackTimer = null;
 			if (generation !== proxyFallbackGeneration || !mediaElement?.seeking) return;
-			void cachedSeekFallback(timestampSeconds)
+			void cachedSeekFallback(proxyFallbackTarget)
 				.then((bitmap) => {
 					if (bitmap)
 						presentSeekFallback(bitmap, generation, () => mediaElement?.seeking === true, 'seek');
@@ -660,7 +668,9 @@
 			1,
 			Math.round(resolved.textLayoutSize?.height ?? transform.height ?? canvasHeight)
 		);
+		if (resolved.type !== 'shape') requestTextFonts(resolved);
 		const rasterKey = JSON.stringify([
+			resolved.type !== 'shape' ? textFontRevision() : 0,
 			resolved.type,
 			resolved.text,
 			resolved.textSpans,
@@ -773,9 +783,12 @@
 	$effect(() => {
 		const video = mediaElement;
 		if (!video || item.type !== 'video') return;
+		// Playback drift correction coalesces seeks; paused seeks (scrub, skim,
+		// stepping) keep one seek in flight and always land on the latest frame.
 		const videoScheduler = new SeekScheduler((target) => {
 			video.currentTime = target;
 		});
+		const scrubber = createVideoScrubber(video);
 		const audio = usesSeparateProxyAudio && !usesProcessedAudio ? proxyAudioElement : null;
 		if (usesProcessedAudio && proxyAudioElement && !proxyAudioElement.paused)
 			proxyAudioElement.pause();
@@ -850,11 +863,15 @@
 			} else {
 				reversePrepared = null;
 			}
+			if (editorSession.isPlaying) scrubber.cancel();
 			if (!holdVideo && !skipReverseSeek) {
-				if (seekDriftExceeded(video.currentTime, sourceTime, driftThreshold)) {
-					videoScheduler.request(sourceTime);
-					scheduleSeekFallback(originalSourceTime);
+				const drifted = seekDriftExceeded(video.currentTime, sourceTime, driftThreshold);
+				if (editorSession.isPlaying) {
+					if (drifted) videoScheduler.request(sourceTime);
+				} else if (drifted || scrubber.pending) {
+					scrubber.seek(sourceTime);
 				}
+				if (drifted) scheduleSeekFallback(originalSourceTime);
 			}
 			video.playbackRate = combinedRate;
 			if (audio) {
@@ -893,6 +910,7 @@
 			offRate();
 			if (syncVideoFrame === sync) syncVideoFrame = null;
 			videoScheduler.detach();
+			scrubber.destroy();
 			audioScheduler?.detach();
 		};
 	});
@@ -1370,6 +1388,10 @@
 		if (!scopeCaptureDue(lastScopeAt, now, playing)) return;
 		lastScopeAt = now;
 		const { width, height } = resolveScopeSampleSize(playing);
+		if (scopeSamples.gpuReader) {
+			scopeSamples.publishBitmap(item.id, source, width, height);
+			return;
+		}
 		const canvas = new OffscreenCanvas(width, height);
 		const context = canvas.getContext('2d');
 		if (!context) return;

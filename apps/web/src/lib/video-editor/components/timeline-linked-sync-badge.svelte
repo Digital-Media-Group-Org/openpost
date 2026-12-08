@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { m } from '$lib/paraglide/messages';
+	import { m } from '#lib/paraglide/messages.js';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
 	import {
 		formatLinkedSyncOffset,
 		linkedSyncBadgeMinimumWidth
-	} from '$lib/video-editor/timeline/linked-sync-display';
+	} from '#lib/video-editor/timeline/linked-sync-display.ts';
 
 	let {
 		offsetFrames,
@@ -17,13 +18,16 @@
 </script>
 
 {#if clipWidthPx >= minimumWidth}
-	<span
-		role="img"
-		class="relative z-10 mr-1 shrink-0 rounded bg-amber-950/80 px-1 py-0.5 font-mono text-[8px] font-semibold text-amber-100 ring-1 ring-amber-400/45"
-		title={description}
-		aria-label={description}
-		data-linked-sync-offset={offsetFrames}
-	>
-		{label}
-	</span>
+	<Tip label={description} side="top">
+		{#snippet trigger(props)}
+			<span
+				{...props}
+				role="img"
+				class="relative z-10 me-1 shrink-0 rounded bg-[var(--video-editor-warning)] px-1 py-0.5 font-mono text-[8px] font-semibold text-[var(--video-editor-warning-text)] ring-1 ring-[var(--video-editor-shadow)]"
+				aria-label={description}
+			>
+				{label}
+			</span>
+		{/snippet}
+	</Tip>
 {/if}

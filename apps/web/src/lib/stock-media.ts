@@ -1,9 +1,9 @@
-import { client } from '$lib/api/client';
-import type { components } from '$lib/api/types';
+import { client } from '#lib/api/client.ts';
+import type { components } from '#lib/api/types.js';
 import { stockProvidersQueryOptions, stockSearchQueryOptions } from '@openpost/query-catalog';
-import { mediaQueryAPI } from '$lib/query/media';
-import { queryClient } from '$lib/query/client';
-import type { MediaAttribution } from '$lib/video-editor/media/types';
+import { mediaQueryAPI } from '#lib/query/media.ts';
+import { queryClient } from '#lib/query/client.ts';
+import type { MediaAttribution } from '@openpost/editor-shared/media';
 
 export type StockProvider = components['schemas']['StockProviderResponse'];
 export type StockSearchPage = components['schemas']['SearchPage'];
@@ -21,7 +21,7 @@ export interface StockMediaProvenance {
 	attribution_text: string;
 }
 
-export const MAX_STOCK_PHOTO_BYTES = 100 * 1024 * 1024;
+const MAX_STOCK_PHOTO_BYTES = 100 * 1024 * 1024;
 export const MAX_STOCK_VIDEO_BYTES = 512 * 1024 * 1024;
 
 export class StockMediaDownloadError extends Error {

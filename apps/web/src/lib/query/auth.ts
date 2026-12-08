@@ -4,7 +4,8 @@ import {
 	passwordChangeCachePlan,
 	type AuthQueryAPI
 } from '@openpost/query-catalog';
-import { client } from '$lib/api/client';
+import { client } from '#lib/api/client.ts';
+import * as m from '#lib/paraglide/messages.js';
 import { executeQueryCachePlan } from './cache-plan';
 import { queryGET } from './transport';
 
@@ -15,7 +16,7 @@ export function createAuthQueryAPI(transport: QueryTransport): AuthQueryAPI {
 		async getAuthConfiguration(signal) {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Unable to load authentication settings',
+				fallback: m.auth_config_load_failed(),
 				request: (requestSignal) => transport.GET('/auth/config', { signal: requestSignal })
 			});
 			return data;
@@ -23,7 +24,7 @@ export function createAuthQueryAPI(transport: QueryTransport): AuthQueryAPI {
 		async listOIDCProviders(signal) {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Unable to load sign-in providers',
+				fallback: m.load_failed_security(),
 				request: (requestSignal) => transport.GET('/auth/oidc/providers', { signal: requestSignal })
 			});
 			return data;
@@ -31,7 +32,7 @@ export function createAuthQueryAPI(transport: QueryTransport): AuthQueryAPI {
 		async getSecurityStatus(signal) {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Unable to load security settings',
+				fallback: m.load_failed_security(),
 				request: (requestSignal) => transport.GET('/auth/security', { signal: requestSignal })
 			});
 			return data;
@@ -39,7 +40,7 @@ export function createAuthQueryAPI(transport: QueryTransport): AuthQueryAPI {
 		async listOIDCIdentities(signal) {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Unable to load linked identities',
+				fallback: m.load_failed_security(),
 				request: (requestSignal) =>
 					transport.GET('/auth/oidc/identities', { signal: requestSignal })
 			});
@@ -48,7 +49,7 @@ export function createAuthQueryAPI(transport: QueryTransport): AuthQueryAPI {
 		async listLinkableOIDCProviders(signal) {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Unable to load identity providers',
+				fallback: m.load_failed_sso(),
 				request: (requestSignal) =>
 					transport.GET('/auth/oidc/link-providers', { signal: requestSignal })
 			});
@@ -57,7 +58,7 @@ export function createAuthQueryAPI(transport: QueryTransport): AuthQueryAPI {
 		async getEmailChangeStatus(signal) {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Unable to load pending email change',
+				fallback: m.load_failed_security(),
 				request: (requestSignal) => transport.GET('/auth/email-change', { signal: requestSignal })
 			});
 			return data;
@@ -65,7 +66,7 @@ export function createAuthQueryAPI(transport: QueryTransport): AuthQueryAPI {
 		async listAuthSessions(signal) {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Unable to load sessions',
+				fallback: m.load_failed_security(),
 				request: (requestSignal) => transport.GET('/auth/sessions', { signal: requestSignal })
 			});
 			return data ?? [];

@@ -40,49 +40,33 @@
 		return next;
 	}
 
-	import { nextKeyboardFrame } from '$lib/video-editor/timeline/keyboard-frame';
+	import { nextKeyboardFrame } from '#lib/video-editor/timeline/keyboard-frame.ts';
 </script>
 
 <script lang="ts">
-	import { videoLibrary } from '../library/library-store.svelte';
-	import { applyLibraryEntry } from '../library/apply';
-	import { addTimer } from '../timers/actions';
-	import { onDestroy, onMount } from 'svelte';
-	import { m } from '$lib/paraglide/messages';
-	import ColorPicker from '$lib/components/color-picker.svelte';
-	import { editorSession } from '$lib/video-editor/editor.svelte';
-	import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
+	import { LazyPanel } from '#lib/components/editor-density/index.ts';
+	import { onDestroy, onMount, untrack } from 'svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import ColorPicker from '#lib/components/color-picker.svelte';
+	import { editorSession } from '#lib/video-editor/editor.svelte.ts';
+	import { editorSelection } from '#lib/video-editor/editor-selection.svelte.ts';
+	import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
+	import { playhead } from '#lib/video-editor/preview/playhead.svelte.ts';
 	import {
 		addMarker,
-		addShapeItem,
-		addTextItemAtFrame,
-		addTextTemplateItem,
 		canCloseAllGapsOnTrack,
 		canCloseGapAtPosition,
 		closeAllGapsOnTrack,
 		closeGapAtPosition,
 		setCurrentFrame,
-		splitItemsAtFrame,
-		joinItems,
-		linkItems,
-		unlinkItems
-	} from '$lib/video-editor/timeline/actions/items';
-	import {
-		clearGeneratedItemDragData,
-		getGeneratedItemDragData,
-		type GeneratedItemDragData
-	} from '$lib/video-editor/timeline/generated-item-drag';
-	import { localizedTextStylePresetCopy } from '$lib/video-editor/typography/text-style-preset-copy';
-	import { addBackgroundItem } from '$lib/video-editor/timeline/actions/backgrounds';
-	import { trackRangeIsOpen } from '$lib/video-editor/timeline/track-occupancy';
-	import { findTrackGapAtFrame } from '$lib/video-editor/timeline/gap-closing';
+		splitItemsAtFrame
+	} from '#lib/video-editor/timeline/actions/items.ts';
+	import { findTrackGapAtFrame } from '#lib/video-editor/timeline/gap-closing.ts';
 	import {
 		DEFAULT_MARKER_COLOR,
-		MARKER_PRESET_COLORS,
-		markerAfter,
-		markerBefore
-	} from '$lib/video-editor/timeline/markers';
-	import { shuttleScrubResume } from '$lib/video-editor/preview/shuttle-scrub-resume.svelte';
+		MARKER_PRESET_COLORS
+	} from '#lib/video-editor/timeline/markers.ts';
+	import { shuttleScrubResume } from '#lib/video-editor/preview/shuttle-scrub-resume.svelte.ts';
 	import {
 		TIMELINE_ZOOM_STEP,
 		anchoredTimelineScrollLeft,
@@ -95,47 +79,25 @@
 		timelineZoomToFit,
 		timelineZoomToSlider,
 		type TimelineZoomAnchor
-	} from '$lib/video-editor/timeline/zoom';
-	import { TIMELINE_WAVEFORM_HEIGHT } from '$lib/video-editor/timeline/waveform-render-window';
-	import {
-		AUDIO_VOLUME_DB_MAX,
-		AUDIO_VOLUME_DB_MIN,
-		audioVolumeLinePercent,
-		audioVolumeWaveformScale,
-		formatAudioVolumeDb
-	} from '$lib/video-editor/timeline/audio-volume-line';
-	import FilmstripTile from './filmstrip-tile.svelte';
-	import MarkerListPopover from './marker-list-popover.svelte';
-	import TimelineFadeHandles from './timeline-fade-handles.svelte';
-	import { editorSettings } from '$lib/video-editor/settings/editor-settings.svelte';
-	import { emitEditorSound } from '$lib/video-editor/sounds/editor-sounds';
-	import { keyboardShortcuts } from '$lib/video-editor/settings/keyboard-shortcuts.svelte';
-	import { autoKeyframeStore } from '$lib/video-editor/timeline/stores/auto-keyframe-store.svelte';
-	import {
-		createShortcutMatcher,
-		formatShortcutBinding,
-		type EditorShortcutId
-	} from '$lib/video-editor/settings/keyboard-shortcuts';
-	import { type KeyframeEditorMode } from '$lib/video-editor/timeline/keyframe-shortcuts';
-	import TimelineKeyframesPanel from './timeline-keyframes-panel.svelte';
-	import { isAnimatedImageMedia } from '$lib/video-editor/media/animated-image-plan';
-	import {
-		FILMSTRIP_OVERSCAN_PX,
-		FILMSTRIP_TILE_WIDTH_PX,
-		TimelineMediaTiles
-	} from './timeline-media-tiles.svelte';
+	} from '#lib/video-editor/timeline/zoom.ts';
+	import { editorSettings } from '#lib/video-editor/settings/editor-settings.svelte.ts';
+	import { emitEditorSound } from '#lib/video-editor/sounds/editor-sounds.ts';
+	import { keyboardShortcuts } from '#lib/video-editor/settings/keyboard-shortcuts.svelte.ts';
+	import { keyframeSheet } from '#lib/video-editor/timeline/stores/keyframe-sheet-store.svelte.ts';
+	import { formatShortcutBinding, type EditorShortcutId } from '@openpost/editor-shared/settings';
+	import { editorCommands } from '#lib/video-editor/commands/registry.ts';
+	import { defineEditorCommand } from '#lib/video-editor/commands/types.ts';
+	import { shortcutCommandLabels } from '#lib/video-editor/commands/shortcut-labels.ts';
+	import { FILMSTRIP_OVERSCAN_PX, TimelineMediaTiles } from './timeline-media-tiles.svelte';
 	import { TimelineMarkerControls } from './timeline-markers.svelte';
 	import { TimelineAudioVolume } from './timeline-audio-volume.svelte';
-	import { mediaPool } from '$lib/video-editor/media/pool.svelte';
-	import { getTextItemPlainText } from '$lib/video-editor/typography/text-item-spans';
-	import { hasColorGrade } from '$lib/video-editor/effects/color-grade';
-	import { colorPreviewStore } from '$lib/video-editor/effects/color-preview-store.svelte';
-	import { createTimelineAudioSkimController } from '$lib/video-editor/audio/audio-skim-controller.svelte';
-	import { previewPlaybackSettings } from '$lib/video-editor/preview/playback-settings.svelte';
+	import { mediaPool } from '#lib/video-editor/media/pool.svelte.ts';
+	import { keyframeFramesForItem } from '#lib/video-editor/timeline/actions/keyframe-cuts.ts';
+	import { createTimelineAudioSkimController } from '#lib/video-editor/audio/audio-skim-controller.svelte.ts';
 	import {
 		formatTimelinePreviewTimecode,
 		timelinePreviewScrub
-	} from '$lib/video-editor/preview/timeline-preview-scrub';
+	} from '#lib/video-editor/preview/timeline-preview-scrub.ts';
 	import {
 		MAX_TRACK_HEIGHT,
 		MIN_TRACK_HEIGHT,
@@ -145,31 +107,25 @@
 		resetTrackHeightsInList,
 		resizeAllTracksInList,
 		resizeTrackInList
-	} from '$lib/video-editor/timeline/track-resize';
-	import { Slider } from '$lib/components/ui/slider';
-	import { Input } from '$lib/components/ui/input';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import { keyframeClearOptions } from '$lib/video-editor/timeline/actions/keyframes';
-	import type { KeyframeClearProperty } from '$lib/video-editor/timeline/actions/keyframes';
+	} from '#lib/video-editor/timeline/track-resize.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import { keyframeClearOptions } from '#lib/video-editor/timeline/actions/keyframes.ts';
+	import type { KeyframeClearProperty } from '#lib/video-editor/timeline/actions/keyframes.ts';
 	import type {
 		KeyframeProperty,
 		TimelineItem,
-		TimelineMarker,
+		TimelineTrack,
 		TimelineTransition
-	} from '$lib/video-editor/project/types';
-	import { getAnimatablePropertiesForItem } from '$lib/video-editor/timeline/animated-properties';
-	import { editorPropertyLabel } from '$lib/video-editor/timeline/keyframe-editor';
-	import { pathVertexSelectionStore } from '$lib/video-editor/timeline/stores/path-vertex-selection-store.svelte';
-	import { visiblePathVertexProperties } from '$lib/video-editor/timeline/path-vertex-visibility';
-	import { effectPropertyLabel } from '$lib/video-editor/effects/effect-keyframes';
-	import {
-		canJoinMultipleItems,
-		joinableItemNeighbors
-	} from '$lib/video-editor/timeline/join-items';
+	} from '#lib/video-editor/project/types.ts';
+	import { getAnimatablePropertiesForItem } from '#lib/video-editor/timeline/animated-properties.ts';
+	import { editorPropertyLabel } from '#lib/video-editor/timeline/keyframe-editor.ts';
+	import { pathVertexSelectionStore } from '#lib/video-editor/timeline/stores/path-vertex-selection-store.svelte.ts';
+	import { visiblePathVertexProperties } from '#lib/video-editor/timeline/path-vertex-visibility.ts';
+	import { effectPropertyLabel } from '#lib/video-editor/effects/effect-keyframes.ts';
+	import { canJoinMultipleItems } from '#lib/video-editor/timeline/join-items.ts';
 	import {
 		isRateStretchableType,
-		planCanvasNudge,
 		planLinkedMoveGesture,
 		planLinkedSlipGesture,
 		planRateStretchGesture,
@@ -177,24 +133,25 @@
 		planRollingTrimGesture,
 		planSlideGesture,
 		planTrimGesture
-	} from '$lib/video-editor/timeline/edit-gesture';
+	} from '#lib/video-editor/timeline/edit-gesture.ts';
 	import {
 		buildBaselineMap,
 		editPreviewStore
-	} from '$lib/video-editor/preview/edit-preview-store.svelte';
+	} from '#lib/video-editor/preview/edit-preview-store.svelte.ts';
 	import {
 		buildSnapTargets,
 		calculateAdaptiveSnapThreshold,
 		calculateMoveSnap,
 		timelineNavigationSnapPoints,
 		type SnapTarget
-	} from '$lib/video-editor/timeline/snapping';
+	} from '#lib/video-editor/timeline/snapping.ts';
 	import {
 		createTrackPushGesturePlan,
 		resolveTrackPush,
 		trackPushGapBefore,
+		trackPushGapsByItemId,
 		type TrackPushGesturePlan
-	} from '$lib/video-editor/timeline/track-push';
+	} from '#lib/video-editor/timeline/track-push.ts';
 	import {
 		DENSE_TIMELINE_TRACK_ITEM_THRESHOLD,
 		buildTimelineDensityBuckets,
@@ -204,239 +161,113 @@
 		timelineCullRange,
 		type TimelineItemRangeIndex,
 		type TimelineTrackRenderPlan
-	} from '$lib/video-editor/timeline/timeline-viewport';
+	} from '#lib/video-editor/timeline/timeline-viewport.ts';
 	import {
 		captureSnapshot,
 		restoreSnapshot,
 		snapshotsEqual
-	} from '$lib/video-editor/timeline/commands/snapshot.svelte';
-	import { commandHistory } from '$lib/video-editor/timeline/commands/command-store.svelte';
-	import { itemClipboardStore } from '$lib/video-editor/timeline/stores/item-clipboard-store.svelte';
-	import type { TimelineSnapshot } from '$lib/video-editor/timeline/commands/types';
+	} from '#lib/video-editor/timeline/commands/snapshot.svelte.ts';
+	import { commandHistory } from '#lib/video-editor/timeline/commands/command-store.svelte.ts';
+	import { itemClipboardStore } from '#lib/video-editor/timeline/stores/item-clipboard-store.svelte.ts';
+	import type { TimelineSnapshot } from '#lib/video-editor/timeline/commands/types.ts';
 	import {
-		addTransition,
 		pruneInvalidTransitions,
 		pruneOrphanedTransitions,
 		removeTransition,
 		transitionsStore,
-		updateTransition,
-		updateTransitionPresentation
-	} from '$lib/video-editor/timeline/actions/transitions.svelte';
-	import {
-		buildInsertedGapPreviewUpdatesForSyncLockedTracks,
-		buildRemovedIntervalPreviewUpdatesForSyncLockedTracks,
-		propagateInsertedGapToSyncLockedTracks,
-		propagateRemovedIntervalsToSyncLockedTracks,
-		type SyncLockPreviewUpdate
-	} from '$lib/video-editor/timeline/actions/sync-lock-ripple';
+		updateTransition
+	} from '#lib/video-editor/timeline/actions/transitions.svelte.ts';
 	import {
 		getMaxTransitionDuration,
 		resolveTransitionWindow
-	} from '$lib/video-editor/timeline/transition-planner';
-	import { localizedTransitionLabel } from '$lib/video-editor/transitions/labels';
+	} from '#lib/video-editor/timeline/transition-planner.ts';
+	import { localizedTransitionLabel } from '#lib/video-editor/transitions/labels.ts';
 	import {
-		addTrack,
-		createTrackGroup,
-		canCreateTrackGroup,
 		moveTrack,
-		renameTrack,
 		removeTrackGroupWithContents,
 		removeEmptyTracks,
-		removeTrack,
-		toggleTrackLock,
-		toggleTrackMute,
-		toggleTrackSolo,
-		toggleTrackSyncLock,
-		toggleTrackVisibility,
+		canCreateTrackGroup,
 		toggleTrackGroupCollapsed,
-		ungroupTracks,
-		type TrackKind
-	} from '$lib/video-editor/timeline/actions/tracks';
-	import { emptyTrackIdsForRemoval } from '$lib/video-editor/timeline/track-removal';
+		ungroupTracks
+	} from '#lib/video-editor/timeline/actions/tracks.ts';
+	import { emptyTrackIdsForRemoval } from '#lib/video-editor/timeline/track-removal.ts';
 	import {
 		effectiveMediaTracks,
 		effectiveTrackState,
 		isTrackEffectivelyLocked,
 		isTrackGroup,
 		mediaTracks,
+		trackBadges,
 		trackChildren,
 		visibleTrackRows
-	} from '$lib/video-editor/timeline/utils/track-groups';
+	} from '#lib/video-editor/timeline/utils/track-groups.ts';
 	import TimelineTrackHeader from './timeline-track-header.svelte';
+	import TimelineToolbar from './timeline-toolbar.svelte';
+	import TimelineClip, { type ClipDragKind, type ClipTrimContext } from './timeline-clip.svelte';
+	import {
+		timelineTool,
+		type TimelineTool
+	} from '#lib/video-editor/timeline/stores/timeline-tool-store.svelte.ts';
+	import { trackTargets } from '#lib/video-editor/timeline/stores/track-target-store.svelte.ts';
+	import { trackClipCount } from '#lib/video-editor/commands/track-commands.ts';
 	import { createTrackReorder } from './timeline-track-reorder.svelte';
+	import { createTimelineDropTargets } from './timeline-drop-targets.svelte';
+	import TimelineTrackDropPreviews from './timeline-track-drop-previews.svelte';
+	import TimelineItemContextMenu from './timeline-item-context-menu.svelte';
 	import TimelineDensityOverview from './timeline-density-overview.svelte';
 	import TimelineNavigator from './timeline-navigator.svelte';
 	import AudioMixerPanel from './audio-mixer-panel.svelte';
-	import PanelResizeHandle from '$lib/components/panel-resize-handle.svelte';
-	import BeatDetectionPanel from '$lib/video-editor/audio/beat-detection/beat-detection-panel.svelte';
-	import DestructiveConfirmDialog from '$lib/components/destructive-confirm-dialog.svelte';
+	import PanelResizeHandle from '#lib/components/panel-resize-handle.svelte';
+	import DestructiveConfirmDialog from '#lib/components/destructive-confirm-dialog.svelte';
 	import BentoLayoutDialog from './bento-layout-dialog.svelte';
 	import ClearKeyframesDialog from './clear-keyframes-dialog.svelte';
-	import { eligibleBentoItemIds } from '$lib/video-editor/timeline/actions/bento-layout';
+	import { eligibleBentoItemIds } from '#lib/video-editor/timeline/actions/bento-layout.ts';
 	import TimelineVoiceoverOverlay from './timeline-voiceover-overlay.svelte';
 	import {
 		canLinkSelection,
 		expandSelectionWithLinkedItems,
-		getLinkedSyncOffsetFrames,
-		getSynchronizedLinkedItems
-	} from '$lib/video-editor/timeline/utils/linked-items';
-	import TimelineLinkedSyncBadge from './timeline-linked-sync-badge.svelte';
-	import { canDetachAudio, detachAudio } from '../timeline/actions/detach-audio';
-	import { formatLinkedSyncOffset } from '$lib/video-editor/timeline/linked-sync-display';
-	import { updateTimelineItemSelection } from '$lib/video-editor/timeline/selection';
-	import {
-		areItemIdListsEqual,
-		clearEffectDragData,
-		getEffectDragData,
-		isDragPointInsideElement,
-		resolveEffectDropTargetIds,
-		type EffectDragData
-	} from '$lib/video-editor/timeline/effect-drop';
-	import {
-		clearTransitionDragData,
-		getTransitionDragData,
-		resolveTransitionDropTarget,
-		type TransitionDropTarget
-	} from '$lib/video-editor/timeline/transition-drop';
-	import {
-		addAdjustmentLayerWithEffects,
-		addEffectTemplates
-	} from '$lib/video-editor/timeline/actions/effects';
+		getLinkedSyncOffsetsById,
+		getSynchronizedLinkedSelection
+	} from '#lib/video-editor/timeline/utils/linked-items.ts';
+	import { formatLinkedSyncOffset } from '#lib/video-editor/timeline/linked-sync-display.ts';
+	import { updateTimelineItemSelection } from '#lib/video-editor/timeline/selection.ts';
+	import { clearEffectDragData } from '#lib/video-editor/timeline/effect-drop.ts';
 	import {
 		consolidateCaptionItems,
 		type CaptionConsolidationOptions
-	} from '$lib/video-editor/timeline/actions/captions';
-	import {
-		clearSceneDragData,
-		getSceneDragData
-	} from '$lib/video-editor/media/scene-search/scene-drag';
-	import { insertSceneAtFrame } from '$lib/video-editor/media/scene-search/scene-insert';
-	import {
-		clearActiveMediaDrag,
-		getMediaDragData,
-		type MediaDragData
-	} from '$lib/video-editor/media/media-drag';
-	import { mediaPlacement } from '$lib/video-editor/media/media-placement.svelte';
-	import {
-		clearStickerDragData,
-		getActiveStickerForDrag,
-		getStickerDragData
-	} from '$lib/video-editor/stickers/sticker-drag';
-	import {
-		fluentEmojiAttribution,
-		fluentEmojiStickerFile,
-		loadFluentEmojiCatalog
-	} from '$lib/video-editor/stickers/fluent-emoji';
-	import { commitImportedAsset } from '$lib/video-editor/media/commit-imported-asset';
-	import {
-		clearStockDragData,
-		getActiveStockAsset,
-		getStockDragData,
-		type StockDragData
-	} from '$lib/video-editor/media/stock-drag';
-	import { downloadStockAsset, resolveStockAsset, stockAssetAttribution } from '$lib/stock-media';
-	import {
-		clearLottieDragData,
-		getActiveLottieAnimation,
-		getLottieDragData,
-		type LottieDragData
-	} from '$lib/video-editor/lottie/lottie-drag';
-	import {
-		LOTTIEFILES_LICENSE,
-		LOTTIEFILES_LICENSE_URL,
-		lottieFilesAttribution
-	} from '$lib/video-editor/lottie/lottiefiles-api';
-	import { importRemoteLottie } from '$lib/video-editor/media/import.svelte';
-	import {
-		evaluateExactMediaPlacement,
-		mediaDropAutoScrollDelta,
-		mediaDurationInFrames,
-		mediaTimelineKind,
-		planExactSequencePlacement,
-		type MediaDropRejection
-	} from '$lib/video-editor/media/media-drop-placement';
-	import { insertMediaAtFrame } from '$lib/video-editor/timeline/actions/insert-media';
-	import { sequenceStore } from '$lib/video-editor/sequences/sequence-store.svelte';
-	import { nestSequenceOnExactTracks } from '$lib/video-editor/sequences/sequence-actions';
-	import { wouldCreateCompositionCycle } from '$lib/video-editor/sequences/composition-graph';
-	import { Button } from '$lib/components/ui/button';
-	import * as ContextMenu from '$lib/components/ui/context-menu';
-	import { ThemeIcon, ProtectedIcon } from '$lib/themes/icons';
-	import type { SceneScanMode } from '$lib/video-editor/media/scene-scan';
-	import { canExtractEmbeddedSubtitles } from '$lib/video-editor/media/embedded-subtitle-service';
-	import type { ProjectAssetImporter } from '$lib/video-editor/media/types';
-	import { showToast } from '$lib/toast';
-
+	} from '#lib/video-editor/timeline/actions/captions.ts';
+	import { clearActiveMediaDrag } from '#lib/video-editor/media/media-drag.ts';
+	import { mediaPlacement } from '#lib/video-editor/media/media-placement.svelte.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import * as ContextMenu from '#lib/components/ui/context-menu/index.ts';
+	import { ThemeIcon, ProtectedIcon } from '#lib/themes/icons/index.ts';
+	import type { ProjectAssetImporter } from '@openpost/editor-shared/media';
+	import { showToast } from '#lib/toast.ts';
 	let {
 		onedit,
 		ontransitionbreak = () => {},
-		onopencomposition = () => {},
-		onfreezeframe = () => {},
-		onreverseitems = () => {},
-		onsplitscenes = () => {},
-		ontranscribecaptions = () => {},
-		onaicaptions = () => {},
-		onextractsubtitles = () => {},
-		onopenspeechcleanup = () => {},
-		oncreatevoice = () => {},
-		oncreatecompound = () => {},
-		ondissolvecompound = () => {},
-		oncopygrade = () => {},
-		onpastegrade = () => {},
-		oncopyselection = () => false,
-		oncutselection = () => false,
-		onpasteat = () => false,
-		onsplitselection = () => {},
-		ondeleteselection = () => {},
-		onrippledeleteselection = () => {},
 		onmixerlayoutchange = () => {},
 		mixerMaximum = 420,
 		freezeFramePending = false,
 		sceneScanPending = false,
 		transcriptionPendingItemIds = [],
-		aiCaptionPendingItemIds = [],
 		canvasWidth = 1920,
 		canvasHeight = 1080,
 		projectId = null,
-		importProjectAsset,
-		selectedItemId = $bindable(null),
-		selectedItemIds = $bindable([]),
-		selectedTransitionId = $bindable(null)
+		importProjectAsset
 	}: {
 		onedit: () => void;
 		ontransitionbreak?: (count: number) => void;
-		onopencomposition?: (compositionId: string) => void;
-		onfreezeframe?: (itemId: string) => void;
-		onreverseitems?: (itemIds: string[], isReversed: boolean) => void;
-		onsplitscenes?: (itemId: string, mode: SceneScanMode) => void;
-		ontranscribecaptions?: (itemId: string) => void;
-		onaicaptions?: (itemId: string) => void;
-		onextractsubtitles?: (itemId: string) => void;
-		onopenspeechcleanup?: (mode: 'fillers' | 'silence', itemIds: string[]) => void;
-		oncreatevoice?: (itemId: string, text: string) => void;
-		oncreatecompound?: (itemIds: string[]) => void;
-		ondissolvecompound?: (itemId: string) => void;
-		oncopygrade?: (itemId: string) => void;
-		onpastegrade?: (itemIds: string[]) => void;
-		oncopyselection?: () => boolean;
-		oncutselection?: () => boolean;
-		onpasteat?: (frame: number, trackId: string | null) => boolean;
-		onsplitselection?: () => void;
-		ondeleteselection?: () => void;
-		onrippledeleteselection?: () => void;
 		onmixerlayoutchange?: (open: boolean, height: number) => void;
 		mixerMaximum?: number;
 		freezeFramePending?: boolean;
 		sceneScanPending?: boolean;
 		transcriptionPendingItemIds?: readonly string[];
-		aiCaptionPendingItemIds?: readonly string[];
 		canvasWidth?: number;
 		canvasHeight?: number;
 		projectId?: string | null;
 		importProjectAsset?: ProjectAssetImporter;
-		selectedItemId?: string | null;
-		selectedItemIds?: string[];
-		selectedTransitionId?: string | null;
 	} = $props();
 	let scrollContainer = $state<HTMLDivElement | null>(null);
 	const trackReorder = createTrackReorder(
@@ -445,21 +276,29 @@
 	);
 	let timelineViewport = $state({ scrollLeft: 0, width: 0 });
 	let timelineViewportAnimationFrame: number | null = null;
-	let visibleTimelineItemIds = $state<Set<string>>(new Set());
+	let visibleTimelineItemIds = $state.raw<Set<string>>(new Set());
+	let hiddenTimelineItemIds: string[] = [];
+
+	/** Batch clip unmounts (zoom out, scroll) into one visibility update. */
+	function forgetVisibleTimelineItem(itemId: string): void {
+		if (hiddenTimelineItemIds.length === 0) {
+			queueMicrotask(() => {
+				const ids = hiddenTimelineItemIds;
+				hiddenTimelineItemIds = [];
+				if (!ids.some((id) => visibleTimelineItemIds.has(id))) return;
+				const next = new Set(visibleTimelineItemIds);
+				for (const id of ids) next.delete(id);
+				visibleTimelineItemIds = next;
+			});
+		}
+		hiddenTimelineItemIds.push(itemId);
+	}
 	let timelineItemObserver: IntersectionObserver | null = null;
-	let selectedTrackIds = $state<string[]>([]);
-	const replacesGroupNames = $derived(
-		timelineStore.tracks.some((track) => {
-			if (!track.isGroup) return false;
-			const children = trackChildren(timelineStore.tracks, track.id);
-			return children.length > 0 && children.every((child) => selectedTrackIds.includes(child.id));
-		})
-	);
+	let selectedTrackIds = $state.raw<string[]>([]);
 	type TimelineContextTarget =
 		| { kind: 'items'; itemIds: string[]; primaryId: string }
 		| { kind: 'transition'; transitionId: string }
 		| { kind: 'marker'; markerId: string }
-		| { kind: 'track'; trackId: string }
 		| { kind: 'space'; frame: number; trackId: string | null };
 	let timelineContextTarget = $state<TimelineContextTarget | null>(null);
 	let deleteGroupTarget = $state<{
@@ -469,27 +308,17 @@
 	} | null>(null);
 	let deleteGroupDialogOpen = $state(false);
 	let bentoLayoutOpen = $state(false);
+	let repeatOpen = $state(false);
 	let clearKeyframesDialogOpen = $state(false);
 	let mixerOpen = $state(false);
 	let mixerHeight = $state(editorSettings.audioMixerHeight);
-	let beatPanelOpen = $state(false);
-	let keyframesOpen = $state(false);
-	let keyframesPanel = $state<{
-		addKeyframeAtPlayhead: (property: KeyframeProperty) => void;
-		handleKeyframeEditorShortcut: (
-			event: KeyboardEvent,
-			matches: (...ids: EditorShortcutId[]) => boolean
-		) => boolean;
-		fitActiveKeyframeView: () => void;
-		setPendingKeyframeProperty: (value: string) => void;
-		setKeyframeEditorMode: (value: string) => void;
-	}>();
+	let panelHeight = $state(0);
 	let lastTimelinePointerScreenX: number | null = null;
 	let queuedTimelineZoom: { level: number; scrollLeft: number } | null = null;
 	let timelineZoomAnimationFrame: number | null = null;
 	let hoverPreviewAnimationFrame: number | null = null;
 	let pendingHoverPreviewClientX: number | null = null;
-	const TRACK_HEADER_WIDTH = 180;
+	const TRACK_HEADER_WIDTH = 168;
 	const audioSkimController = createTimelineAudioSkimController();
 	const tiles = new TimelineMediaTiles({
 		viewport: () => timelineViewport,
@@ -501,9 +330,9 @@
 	});
 	const markers = new TimelineMarkerControls({
 		onClearSelection: () => {
-			selectedItemId = null;
-			selectedItemIds = [];
-			selectedTransitionId = null;
+			editorSelection.itemId = null;
+			editorSelection.itemIds = [];
+			editorSelection.transitionId = null;
 		},
 		setCurrentFrame: (frame: number) => setCurrentFrame(frame),
 		frameFromClientX: (clientX: number) => frameFromClientX(clientX),
@@ -525,15 +354,7 @@
 
 	function toggleMixer(): void {
 		mixerOpen = !mixerOpen;
-		if (mixerOpen) beatPanelOpen = false;
 		onmixerlayoutchange(mixerOpen, mixerHeight);
-	}
-
-	function toggleBeatPanel(): void {
-		beatPanelOpen = !beatPanelOpen;
-		if (!beatPanelOpen || !mixerOpen) return;
-		mixerOpen = false;
-		onmixerlayoutchange(false, mixerHeight);
 	}
 
 	function resizeMixer(value: number): void {
@@ -570,47 +391,62 @@
 	});
 
 	$effect(() => {
-		if (!selectedItemId) {
-			selectedItemIds = [];
+		if (!editorSelection.itemId) {
+			editorSelection.itemIds = [];
 			return;
 		}
-		if (!selectedItemIds.includes(selectedItemId)) selectedItemIds = [selectedItemId];
+		if (!editorSelection.itemIds.includes(editorSelection.itemId))
+			editorSelection.itemIds = [editorSelection.itemId];
 	});
 
 	$effect(() => {
-		const itemIds = new Set(timelineStore.items.map((item) => item.id));
+		const itemIds = timelineStore.itemById;
 		tiles.pruneWaveformRenderCache(itemIds);
-		const existingIds = selectedItemIds.filter((id) => itemIds.has(id));
-		if (existingIds.length !== selectedItemIds.length) selectedItemIds = existingIds;
-		if (selectedItemId && !itemIds.has(selectedItemId)) {
-			selectedItemId = existingIds.at(-1) ?? null;
+		const existingIds = editorSelection.itemIds.filter((id) => itemIds.has(id));
+		if (existingIds.length !== editorSelection.itemIds.length)
+			editorSelection.itemIds = existingIds;
+		if (editorSelection.itemId && !itemIds.has(editorSelection.itemId)) {
+			editorSelection.itemId = existingIds.at(-1) ?? null;
 		}
 	});
 
 	$effect(() => {
 		if (
-			selectedTransitionId &&
-			!transitionsStore.list.some((transition) => transition.id === selectedTransitionId)
+			editorSelection.transitionId &&
+			!transitionsStore.list.some((transition) => transition.id === editorSelection.transitionId)
 		) {
-			selectedTransitionId = null;
+			editorSelection.transitionId = null;
 		}
 	});
 
 	$effect(() => tiles.syncWaveformDemand());
 
-	type TimelineDragKind =
-		| 'move'
-		| 'track-push'
-		| 'trim-start'
-		| 'trim-end'
-		| 'slip'
-		| 'slide'
-		| 'rate-stretch'
-		| 'rate-stretch-start'
-		| 'rate-stretch-end';
-	type AdvancedEditTool = 'razor' | 'slip' | 'slide' | 'rate-stretch' | 'track-push';
-	let activeEditTool = $state<AdvancedEditTool | null>(null);
+	type TimelineDragKind = ClipDragKind;
+	type AdvancedEditTool = Exclude<TimelineTool, 'select'>;
+	const activeEditTool = $derived<AdvancedEditTool | null>(
+		timelineTool.tool === 'select' ? null : timelineTool.tool
+	);
 	let hoveredTimelineItemId = $state<string | null>(null);
+	/** Smart trim intent or another transient hint for the toolbar chip. */
+	let toolbarHint = $state<string | null>(null);
+	/**
+	 * A move drag draws the selected clips as a ghost offset by pixels and
+	 * commits once on release, so pointer moves never touch the store.
+	 */
+	let moveGhost = $state.raw<{
+		offsets: Map<string, { x: number; y: number }>;
+		trackIds: Set<string>;
+	} | null>(null);
+	let pendingMoves: Array<{ id: string; from: number; trackId?: string }> = [];
+	const trackBadgeById = $derived(trackBadges(timelineStore.tracks));
+	const targetedTrackIds = $derived(
+		new Set(
+			[
+				trackTargets.resolve(timelineStore.tracks, 'video'),
+				trackTargets.resolve(timelineStore.tracks, 'audio')
+			].filter((id): id is string => id !== undefined)
+		)
+	);
 	let drag: null | {
 		kind: TimelineDragKind;
 		id: string;
@@ -634,6 +470,9 @@
 		slideRight: TimelineItem | null;
 		trackPushPlan: TrackPushGesturePlan | null;
 		trackPushDelta: number;
+		/** Track row tops, for drawing a move ghost on another track. */
+		rowTops: Map<string, number>;
+		originalById: Map<string, TimelineItem>;
 		activated: boolean;
 		collapseSelectionOnClick: boolean;
 		latestClientX: number;
@@ -651,8 +490,7 @@
 		}
 		return latest;
 	});
-	let syncLockPreviewById = $state<Record<string, SyncLockPreviewUpdate>>({});
-	let breakingTransitionPreviewIds = $state<string[]>([]);
+	let breakingTransitionPreviewIds = $state.raw<string[]>([]);
 	let transitionResize = $state<{
 		id: string;
 		handle: 'left' | 'right';
@@ -673,134 +511,28 @@
 		basePrimary: string | null;
 		baseTransition: string | null;
 	} | null>(null);
-	let effectDropTargetIds = $state<string[]>([]);
-	let effectDropHoveredItemId = $state<string | null>(null);
-	let effectAdjustmentDropPreview = $state<{
-		trackId: string;
-		from: number;
-		durationInFrames: number;
-		label: string;
-	} | null>(null);
-	let transitionDropPreview = $state<(TransitionDropTarget & { hoveredItemId: string }) | null>(
-		null
-	);
-	let transitionBridgeDropPreviewId = $state<string | null>(null);
-	let sceneDropPreview = $state<{
-		trackId: string | null;
-		from: number;
-		durationInFrames: number;
-		label: string;
-	} | null>(null);
-	let generatedItemDropPreview = $state<{
-		trackId: string;
-		from: number;
-		durationInFrames: number;
-		label: string;
-	} | null>(null);
-	let stickerDropPreview = $state<{
-		trackId: string;
-		from: number;
-		durationInFrames: number;
-		label: string;
-	} | null>(null);
-	let stickerDropPending = $state(false);
-	let stockDropPreview = $state<{
-		trackId: string;
-		from: number;
-		durationInFrames: number;
-		label: string;
-	} | null>(null);
-	let stockDropPending = $state(false);
-	let lottieDropPreview = $state<{
-		trackId: string;
-		from: number;
-		durationInFrames: number;
-		label: string;
-	} | null>(null);
-	let lottieDropPending = $state(false);
-	let mediaDropPreview = $state<{
-		trackId: string;
-		secondaryTrackId: string | null;
-		from: number;
-		durationInFrames: number;
-		label: string;
-		valid: boolean;
-		reason: MediaDropRejection | null;
-		snapTarget: SnapTarget | null;
-	} | null>(null);
 	let rejectedMove = $state(false);
-	let pendingMediaDrop = $state<{
-		clientX: number;
-		trackId: string;
-		payload: MediaDragData;
-	} | null>(null);
-	let activeNativeMediaDrop: {
-		clientX: number;
-		trackId: string;
-		payload: MediaDragData;
-	} | null = null;
-	let mediaDropAnimationFrame: number | null = null;
-	let mediaDropAutoScrollFrame: number | null = null;
-	let mediaDropSnapTargets: SnapTarget[] | null = null;
-	let handledPlacementRequestId = 0;
-	interface SnappedMediaFrame {
-		from: number;
-		snapTarget: SnapTarget | null;
-	}
-
-	$effect(() => {
-		if (
-			effectDropTargetIds.length === 0 &&
-			!effectAdjustmentDropPreview &&
-			!transitionDropPreview &&
-			!transitionBridgeDropPreviewId
-		)
-			return;
-		const clear = () => {
-			clearEffectDropPreview();
-			clearTransitionDropPreview();
-		};
-		window.addEventListener('dragend', clear);
-		window.addEventListener('drop', clear);
-		return () => {
-			window.removeEventListener('dragend', clear);
-			window.removeEventListener('drop', clear);
-		};
-	});
-
-	$effect(() => {
-		if (!mediaDropPreview || mediaPlacement.request) return;
-		const clear = () => {
-			clearMediaDropPreview();
-			clearActiveMediaDrag();
-		};
-		window.addEventListener('dragend', clear);
-		window.addEventListener('drop', clear);
-		return () => {
-			window.removeEventListener('dragend', clear);
-			window.removeEventListener('drop', clear);
-		};
-	});
-
-	$effect(() => {
-		if (!generatedItemDropPreview) return;
-		const clear = () => {
-			generatedItemDropPreview = null;
-			clearGeneratedItemDragData();
-		};
-		window.addEventListener('dragend', clear);
-		window.addEventListener('drop', clear);
-		return () => {
-			window.removeEventListener('dragend', clear);
-			window.removeEventListener('drop', clear);
-		};
-	});
-
-	$effect(() => {
-		const request = mediaPlacement.request;
-		if (!request || request.requestId === handledPlacementRequestId) return;
-		handledPlacementRequestId = request.requestId;
-		beginAccessibleMediaPlacement(request.payload);
+	const drops = createTimelineDropTargets({
+		scrollContainer: () => scrollContainer,
+		headerWidth: TRACK_HEADER_WIDTH,
+		pxToFrame: (px) => pxToFrame(px),
+		zoom: () => zoom,
+		pxPerFrame: () => pxPerFrame,
+		snapTargets: () => snapTargetsFor([]),
+		setActiveSnapTarget: (target) => (activeSnapTarget = target),
+		selectedItemIds: () => editorSelection.itemIds,
+		selectItems: (ids) => {
+			editorSelection.itemId = ids[0] ?? null;
+			editorSelection.itemIds = ids;
+		},
+		selectTransition: (id) => {
+			editorSelection.transitionId = id;
+			editorSelection.itemId = null;
+			editorSelection.itemIds = [];
+		},
+		projectId: () => projectId,
+		importProjectAsset: () => importProjectAsset,
+		onedit: () => onedit()
 	});
 
 	// Reactive filmstrip state per video mediaId; frames stream in from the
@@ -857,9 +589,7 @@
 		return {
 			destroy: () => {
 				timelineItemObserver?.unobserve(node);
-				const next = new Set(visibleTimelineItemIds);
-				next.delete(itemId);
-				visibleTimelineItemIds = next;
+				forgetVisibleTimelineItem(itemId);
 			}
 		};
 	}
@@ -878,6 +608,11 @@
 	const fps = $derived(editorSession.fps);
 	const zoom = $derived(timelineStore.zoomLevel);
 	const pxPerFrame = $derived(timelinePixelsPerFrame(zoom));
+	const playheadX = $derived(timelineX(playhead.frame));
+	const selectedItemIdSet = $derived(new Set(editorSelection.itemIds));
+	const sortedMarkers = $derived(
+		timelineStore.markers.toSorted((left, right) => left.frame - right.frame)
+	);
 	const DRAG_THRESHOLD_PIXELS = 5;
 	const EMPTY_TIMELINE_ITEM_RANGE_INDEX = buildTimelineItemRangeIndex([]);
 	const timelineWidth = $derived(
@@ -892,17 +627,28 @@
 		string,
 		ReturnType<typeof buildTimelineDensityBuckets>
 	> | null = null;
-	let dragPromotedItemIds = $state<string[]>([]);
+	let dragPromotedItemIds = $state.raw<string[]>([]);
+	const EMPTY_TRACK_ITEMS: readonly TimelineItem[] = [];
+	// The store keeps a track's item list identity while its items are
+	// unchanged, so these per-track structures rebuild only for edited tracks.
+	const rangeIndexByList = new WeakMap<readonly TimelineItem[], TimelineItemRangeIndex>();
+	const densityBucketsByIndex = new WeakMap<
+		TimelineItemRangeIndex,
+		ReturnType<typeof buildTimelineDensityBuckets>
+	>();
 	const timelineItemRangeIndexes = $derived.by(() => {
 		if (timelineIndexesFrozen && frozenTimelineItemRangeIndexes) {
 			return frozenTimelineItemRangeIndexes;
 		}
 		const indexes = new Map<string, TimelineItemRangeIndex>();
 		for (const track of mediaTracks(timelineStore.tracks)) {
-			indexes.set(
-				track.id,
-				buildTimelineItemRangeIndex(timelineStore.itemsByTrackId.get(track.id) ?? [])
-			);
+			const list = timelineStore.itemsByTrackId.get(track.id) ?? EMPTY_TRACK_ITEMS;
+			let index = rangeIndexByList.get(list);
+			if (!index) {
+				index = buildTimelineItemRangeIndex(list);
+				rangeIndexByList.set(list, index);
+			}
+			indexes.set(track.id, index);
 		}
 		return indexes;
 	});
@@ -913,7 +659,12 @@
 		const buckets = new Map<string, ReturnType<typeof buildTimelineDensityBuckets>>();
 		for (const [trackId, index] of timelineItemRangeIndexes) {
 			if (index.items.length >= DENSE_TIMELINE_TRACK_ITEM_THRESHOLD) {
-				buckets.set(trackId, buildTimelineDensityBuckets(index.items));
+				let trackBuckets = densityBucketsByIndex.get(index);
+				if (!trackBuckets) {
+					trackBuckets = buildTimelineDensityBuckets(index.items);
+					densityBucketsByIndex.set(index, trackBuckets);
+				}
+				buckets.set(trackId, trackBuckets);
 			}
 		}
 		return buckets;
@@ -956,7 +707,20 @@
 		return byTrackId;
 	});
 
-	function timelineRenderPlan(trackId: string): TimelineTrackRenderPlan {
+	/**
+	 * The selected clip a track keeps mounted while scrolled out of view. Each
+	 * track reads it through its own derived, so a click re-plans only the
+	 * tracks whose selected clip changed.
+	 */
+	function trackPromotedItemId(trackId: string): string | null {
+		const id = timelineTool.keyboardMoveItemId ?? editorSelection.itemId;
+		return id && timelineStore.itemById.get(id)?.trackId === trackId ? id : null;
+	}
+
+	function timelineRenderPlan(
+		trackId: string,
+		promotedItemId: string | null
+	): TimelineTrackRenderPlan {
 		const index = timelineItemRangeIndexes.get(trackId) ?? EMPTY_TIMELINE_ITEM_RANGE_INDEX;
 		const range = timelineCullRange({
 			scrollLeft: timelineViewport.scrollLeft,
@@ -969,8 +733,10 @@
 			index,
 			range,
 			pixelsPerFrame: pxPerFrame,
-			selectedItemIds: [...selectedItemIds, ...dragPromotedItemIds],
-			primarySelectedItemId: selectedItemId,
+			selectedItemIds: promotedItemId
+				? [promotedItemId, ...dragPromotedItemIds]
+				: dragPromotedItemIds,
+			primarySelectedItemId: promotedItemId,
 			densityBuckets: timelineDensityBucketsByTrackId.get(trackId)
 		});
 		if (dragPromotedItemIds.length === 0) return plan;
@@ -997,7 +763,7 @@
 			const from = timelineStore.itemById.get(transition.fromItemId);
 			const to = timelineStore.itemById.get(transition.toItemId);
 			if (!from || !to || from.trackId !== trackId || to.trackId !== trackId) return false;
-			if (transition.id === selectedTransitionId) return true;
+			if (transition.id === editorSelection.transitionId) return true;
 			const window = resolveTransitionWindow(transition, from, to);
 			return !!window && window.endFrame > plan.range.start && window.startFrame < plan.range.end;
 		});
@@ -1019,20 +785,29 @@
 		return TRACK_HEADER_WIDTH + frameToPx(frame);
 	}
 
-	function rulerTicks(): number[] {
-		// Aim for one label every ~80px.
+	// Aim for one label every ~80px.
+	const rulerStep = $derived.by(() => {
 		const framesPerTickOptions = [1, 5, 10, 30, 60, 150, 300, 600, 1800, 3600];
 		const target = Math.ceil(80 / pxPerFrame);
-		const step = framesPerTickOptions.find((option) => option >= target) ?? 3600;
+		return framesPerTickOptions.find((option) => option >= target) ?? 3600;
+	});
+
+	function rulerTicks(): number[] {
+		const step = rulerStep;
 		const ticks: number[] = [];
 		for (let f = 0; f <= (timelineWidth - TRACK_HEADER_WIDTH) / pxPerFrame; f += step)
 			ticks.push(f);
 		return ticks;
 	}
 
+	/** m:ss, plus the frame (m:ss:ff) when ticks fall between whole seconds. */
 	function tickLabel(frame: number): string {
-		const total = frame / fps;
-		return `${Math.floor(total / 60)}:${String(Math.floor(total % 60)).padStart(2, '0')}`;
+		const wholeFps = Math.max(1, Math.round(fps));
+		const seconds = Math.floor(frame / wholeFps);
+		const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+		return rulerStep % wholeFps === 0
+			? clock
+			: `${clock}:${String(frame % wholeFps).padStart(2, '0')}`;
 	}
 
 	interface ClipPalette {
@@ -1048,34 +823,26 @@
 
 	function clipStyle(item: { from: number; durationInFrames: number; type: string }): string {
 		const palette: ClipPalette = {
-			video: 'oklch(0.4 0.04 250)',
-			audio: 'oklch(0.35 0.03 300)',
-			image: 'oklch(0.45 0.05 250)',
-			text: 'oklch(0.55 0.02 290)',
-			subtitle: 'oklch(0.55 0.02 290)',
-			shape: 'oklch(0.5 0.12 45)',
-			adjustment: 'oklch(0.48 0.09 45)',
-			composition: 'oklch(0.42 0.07 255)'
+			video: 'var(--video-editor-clip-video)',
+			audio: 'var(--video-editor-clip-audio)',
+			image: 'var(--video-editor-clip-image)',
+			text: 'var(--video-editor-clip-text)',
+			subtitle: 'var(--video-editor-clip-subtitle)',
+			shape: 'var(--video-editor-clip-shape)',
+			adjustment: 'var(--video-editor-clip-adjustment)',
+			composition: 'var(--video-editor-clip-composition)'
 		};
 		// SAFETY: item.type values are exactly the ClipPalette keys.
 		const fill = palette[item.type as keyof ClipPalette] ?? palette.video;
 		return `left:${timelineX(item.from)}px;width:${frameToPx(item.durationInFrames)}px;background:${fill}`;
 	}
 
-	function previewedItem(item: TimelineItem): TimelineItem {
-		const preview = syncLockPreviewById[item.id];
-		if (!preview) return item;
-		return {
-			...item,
-			from: preview.from ?? item.from,
-			durationInFrames: preview.durationInFrames ?? item.durationInFrames
-		};
-	}
+	const linkedSyncOffsetsById = $derived(getLinkedSyncOffsetsById(timelineStore.items, fps));
 
 	function linkedSyncOffset(item: TimelineItem): number | null {
 		if (item.type !== 'video' && item.type !== 'audio' && item.type !== 'composition') return null;
 		if (timelineStore.linkedSelectionEnabled && drag) return null;
-		return getLinkedSyncOffsetFrames(timelineStore.items, item.id, fps);
+		return linkedSyncOffsetsById.get(item.id) ?? null;
 	}
 
 	function timelineItemAriaLabel(item: TimelineItem, syncOffsetFrames: number | null): string {
@@ -1088,35 +855,18 @@
 				})
 			);
 		}
-		parts.push(m.video_editor_timing_keyboard());
+		parts.push(m.video_editor_clip_keyboard_move());
 		return parts.join('. ');
-	}
-
-	function setSyncLockPreview(updates: SyncLockPreviewUpdate[]): void {
-		syncLockPreviewById = Object.fromEntries(updates.map((update) => [update.id, update]));
-	}
-
-	function clearSyncLockPreview(): void {
-		syncLockPreviewById = {};
 	}
 
 	function transitionGeometry(
 		transition: TimelineTransition,
 		trackId: string
 	): { left: number; width: number } | null {
-		const outgoingItem = timelineStore.itemById.get(transition.fromItemId);
-		const incomingItem = timelineStore.itemById.get(transition.toItemId);
-		if (
-			!outgoingItem ||
-			!incomingItem ||
-			syncLockPreviewById[outgoingItem.id]?.hidden ||
-			syncLockPreviewById[incomingItem.id]?.hidden ||
-			outgoingItem.trackId !== trackId ||
-			incomingItem.trackId !== trackId
-		)
+		const outgoing = timelineStore.itemById.get(transition.fromItemId);
+		const incoming = timelineStore.itemById.get(transition.toItemId);
+		if (!outgoing || !incoming || outgoing.trackId !== trackId || incoming.trackId !== trackId)
 			return null;
-		const outgoing = previewedItem(outgoingItem);
-		const incoming = previewedItem(incomingItem);
 		const previewTransition =
 			transitionResize?.id === transition.id
 				? { ...transition, durationInFrames: transitionResize.currentDuration }
@@ -1130,15 +880,15 @@
 	}
 
 	function selectTransition(id: string): void {
-		selectedTransitionId = id;
-		selectedItemId = null;
-		selectedItemIds = [];
+		editorSelection.transitionId = id;
+		editorSelection.itemId = null;
+		editorSelection.itemIds = [];
 	}
 
 	function removeContextTransition(): void {
 		if (!contextTransition) return;
 		removeTransition(contextTransition.id);
-		selectedTransitionId = null;
+		editorSelection.transitionId = null;
 		timelineContextTarget = null;
 		onedit();
 	}
@@ -1278,22 +1028,22 @@
 
 		const itemId = element?.closest<HTMLElement>('[data-timeline-item-id]')?.dataset.timelineItemId;
 		if (itemId && timelineStore.itemById.has(itemId)) {
-			if (!selectedItemIds.includes(itemId)) {
+			if (!editorSelection.itemIds.includes(itemId)) {
 				const selection = updateTimelineItemSelection(
 					timelineStore.items,
-					selectedItemIds,
+					editorSelection.itemIds,
 					itemId,
 					timelineStore.linkedSelectionEnabled,
 					false
 				);
-				selectedItemIds = selection.ids;
+				editorSelection.itemIds = selection.ids;
 			}
-			selectedItemId = itemId;
-			selectedTransitionId = null;
+			editorSelection.itemId = itemId;
+			editorSelection.transitionId = null;
 			timelineStore._setSelectedMarkerId(null);
 			timelineContextTarget = {
 				kind: 'items',
-				itemIds: selectedItemIds.filter((id) => timelineStore.itemById.has(id)),
+				itemIds: editorSelection.itemIds.filter((id) => timelineStore.itemById.has(id)),
 				primaryId: itemId
 			};
 			return;
@@ -1306,18 +1056,6 @@
 			if (!marker) return;
 			markers.selectMarker(marker);
 			timelineContextTarget = { kind: 'marker', markerId };
-			return;
-		}
-
-		const headerTrackId = element?.closest<HTMLElement>('[data-track-header]')?.dataset.trackHeader;
-		if (headerTrackId) {
-			const track = timelineStore.tracks.find((candidate) => candidate.id === headerTrackId);
-			if (!track) return;
-			const ids = isTrackGroup(track)
-				? trackChildren(timelineStore.tracks, track.id).map((childTrack) => childTrack.id)
-				: [track.id];
-			if (!ids.every((id) => selectedTrackIds.includes(id))) selectedTrackIds = ids;
-			timelineContextTarget = { kind: 'track', trackId: headerTrackId };
 			return;
 		}
 
@@ -1347,9 +1085,9 @@
 		const markerId = addMarker(frame);
 		timelineStore._setSelectedMarkerId(markerId);
 		setCurrentFrame(frame);
-		selectedItemId = null;
-		selectedItemIds = [];
-		selectedTransitionId = null;
+		editorSelection.itemId = null;
+		editorSelection.itemIds = [];
+		editorSelection.transitionId = null;
 		onedit();
 	}
 
@@ -1362,7 +1100,10 @@
 	function pasteAtContextSpace(): void {
 		const target = timelineContextTarget;
 		if (target?.kind !== 'space') return;
-		onpasteat(target.frame, target.trackId);
+		void editorCommands.invoke('clipboard.paste', {
+			frame: target.frame,
+			trackId: target.trackId
+		});
 	}
 
 	function seekAndSkim(clientX: number): void {
@@ -1571,1107 +1312,6 @@
 		onedit();
 	}
 
-	function jumpToMarker(marker: TimelineMarker | undefined): void {
-		if (!marker) return;
-		markers.selectMarker(marker);
-	}
-
-	function clearEffectDropPreview(): void {
-		effectDropTargetIds = [];
-		effectDropHoveredItemId = null;
-		effectAdjustmentDropPreview = null;
-	}
-
-	function clearTransitionDropPreview(): void {
-		transitionDropPreview = null;
-		transitionBridgeDropPreviewId = null;
-	}
-
-	function transitionTargetAtPointer(
-		event: DragEvent,
-		itemId: string
-	): TransitionDropTarget | null {
-		const payload = getTransitionDragData();
-		if (!payload || !(event.currentTarget instanceof HTMLElement)) return null;
-		const rect = event.currentTarget.getBoundingClientRect();
-		const edge = event.clientX - rect.left < rect.width / 2 ? 'left' : 'right';
-		return resolveTransitionDropTarget({
-			itemId,
-			edge,
-			items: timelineStore.items,
-			tracks: effectiveMediaTracks(timelineStore.tracks),
-			transitions: transitionsStore.list,
-			fps: timelineStore.fps,
-			presentation: payload.presentation
-		});
-	}
-
-	function previewTransitionDrop(event: DragEvent, itemId: string): void {
-		const target = transitionTargetAtPointer(event, itemId);
-		if (!target) {
-			clearTransitionDropPreview();
-			return;
-		}
-		event.preventDefault();
-		event.stopPropagation();
-		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-		transitionDropPreview = { ...target, hoveredItemId: itemId };
-	}
-
-	function leaveTransitionDrop(event: DragEvent, itemId: string): void {
-		if (!(event.currentTarget instanceof HTMLElement)) return;
-		if (isDragPointInsideElement(event, event.currentTarget)) return;
-		if (transitionDropPreview?.hoveredItemId === itemId) clearTransitionDropPreview();
-	}
-
-	function dropTransition(event: DragEvent, itemId: string): boolean {
-		const payload = getTransitionDragData();
-		if (!payload) return false;
-		const target = transitionTargetAtPointer(event, itemId);
-		clearTransitionDropPreview();
-		clearTransitionDragData();
-		event.preventDefault();
-		event.stopPropagation();
-		if (!target) return true;
-		try {
-			let transitionId = target.existingTransitionId;
-			if (transitionId) {
-				if (!updateTransitionPresentation(transitionId, payload.presentation, payload.direction)) {
-					emitEditorSound('error', editorSession.clock.isPlaying);
-					return true;
-				}
-			} else {
-				transitionId = addTransition(
-					target.fromItemId,
-					target.toItemId,
-					'crossfade',
-					target.suggestedDurationInFrames,
-					{ presentation: payload.presentation, direction: payload.direction }
-				);
-			}
-			selectedTransitionId = transitionId ?? null;
-			selectedItemId = null;
-			selectedItemIds = [];
-			onedit();
-		} catch {
-			emitEditorSound('error', editorSession.clock.isPlaying);
-		}
-		return true;
-	}
-
-	function transitionTargetForBridge(transitionId: string): TransitionDropTarget | null {
-		const payload = getTransitionDragData();
-		const transition = transitionsStore.list.find((candidate) => candidate.id === transitionId);
-		if (!payload || !transition) return null;
-		const target = resolveTransitionDropTarget({
-			itemId: transition.fromItemId,
-			edge: 'right',
-			items: timelineStore.items,
-			tracks: effectiveMediaTracks(timelineStore.tracks),
-			transitions: transitionsStore.list,
-			fps: timelineStore.fps,
-			presentation: payload.presentation
-		});
-		return target?.existingTransitionId === transitionId ? target : null;
-	}
-
-	function previewTransitionBridgeDrop(event: DragEvent, transitionId: string): void {
-		if (!transitionTargetForBridge(transitionId)) {
-			clearTransitionDropPreview();
-			return;
-		}
-		event.preventDefault();
-		event.stopPropagation();
-		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-		transitionDropPreview = null;
-		transitionBridgeDropPreviewId = transitionId;
-	}
-
-	function leaveTransitionBridgeDrop(event: DragEvent, transitionId: string): void {
-		if (!(event.currentTarget instanceof HTMLElement)) return;
-		if (isDragPointInsideElement(event, event.currentTarget)) return;
-		if (transitionBridgeDropPreviewId === transitionId) clearTransitionDropPreview();
-	}
-
-	function dropTransitionOnBridge(event: DragEvent, transitionId: string): void {
-		const payload = getTransitionDragData();
-		const target = transitionTargetForBridge(transitionId);
-		clearTransitionDropPreview();
-		clearTransitionDragData();
-		if (!payload) return;
-		event.preventDefault();
-		event.stopPropagation();
-		if (
-			!target ||
-			!updateTransitionPresentation(transitionId, payload.presentation, payload.direction)
-		) {
-			emitEditorSound('error', editorSession.clock.isPlaying);
-			return;
-		}
-		selectedTransitionId = transitionId;
-		selectedItemId = null;
-		selectedItemIds = [];
-		onedit();
-	}
-
-	function previewCatalogDrop(event: DragEvent, itemId: string): void {
-		if (getTransitionDragData()) {
-			clearEffectDropPreview();
-			previewTransitionDrop(event, itemId);
-			return;
-		}
-		previewEffectDrop(event, itemId);
-	}
-
-	function leaveCatalogDrop(event: DragEvent, itemId: string): void {
-		leaveEffectDrop(event, itemId);
-		leaveTransitionDrop(event, itemId);
-	}
-
-	function dropCatalogItem(event: DragEvent, itemId: string): void {
-		if (dropTransition(event, itemId)) return;
-		dropEffect(event, itemId);
-	}
-
-	function resolveEffectTargets(itemId: string, payload: EffectDragData | null): string[] {
-		if (!payload) return [];
-		const lockedTrackIds = new Set(
-			effectiveMediaTracks(timelineStore.tracks)
-				.filter((track) => track.locked)
-				.map((track) => track.id)
-		);
-		return resolveEffectDropTargetIds({
-			hoveredItemId: itemId,
-			items: timelineStore.items,
-			selectedItemIds
-		}).filter((targetId) => {
-			const target = timelineStore.itemById.get(targetId);
-			return !!target && !lockedTrackIds.has(target.trackId);
-		});
-	}
-
-	function previewEffectDrop(event: DragEvent, itemId: string): void {
-		const targetItemIds = resolveEffectTargets(itemId, getEffectDragData());
-		if (targetItemIds.length === 0) {
-			clearEffectDropPreview();
-			return;
-		}
-		event.preventDefault();
-		event.stopPropagation();
-		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-		if (
-			effectDropHoveredItemId === itemId &&
-			areItemIdListsEqual(effectDropTargetIds, targetItemIds)
-		) {
-			return;
-		}
-		effectDropTargetIds = targetItemIds;
-		effectDropHoveredItemId = itemId;
-	}
-
-	function leaveEffectDrop(event: DragEvent, itemId: string): void {
-		if (!(event.currentTarget instanceof HTMLElement)) return;
-		if (isDragPointInsideElement(event, event.currentTarget)) return;
-		if (effectDropHoveredItemId === itemId) clearEffectDropPreview();
-	}
-
-	function dropEffect(event: DragEvent, itemId: string): void {
-		const payload = getEffectDragData();
-		const targetItemIds = resolveEffectTargets(itemId, payload);
-		clearEffectDropPreview();
-		clearEffectDragData();
-		if (!payload || targetItemIds.length === 0) return;
-		event.preventDefault();
-		event.stopPropagation();
-		if (addEffectTemplates(targetItemIds, payload.effects)) onedit();
-	}
-
-	function previewEffectAdjustmentDrop(event: DragEvent, trackId: string): boolean {
-		const payload = getEffectDragData();
-		if (!payload) return false;
-		const track = effectiveMediaTracks(timelineStore.tracks).find(
-			(candidate) => candidate.id === trackId
-		);
-		if (!track || track.kind === 'audio' || track.locked) {
-			effectAdjustmentDropPreview = null;
-			if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
-			return true;
-		}
-		event.preventDefault();
-		event.stopPropagation();
-		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-		effectAdjustmentDropPreview = {
-			trackId,
-			from: sceneFrameAtPointer(event),
-			durationInFrames: timelineStore.fps * 3,
-			label: payload.label
-		};
-		return true;
-	}
-
-	function leaveEffectAdjustmentDrop(event: DragEvent): void {
-		if (!(event.currentTarget instanceof HTMLElement)) return;
-		if (isDragPointInsideElement(event, event.currentTarget)) return;
-		effectAdjustmentDropPreview = null;
-	}
-
-	function dropEffectAdjustment(event: DragEvent, trackId: string): boolean {
-		const payload = getEffectDragData();
-		if (!payload) return false;
-		const preview = effectAdjustmentDropPreview;
-		clearEffectDropPreview();
-		clearEffectDragData();
-		event.preventDefault();
-		event.stopPropagation();
-		if (!preview || preview.trackId !== trackId) return true;
-		try {
-			const itemId = addAdjustmentLayerWithEffects(payload.label, payload.effects, {
-				frame: preview.from,
-				preferredTrackId: trackId
-			});
-			selectedItemId = itemId;
-			selectedItemIds = [itemId];
-			onedit();
-		} catch {
-			emitEditorSound('error', editorSession.clock.isPlaying);
-		}
-		return true;
-	}
-
-	function sceneFrameAtPointer(event: DragEvent): number {
-		if (!scrollContainer) return timelineStore.currentFrame;
-		const rect = scrollContainer.getBoundingClientRect();
-		return Math.max(
-			0,
-			pxToFrame(event.clientX - rect.left + scrollContainer.scrollLeft - TRACK_HEADER_WIDTH)
-		);
-	}
-
-	function previewGeneratedItemDrop(event: DragEvent, trackId: string): boolean {
-		const payload = getGeneratedItemDragData(event.dataTransfer);
-		if (!payload) return false;
-		const track = effectiveMediaTracks(timelineStore.tracks).find(
-			(candidate) => candidate.id === trackId
-		);
-		const libraryEntry =
-			payload.kind === 'library'
-				? videoLibrary.entries.find((entry) => entry.id === payload.entryId)
-				: undefined;
-		const recipe = libraryEntry?.recipe;
-		const libraryTimeline = recipe?.kind === 'selection' ? recipe.project.timeline : undefined;
-		const audioOnly = libraryTimeline?.items.every((item) => item.type === 'audio') ?? false;
-		if (
-			(payload.kind === 'library' && !libraryEntry) ||
-			!track ||
-			(audioOnly ? track.kind !== 'audio' : track.kind === 'audio') ||
-			track.locked
-		) {
-			generatedItemDropPreview = null;
-			return true;
-		}
-		const from = sceneFrameAtPointer(event);
-		const timer =
-			payload.kind === 'timer'
-				? payload.timer
-				: recipe?.kind === 'timer'
-					? recipe.timer
-					: undefined;
-		const durationInFrames =
-			libraryTimeline && recipe?.kind === 'selection'
-				? Math.round(
-						(Math.max(...libraryTimeline.items.map((item) => item.from + item.durationInFrames)) *
-							timelineStore.fps) /
-							recipe.project.metadata.fps
-					)
-				: Math.round(timelineStore.fps * (timer ? 10 + (timer.finishHoldSeconds ?? 0) : 3));
-		const itemType = audioOnly
-			? 'audio'
-			: payload.kind === 'shape'
-				? 'shape'
-				: payload.kind === 'background'
-					? 'background'
-					: 'text';
-		if (!trackRangeIsOpen(timelineStore.items, trackId, from, durationInFrames, itemType)) {
-			generatedItemDropPreview = null;
-			if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
-			return true;
-		}
-		event.preventDefault();
-		event.stopPropagation();
-		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-		generatedItemDropPreview = {
-			trackId,
-			from,
-			durationInFrames,
-			label: payload.label
-		};
-		sceneDropPreview = null;
-		return true;
-	}
-
-	function leaveGeneratedItemDrop(event: DragEvent): void {
-		if (!(event.currentTarget instanceof HTMLElement)) return;
-		if (isDragPointInsideElement(event, event.currentTarget)) return;
-		generatedItemDropPreview = null;
-	}
-
-	function insertGeneratedItem(
-		payload: GeneratedItemDragData,
-		frame: number,
-		preferredTrackId: string
-	): string {
-		if (payload.kind === 'library')
-			throw new Error('Library entries require asynchronous insertion.');
-		if (payload.kind === 'timer')
-			return addTimer(payload.timer, payload.label, { from: frame, trackId: preferredTrackId });
-		if (payload.kind === 'shape') {
-			return addShapeItem(payload.shapeType, payload.label, payload.style, {
-				frame,
-				preferredTrackId
-			});
-		}
-		if (payload.kind === 'background') {
-			return addBackgroundItem(payload.presetId, { frame, preferredTrackId });
-		}
-		return payload.presetId
-			? addTextTemplateItem(payload.presetId, localizedTextStylePresetCopy(payload.presetId), {
-					frame,
-					preferredTrackId
-				})
-			: addTextItemAtFrame(payload.label, frame, preferredTrackId);
-	}
-
-	function dropGeneratedItem(event: DragEvent, trackId: string): boolean {
-		const payload = getGeneratedItemDragData(event.dataTransfer);
-		if (!payload) return false;
-		const preview = generatedItemDropPreview;
-		generatedItemDropPreview = null;
-		clearGeneratedItemDragData();
-		event.preventDefault();
-		event.stopPropagation();
-		if (!preview || preview.trackId !== trackId) return true;
-		if (payload.kind === 'library') {
-			const entry = videoLibrary.entries.find((entry) => entry.id === payload.entryId);
-			if (!entry) return true;
-			void applyLibraryEntry($state.snapshot(entry), {
-				selectedIds: [],
-				importAsset: importProjectAsset,
-				placement: { from: preview.from, trackId }
-			})
-				.then((ids) => {
-					if (!ids.length) return;
-					selectedItemId = ids[0] ?? null;
-					selectedItemIds = ids;
-					onedit();
-				})
-				.catch((cause) =>
-					showToast(cause instanceof Error ? cause.message : String(cause), 'error')
-				);
-			return true;
-		}
-		try {
-			const itemId = insertGeneratedItem(payload, preview.from, trackId);
-			selectedItemId = itemId;
-			selectedItemIds = [itemId];
-			onedit();
-		} catch {
-			emitEditorSound('error', editorSession.clock.isPlaying);
-		}
-		return true;
-	}
-
-	function previewStickerDrop(event: DragEvent, trackId: string): boolean {
-		const payload = getStickerDragData(event.dataTransfer);
-		if (!payload) return false;
-		if (!projectId || stickerDropPending) {
-			stickerDropPreview = null;
-			return true;
-		}
-		const durationInFrames = Math.max(1, timelineStore.fps * 3);
-		const from = sceneFrameAtPointer(event);
-		const result = evaluateExactMediaPlacement({
-			trackId,
-			from,
-			durationInFrames,
-			kind: 'video',
-			tracks: timelineStore.tracks,
-			items: timelineStore.items
-		});
-		if (!result.valid) {
-			stickerDropPreview = null;
-			if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
-			return true;
-		}
-		event.preventDefault();
-		event.stopPropagation();
-		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-		stickerDropPreview = {
-			trackId,
-			from: result.placement.from,
-			durationInFrames,
-			label: payload.label
-		};
-		return true;
-	}
-
-	function leaveStickerDrop(event: DragEvent): void {
-		if (!(event.currentTarget instanceof HTMLElement)) return;
-		if (isDragPointInsideElement(event, event.currentTarget)) return;
-		stickerDropPreview = null;
-	}
-
-	function dropSticker(event: DragEvent, trackId: string): boolean {
-		const payload = getStickerDragData(event.dataTransfer);
-		if (!payload) return false;
-		const preview = stickerDropPreview;
-		stickerDropPreview = null;
-		event.preventDefault();
-		event.stopPropagation();
-		if (!preview || preview.trackId !== trackId || !projectId || stickerDropPending) {
-			clearStickerDragData();
-			return true;
-		}
-		void commitStickerDrop(payload.name, payload.label, preview.from, preview.trackId);
-		return true;
-	}
-
-	function stockDropDuration(payload: StockDragData): number {
-		if (payload.kind === 'video' && payload.durationSeconds) {
-			return Math.max(1, Math.round(payload.durationSeconds * timelineStore.fps));
-		}
-		return Math.max(1, timelineStore.fps * 3);
-	}
-
-	function previewStockDrop(event: DragEvent, trackId: string): boolean {
-		const payload = getStockDragData(event.dataTransfer);
-		if (!payload) return false;
-		if (!projectId || stockDropPending) {
-			stockDropPreview = null;
-			return true;
-		}
-		const durationInFrames = stockDropDuration(payload);
-		const from = sceneFrameAtPointer(event);
-		const result = evaluateExactMediaPlacement({
-			trackId,
-			from,
-			durationInFrames,
-			kind: 'video',
-			tracks: timelineStore.tracks,
-			items: timelineStore.items
-		});
-		if (!result.valid) {
-			stockDropPreview = null;
-			if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
-			return true;
-		}
-		event.preventDefault();
-		event.stopPropagation();
-		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-		stockDropPreview = {
-			trackId,
-			from: result.placement.from,
-			durationInFrames,
-			label: payload.label
-		};
-		return true;
-	}
-
-	function leaveStockDrop(event: DragEvent): void {
-		if (!(event.currentTarget instanceof HTMLElement)) return;
-		if (isDragPointInsideElement(event, event.currentTarget)) return;
-		stockDropPreview = null;
-	}
-
-	function dropStock(event: DragEvent, trackId: string): boolean {
-		const payload = getStockDragData(event.dataTransfer);
-		if (!payload) return false;
-		const preview = stockDropPreview;
-		stockDropPreview = null;
-		event.preventDefault();
-		event.stopPropagation();
-		if (!preview || preview.trackId !== trackId || !projectId || stockDropPending) {
-			clearStockDragData();
-			return true;
-		}
-		void commitStockDrop(payload, preview.from, preview.trackId);
-		return true;
-	}
-
-	async function commitStockDrop(
-		payload: StockDragData,
-		from: number,
-		trackId: string
-	): Promise<void> {
-		stockDropPending = true;
-		try {
-			if (!projectId) throw new Error('The project is not ready for stock imports.');
-			const asset = getActiveStockAsset(payload.provider, payload.externalId);
-			const resolved = await resolveStockAsset(payload.provider, payload.externalId);
-			const file = await downloadStockAsset(
-				asset ?? { provider: payload.provider, external_id: payload.externalId },
-				resolved
-			);
-			const committed = await commitImportedAsset(file, {
-				projectId,
-				attribution: asset
-					? stockAssetAttribution(asset)
-					: {
-							provider: payload.provider,
-							author: payload.author,
-							authorUrl: payload.authorUrl,
-							sourceId: payload.externalId,
-							license: payload.license ?? '',
-							licenseUrl: payload.licenseUrl
-						},
-				tags: ['stock', payload.provider],
-				insertAtFrame: from,
-				label: payload.label,
-				exactTrackId: trackId,
-				importAsset: importProjectAsset
-			});
-			selectedItemId = committed.itemId;
-			selectedItemIds = [committed.itemId];
-			clearStockDragData();
-			onedit();
-		} catch (error) {
-			emitEditorSound('error', editorSession.clock.isPlaying);
-			showToast(
-				error instanceof Error ? error.message : 'The stock asset could not be added.',
-				'error'
-			);
-		} finally {
-			stockDropPending = false;
-		}
-	}
-
-	async function commitStickerDrop(
-		name: string,
-		label: string,
-		from: number,
-		trackId: string
-	): Promise<void> {
-		stickerDropPending = true;
-		try {
-			const sticker =
-				getActiveStickerForDrag(name) ?? (await loadFluentEmojiCatalog()).byName.get(name);
-			if (!sticker || !projectId) throw new Error('The sticker is no longer available.');
-			const committed = await commitImportedAsset(fluentEmojiStickerFile(sticker), {
-				projectId,
-				attribution: fluentEmojiAttribution(sticker),
-				tags: ['sticker', 'fluent-emoji'],
-				insertAtFrame: from,
-				label,
-				exactTrackId: trackId,
-				importAsset: importProjectAsset
-			});
-			selectedItemId = committed.itemId;
-			selectedItemIds = [committed.itemId];
-			clearStickerDragData();
-			onedit();
-		} catch (error) {
-			emitEditorSound('error', editorSession.clock.isPlaying);
-			showToast(
-				error instanceof Error ? error.message : m.video_editor_sticker_add_failed(),
-				'error'
-			);
-		} finally {
-			stickerDropPending = false;
-		}
-	}
-
-	function previewLottieDrop(event: DragEvent, trackId: string): boolean {
-		const payload = getLottieDragData(event.dataTransfer);
-		if (!payload) return false;
-		if (!projectId || lottieDropPending) {
-			lottieDropPreview = null;
-			return true;
-		}
-		const durationInFrames = Math.max(1, timelineStore.fps * 3);
-		const from = sceneFrameAtPointer(event);
-		const result = evaluateExactMediaPlacement({
-			trackId,
-			from,
-			durationInFrames,
-			kind: 'video',
-			tracks: timelineStore.tracks,
-			items: timelineStore.items
-		});
-		if (!result.valid) {
-			lottieDropPreview = null;
-			if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
-			return true;
-		}
-		event.preventDefault();
-		event.stopPropagation();
-		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-		lottieDropPreview = {
-			trackId,
-			from: result.placement.from,
-			durationInFrames,
-			label: payload.label
-		};
-		return true;
-	}
-
-	function leaveLottieDrop(event: DragEvent): void {
-		if (!(event.currentTarget instanceof HTMLElement)) return;
-		if (isDragPointInsideElement(event, event.currentTarget)) return;
-		lottieDropPreview = null;
-	}
-
-	function dropLottie(event: DragEvent, trackId: string): boolean {
-		const payload = getLottieDragData(event.dataTransfer);
-		if (!payload) return false;
-		const preview = lottieDropPreview;
-		lottieDropPreview = null;
-		event.preventDefault();
-		event.stopPropagation();
-		if (!preview || preview.trackId !== trackId || !projectId || lottieDropPending) {
-			clearLottieDragData();
-			return true;
-		}
-		void commitLottieDrop(payload, preview.from, preview.trackId);
-		return true;
-	}
-
-	async function commitLottieDrop(
-		payload: LottieDragData,
-		from: number,
-		trackId: string
-	): Promise<void> {
-		lottieDropPending = true;
-		try {
-			if (!projectId) throw new Error('The project is not ready for animation imports.');
-			const animation = getActiveLottieAnimation(payload.id);
-			const existing = mediaPool.mediaList.find(
-				(media) =>
-					media.attribution?.provider === 'LottieFiles' && media.attribution.sourceId === payload.id
-			);
-			const mediaId =
-				existing?.id ??
-				(await importRemoteLottie({
-					projectId,
-					url: animation?.lottieUrl ?? payload.url,
-					fileName: animation?.name ?? payload.label,
-					attribution: animation
-						? lottieFilesAttribution(animation)
-						: {
-								provider: 'LottieFiles',
-								sourceId: payload.id,
-								license: LOTTIEFILES_LICENSE,
-								licenseUrl: LOTTIEFILES_LICENSE_URL
-							},
-					importAsset: importProjectAsset
-				}));
-			const media = mediaPool.get(mediaId);
-			if (!media) throw new Error('The imported animation did not reach the media pool.');
-			const itemId = insertMediaAtFrame(media, from, {
-				exactTrackId: trackId,
-				label: payload.label
-			});
-			selectedItemId = itemId;
-			selectedItemIds = [itemId];
-			clearLottieDragData();
-			onedit();
-		} catch (error) {
-			emitEditorSound('error', editorSession.clock.isPlaying);
-			showToast(
-				error instanceof Error ? error.message : m.video_editor_lottiefiles_import_error(),
-				'error'
-			);
-		} finally {
-			lottieDropPending = false;
-		}
-	}
-
-	function openSceneTrack(preferredTrackId: string, from: number, end: number): string | null {
-		const effectiveTracks = effectiveMediaTracks(timelineStore.tracks);
-		const preferred = effectiveTracks.find((track) => track.id === preferredTrackId);
-		const candidates = [
-			...(preferred ? [preferred] : []),
-			...effectiveTracks
-				.filter((track) => track.id !== preferredTrackId)
-				.toSorted((left, right) => right.order - left.order)
-		];
-		return (
-			candidates.find(
-				(track) =>
-					track.kind === 'video' &&
-					!track.locked &&
-					!(timelineStore.itemsByTrackId.get(track.id) ?? []).some(
-						(item) => item.from < end && item.from + item.durationInFrames > from
-					)
-			)?.id ?? null
-		);
-	}
-
-	function previewSceneDrop(event: DragEvent, preferredTrackId: string): void {
-		const payload = getSceneDragData(event.dataTransfer);
-		const media = payload ? mediaPool.get(payload.scene.mediaId) : undefined;
-		if (!payload || !media) {
-			sceneDropPreview = null;
-			return;
-		}
-		event.preventDefault();
-		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-		const from = sceneFrameAtPointer(event);
-		const durationInFrames = Math.max(
-			1,
-			Math.round((payload.scene.endSec - payload.scene.startSec) * timelineStore.fps)
-		);
-		const nextPreview = {
-			trackId: openSceneTrack(preferredTrackId, from, from + durationInFrames),
-			from,
-			durationInFrames,
-			label: payload.scene.text || media.fileName
-		};
-		if (
-			sceneDropPreview?.trackId === nextPreview.trackId &&
-			sceneDropPreview.from === nextPreview.from &&
-			sceneDropPreview.durationInFrames === nextPreview.durationInFrames &&
-			sceneDropPreview.label === nextPreview.label
-		) {
-			return;
-		}
-		sceneDropPreview = nextPreview;
-	}
-
-	function leaveSceneDrop(event: DragEvent): void {
-		if (!(event.currentTarget instanceof HTMLElement)) return;
-		if (isDragPointInsideElement(event, event.currentTarget)) return;
-		sceneDropPreview = null;
-	}
-
-	function dropScene(event: DragEvent, preferredTrackId: string): void {
-		const payload = getSceneDragData(event.dataTransfer);
-		const media = payload ? mediaPool.get(payload.scene.mediaId) : undefined;
-		if (!payload || !media) return;
-		event.preventDefault();
-		event.stopPropagation();
-		const preview = sceneDropPreview;
-		const from = preview?.from ?? sceneFrameAtPointer(event);
-		const itemId = insertSceneAtFrame(
-			payload.scene,
-			media,
-			from,
-			preview?.trackId ?? preferredTrackId
-		);
-		selectedItemId = itemId;
-		selectedItemIds = [itemId];
-		sceneDropPreview = null;
-		clearSceneDragData();
-		onedit();
-	}
-
-	function resolveDraggedMedia(payload: MediaDragData) {
-		if (payload.source === 'media') {
-			const media = mediaPool.get(payload.id);
-			const entry = mediaPool.entry(payload.id);
-			if (!media || entry?.status !== 'ready') return null;
-			return {
-				source: 'media' as const,
-				media,
-				composition: null,
-				kind: mediaTimelineKind(media),
-				durationInFrames: mediaDurationInFrames(media, timelineStore.fps),
-				label: media.fileName
-			};
-		}
-		const composition = sequenceStore.compositionById.get(payload.id);
-		if (
-			!composition ||
-			wouldCreateCompositionCycle(
-				sequenceStore.activeSequenceId,
-				composition.id,
-				sequenceStore.compositionById
-			)
-		) {
-			return null;
-		}
-		const visual = composition.items.some((item) => item.type !== 'audio');
-		const audio = composition.items.some((item) => item.type === 'audio' || item.type === 'video');
-		if (!visual && !audio) return null;
-		return {
-			source: 'composition' as const,
-			media: null,
-			composition,
-			kind: visual ? ('video' as const) : ('audio' as const),
-			durationInFrames: Math.max(1, composition.durationInFrames),
-			label: composition.name
-		};
-	}
-
-	function snappedMediaFrame(clientX: number, durationInFrames: number): SnappedMediaFrame {
-		if (!scrollContainer) {
-			return { from: timelineStore.currentFrame, snapTarget: null };
-		}
-		const rect = scrollContainer.getBoundingClientRect();
-		const rawFrame = pxToFrame(
-			clientX - rect.left + scrollContainer.scrollLeft - TRACK_HEADER_WIDTH
-		);
-		if (!timelineStore.snapEnabled) {
-			return { from: Math.max(0, Math.round(rawFrame)), snapTarget: null };
-		}
-		mediaDropSnapTargets ??= snapTargetsFor([]);
-		const threshold = calculateAdaptiveSnapThreshold(zoom, pxPerFrame);
-		const result = calculateMoveSnap(rawFrame, durationInFrames, mediaDropSnapTargets, threshold);
-		return {
-			from: Math.max(0, result.snappedFrame),
-			snapTarget: result.snapTarget ?? null
-		};
-	}
-
-	function exactMediaDropResult(
-		resolved: NonNullable<ReturnType<typeof resolveDraggedMedia>>,
-		trackId: string,
-		from: number
-	) {
-		return resolved.composition
-			? planExactSequencePlacement({
-					composition: resolved.composition,
-					preferredTrackId: trackId,
-					from,
-					tracks: timelineStore.tracks,
-					items: timelineStore.items
-				})
-			: evaluateExactMediaPlacement({
-					trackId,
-					from,
-					durationInFrames: resolved.durationInFrames,
-					kind: resolved.kind,
-					tracks: timelineStore.tracks,
-					items: timelineStore.items
-				});
-	}
-
-	function updateMediaDropPreview(
-		payload: MediaDragData,
-		trackId: string,
-		from: number,
-		snapTarget: SnapTarget | null = null
-	): boolean {
-		const resolved = resolveDraggedMedia(payload);
-		if (!resolved) {
-			clearMediaDropPreview();
-			return false;
-		}
-		const result = exactMediaDropResult(resolved, trackId, from);
-		mediaDropPreview = {
-			trackId,
-			secondaryTrackId:
-				result.valid &&
-				'audioTrackId' in result.placement &&
-				result.placement.audioTrackId !== trackId
-					? (result.placement.audioTrackId ?? null)
-					: null,
-			from: Math.max(0, Math.round(from)),
-			durationInFrames: resolved.durationInFrames,
-			label: resolved.label,
-			valid: result.valid,
-			reason: result.valid ? null : result.reason,
-			snapTarget
-		};
-		activeSnapTarget = snapTarget;
-		return result.valid;
-	}
-
-	function clearMediaDropPreview(cancelRequest = false): void {
-		mediaDropPreview = null;
-		pendingMediaDrop = null;
-		activeNativeMediaDrop = null;
-		mediaDropSnapTargets = null;
-		activeSnapTarget = null;
-		if (mediaDropAnimationFrame !== null) {
-			cancelAnimationFrame(mediaDropAnimationFrame);
-			mediaDropAnimationFrame = null;
-		}
-		if (mediaDropAutoScrollFrame !== null) {
-			cancelAnimationFrame(mediaDropAutoScrollFrame);
-			mediaDropAutoScrollFrame = null;
-		}
-		if (cancelRequest) mediaPlacement.cancel();
-	}
-
-	function runMediaDropAutoScroll(): void {
-		mediaDropAutoScrollFrame = null;
-		const active = activeNativeMediaDrop;
-		if (!active || !scrollContainer) return;
-		const rect = scrollContainer.getBoundingClientRect();
-		const delta = mediaDropAutoScrollDelta(active.clientX, rect.left, rect.right);
-		if (delta === 0) return;
-		const before = scrollContainer.scrollLeft;
-		scrollContainer.scrollLeft += delta;
-		if (scrollContainer.scrollLeft === before) return;
-		pendingMediaDrop = active;
-		if (mediaDropAnimationFrame === null) {
-			mediaDropAnimationFrame = requestAnimationFrame(flushMediaDropPreview);
-		}
-		mediaDropAutoScrollFrame = requestAnimationFrame(runMediaDropAutoScroll);
-	}
-
-	function scheduleMediaDropAutoScroll(): void {
-		if (mediaDropAutoScrollFrame === null) {
-			mediaDropAutoScrollFrame = requestAnimationFrame(runMediaDropAutoScroll);
-		}
-	}
-
-	function flushMediaDropPreview(): void {
-		mediaDropAnimationFrame = null;
-		const pending = pendingMediaDrop;
-		pendingMediaDrop = null;
-		if (!pending) return;
-		const resolved = resolveDraggedMedia(pending.payload);
-		if (!resolved) {
-			clearMediaDropPreview();
-			return;
-		}
-		const position = snappedMediaFrame(pending.clientX, resolved.durationInFrames);
-		updateMediaDropPreview(pending.payload, pending.trackId, position.from, position.snapTarget);
-	}
-
-	function previewMediaDrop(event: DragEvent, trackId: string): boolean {
-		const payload = getMediaDragData(event.dataTransfer);
-		if (!payload || !resolveDraggedMedia(payload)) return false;
-		event.preventDefault();
-		event.stopPropagation();
-		pendingMediaDrop = { clientX: event.clientX, trackId, payload };
-		activeNativeMediaDrop = pendingMediaDrop;
-		if (mediaDropAnimationFrame === null) {
-			mediaDropAnimationFrame = requestAnimationFrame(flushMediaDropPreview);
-		}
-		if (event.dataTransfer) {
-			event.dataTransfer.dropEffect =
-				mediaDropPreview?.trackId === trackId && mediaDropPreview.valid ? 'copy' : 'none';
-		}
-		scheduleMediaDropAutoScroll();
-		return true;
-	}
-
-	function leaveMediaDrop(event: DragEvent): void {
-		if (!(event.currentTarget instanceof HTMLElement)) return;
-		if (isDragPointInsideElement(event, event.currentTarget)) return;
-		clearMediaDropPreview();
-	}
-
-	function commitMediaPlacement(payload: MediaDragData): boolean {
-		const preview = mediaDropPreview;
-		const resolved = resolveDraggedMedia(payload);
-		if (!preview || !preview.valid || !resolved) return false;
-		try {
-			const ids = resolved.media
-				? [
-						insertMediaAtFrame(resolved.media, preview.from, {
-							exactTrackId: preview.trackId,
-							label: resolved.label
-						})
-					]
-				: nestSequenceOnExactTracks(resolved.composition!.id, preview.from, {
-						visualTrackId: resolved.kind === 'video' ? preview.trackId : undefined,
-						audioTrackId:
-							resolved.kind === 'audio' ? preview.trackId : (preview.secondaryTrackId ?? undefined)
-					});
-			selectedItemId = ids[0] ?? null;
-			selectedItemIds = ids;
-			clearMediaDropPreview(true);
-			clearActiveMediaDrag();
-			onedit();
-			return true;
-		} catch {
-			updateMediaDropPreview(payload, preview.trackId, preview.from, preview.snapTarget);
-			return false;
-		}
-	}
-
-	function dropMedia(event: DragEvent, trackId: string): boolean {
-		const payload = getMediaDragData(event.dataTransfer);
-		const resolved = payload ? resolveDraggedMedia(payload) : null;
-		if (!payload || !resolved) return false;
-		event.preventDefault();
-		event.stopPropagation();
-		const position = snappedMediaFrame(event.clientX, resolved.durationInFrames);
-		updateMediaDropPreview(payload, trackId, position.from, position.snapTarget);
-		const inserted = commitMediaPlacement(payload);
-		if (!inserted) {
-			clearMediaDropPreview();
-			clearActiveMediaDrag();
-		}
-		return true;
-	}
-
-	function candidatePlacementTracks(payload: MediaDragData) {
-		const resolved = resolveDraggedMedia(payload);
-		if (!resolved) return [];
-		return visibleTrackRows(timelineStore.tracks).filter(
-			(track) => !isTrackGroup(track) && track.kind === resolved.kind
-		);
-	}
-
-	function beginAccessibleMediaPlacement(payload: MediaDragData): void {
-		const resolved = resolveDraggedMedia(payload);
-		const candidates = candidatePlacementTracks(payload);
-		if (!resolved || candidates.length === 0) {
-			clearMediaDropPreview(true);
-			return;
-		}
-		const from = timelineStore.currentFrame;
-		const open = candidates.find((track) => exactMediaDropResult(resolved, track.id, from).valid);
-		updateMediaDropPreview(payload, (open ?? candidates[0])!.id, from);
-		queueMicrotask(() => scrollContainer?.focus({ preventScroll: true }));
-	}
-
-	function moveAccessibleMediaTrack(payload: MediaDragData, direction: -1 | 1): void {
-		if (!mediaDropPreview) return;
-		const candidates = candidatePlacementTracks(payload);
-		if (candidates.length === 0) return;
-		const currentIndex = candidates.findIndex((track) => track.id === mediaDropPreview?.trackId);
-		const nextIndex = (currentIndex + direction + candidates.length) % candidates.length;
-		const next = candidates[nextIndex];
-		if (next) updateMediaDropPreview(payload, next.id, mediaDropPreview.from);
-	}
-
-	function handleAccessibleMediaPlacementKey(event: KeyboardEvent): boolean {
-		const request = mediaPlacement.request;
-		if (!request || !mediaDropPreview) return false;
-		if (event.key === 'Escape') {
-			event.preventDefault();
-			clearMediaDropPreview(true);
-			return true;
-		}
-		if (event.key === 'Enter') {
-			event.preventDefault();
-			commitMediaPlacement(request.payload);
-			return true;
-		}
-		if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-			event.preventDefault();
-			moveAccessibleMediaTrack(request.payload, event.key === 'ArrowUp' ? -1 : 1);
-			return true;
-		}
-		if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-			event.preventDefault();
-			const delta = (event.shiftKey ? 10 : 1) * (event.key === 'ArrowLeft' ? -1 : 1);
-			updateMediaDropPreview(
-				request.payload,
-				mediaDropPreview.trackId,
-				Math.max(0, mediaDropPreview.from + delta)
-			);
-			return true;
-		}
-		return false;
-	}
-
-	function placeMediaWithPointer(event: PointerEvent, trackId: string): boolean {
-		const request = mediaPlacement.request;
-		const resolved = request ? resolveDraggedMedia(request.payload) : null;
-		if (!request || !resolved) return false;
-		event.preventDefault();
-		event.stopPropagation();
-		const position = snappedMediaFrame(event.clientX, resolved.durationInFrames);
-		updateMediaDropPreview(request.payload, trackId, position.from, position.snapTarget);
-		commitMediaPlacement(request.payload);
-		return true;
-	}
-
 	function marqueeStyle(): string {
 		if (!marquee || !scrollContainer) return '';
 		const rect = scrollContainer.getBoundingClientRect();
@@ -2683,7 +1323,7 @@
 
 	function updateMarqueeSelection(): void {
 		if (!marquee?.active || !scrollContainer) return;
-		selectedTransitionId = null;
+		editorSelection.transitionId = null;
 		const selectionRect = {
 			left: Math.min(marquee.startX, marquee.currentX),
 			right: Math.max(marquee.startX, marquee.currentX),
@@ -2711,10 +1351,10 @@
 				for (const item of queryTimelineItemRange(index, frameRange)) hitIds.push(item.id);
 			}
 		}
-		selectedItemIds = marquee.additive
+		editorSelection.itemIds = marquee.additive
 			? Array.from(new Set([...marquee.baseIds, ...hitIds]))
 			: hitIds;
-		selectedItemId = hitIds.at(-1) ?? selectedItemIds.at(-1) ?? null;
+		editorSelection.itemId = hitIds.at(-1) ?? editorSelection.itemIds.at(-1) ?? null;
 	}
 
 	function onMarqueePointerMove(event: PointerEvent): void {
@@ -2734,9 +1374,9 @@
 	function finishMarquee(): void {
 		if (!marquee) return;
 		if (!marquee.active && !marquee.additive) {
-			selectedItemIds = [];
-			selectedItemId = null;
-			selectedTransitionId = null;
+			editorSelection.itemIds = [];
+			editorSelection.itemId = null;
+			editorSelection.transitionId = null;
 		}
 		marquee = null;
 		window.removeEventListener('pointermove', onMarqueePointerMove);
@@ -2749,9 +1389,9 @@
 		if (!marquee) return;
 		const previous = marquee;
 		finishMarquee();
-		selectedItemIds = previous.baseIds;
-		selectedItemId = previous.basePrimary;
-		selectedTransitionId = previous.baseTransition;
+		editorSelection.itemIds = previous.baseIds;
+		editorSelection.itemId = previous.basePrimary;
+		editorSelection.transitionId = previous.baseTransition;
 	}
 	function onMarqueeKeydown(event: KeyboardEvent): void {
 		if (event.key !== 'Escape') return;
@@ -2780,9 +1420,9 @@
 			currentY: event.clientY,
 			active: false,
 			additive,
-			baseIds: [...selectedItemIds],
-			basePrimary: selectedItemId,
-			baseTransition: selectedTransitionId
+			baseIds: [...editorSelection.itemIds],
+			basePrimary: editorSelection.itemId,
+			baseTransition: editorSelection.transitionId
 		};
 		window.addEventListener('pointermove', onMarqueePointerMove);
 		window.addEventListener('pointerup', finishMarquee);
@@ -2790,12 +1430,14 @@
 		window.addEventListener('keydown', onMarqueeKeydown, true);
 	}
 
-	function trackForItem(item: TimelineItem) {
-		return effectiveMediaTracks(timelineStore.tracks).find((track) => track.id === item.trackId);
-	}
+	// Only the track push tool shows availability; skip the per-item gaps otherwise.
+	const trackPushGaps = $derived(
+		activeEditTool === 'track-push' ? trackPushGapsByItemId(timelineStore.items) : null
+	);
 
 	function trackPushAvailability(item: TimelineItem): 'ready' | 'no-gap' | 'locked' {
-		if (trackPushGapBefore(item, timelineStore.items) <= 0) return 'no-gap';
+		const gap = trackPushGaps?.get(item.id) ?? trackPushGapBefore(item, timelineStore.items);
+		if (gap <= 0) return 'no-gap';
 		if (latestLockedItemFrame >= item.from) return 'locked';
 		return 'ready';
 	}
@@ -2808,7 +1450,7 @@
 	}
 
 	function snapTargetsFor(ids: string[]): SnapTarget[] {
-		return buildSnapTargets({
+		const targets = buildSnapTargets({
 			items: timelineStore.items,
 			tracks: timelineStore.tracks,
 			transitions: transitionsStore.list,
@@ -2819,6 +1461,21 @@
 			zoomLevel: zoom,
 			excludeItemIds: ids
 		});
+		if (!editorSession.snapCutsToKeyframes) return targets;
+		// Edges of the dragged clips snap to their own source keyframes.
+		return [
+			...targets,
+			...ids.flatMap((id) => {
+				const item = timelineStore.itemById.get(id);
+				return item?.mediaId
+					? keyframeFramesForItem(item, mediaPool.get(item.mediaId), fps).map((frame) => ({
+							frame,
+							type: 'keyframe' as const,
+							itemId: id
+						}))
+					: [];
+			})
+		];
 	}
 
 	function findRollingNeighbor(item: TimelineItem, kind: TimelineDragKind): TimelineItem | null {
@@ -2889,18 +1546,18 @@
 	}
 
 	function applyItemSelection(id: string, mode: 'toggle' | 'replace'): void {
-		const previousPrimaryId = selectedItemId;
-		selectedTransitionId = null;
+		const previousPrimaryId = editorSelection.itemId;
+		editorSelection.transitionId = null;
 		const selection = updateTimelineItemSelection(
 			timelineStore.items,
-			selectedItemIds,
+			editorSelection.itemIds,
 			id,
 			timelineStore.linkedSelectionEnabled,
 			mode === 'toggle'
 		);
-		selectedItemIds = selection.ids;
-		selectedItemId = selection.primaryId;
-		if (selectedItemId !== previousPrimaryId) {
+		editorSelection.itemIds = selection.ids;
+		editorSelection.itemId = selection.primaryId;
+		if (editorSelection.itemId !== previousPrimaryId) {
 			emitEditorSound('select', editorSession.clock.isPlaying);
 		}
 	}
@@ -2911,9 +1568,9 @@
 			: [itemId];
 		const result = splitItemsAtFrame(frame, targetIds);
 		if (result.left.length === 0) return false;
-		selectedItemIds = result.left;
-		selectedItemId = result.left.includes(itemId) ? itemId : (result.left.at(-1) ?? null);
-		selectedTransitionId = null;
+		editorSelection.itemIds = result.left;
+		editorSelection.itemId = result.left.includes(itemId) ? itemId : (result.left.at(-1) ?? null);
+		editorSelection.transitionId = null;
 		onedit();
 		return true;
 	}
@@ -2932,149 +1589,175 @@
 		splitTimelineItemAtFrame(hoveredTimelineItemId, frame);
 	}
 
-	function handleTimelineItemKeydown(
-		event: KeyboardEvent,
-		item: TimelineItem,
-		tool: AdvancedEditTool | null
-	): void {
-		if (tool === 'razor') {
-			if (event.key !== 'Enter' && event.key !== ' ') return;
-			event.preventDefault();
+	/**
+	 * Enter or Space on a focused clip: the Blade splits it at the playhead;
+	 * otherwise the clip enters keyboard move mode, where Left and Right move it
+	 * until Enter commits or Esc cancels. Plain arrows step the playhead.
+	 */
+	function handleClipActivate(item: TimelineItem): void {
+		if (activeEditTool === 'razor') {
 			splitTimelineItemAtFrame(item.id, timelineStore.currentFrame);
 			return;
 		}
-		applyKeyboardEdit(event, item, tool ?? 'move');
+		if (isTrackEffectivelyLocked(item.trackId, timelineStore.tracks)) return;
+		if (!editorSelection.itemIds.includes(item.id)) applyItemSelection(item.id, 'replace');
+		keyboardMoveBefore = captureSnapshot();
+		timelineTool.keyboardMoveItemId = item.id;
 	}
 
-	function linkSelection(): void {
-		if (!linkItems(selectedItemIds)) return;
-		selectedItemIds = expandSelectionWithLinkedItems(timelineStore.items, selectedItemIds);
-		selectedItemId = selectedItemIds.at(-1) ?? null;
+	let keyboardMoveBefore: TimelineSnapshot | null = null;
+
+	function finishKeyboardMove(cancelled: boolean): void {
+		const before = keyboardMoveBefore;
+		keyboardMoveBefore = null;
+		timelineTool.keyboardMoveItemId = null;
+		if (!before || snapshotsEqual(before, captureSnapshot())) return;
+		if (cancelled) {
+			restoreSnapshot(before);
+			return;
+		}
+		commandHistory.addUndoEntry({ type: 'MOVE_ITEMS' }, before);
 		onedit();
 	}
 
-	function unlinkSelection(): void {
-		if (!unlinkItems(selectedItemIds)) return;
-		onedit();
-	}
-	function detachContextAudio(): void {
-		if (!contextPrimaryItem) return;
-		const audioId = detachAudio(contextPrimaryItem.id);
-		if (!audioId) return;
-		selectedItemIds = expandSelectionWithLinkedItems(timelineStore.items, [audioId]);
-		selectedItemId = audioId;
-		onedit();
-	}
-
-	function joinSelectionItems(itemIds: string[]): void {
-		const joinedIds = joinItems(itemIds);
-		if (joinedIds.length === 0) return;
-		selectedItemIds = joinedIds;
-		selectedItemId = joinedIds.at(-1) ?? null;
-		onedit();
+	function nudgeKeyboardMove(delta: number): void {
+		const item = timelineTool.keyboardMoveItemId
+			? timelineStore.itemById.get(timelineTool.keyboardMoveItemId)
+			: undefined;
+		if (!item) {
+			finishKeyboardMove(true);
+			return;
+		}
+		const editItems = unlockedEditItems(captureSnapshot());
+		timelineStore._moveItems(
+			planLinkedMoveGesture(
+				item,
+				Math.max(0, item.from + delta),
+				editItems,
+				editorSelection.itemIds.includes(item.id) ? editorSelection.itemIds : [item.id]
+			)
+		);
 	}
 
-	function joinSelection(): void {
-		joinSelectionItems(selectedItemIds);
+	const keyboardMoveItem = $derived(
+		timelineTool.keyboardMoveItemId
+			? timelineStore.itemById.get(timelineTool.keyboardMoveItemId)
+			: undefined
+	);
+	const keyboardMoveHint = $derived(
+		keyboardMoveItem ? m.video_editor_keyboard_move_hint({ name: keyboardMoveItem.label }) : null
+	);
+
+	// Keyboard move mode owns the arrows, Enter and Esc while a clip is in it.
+	const keyboardMoveCommand = defineEditorCommand({
+		id: 'timeline.keyboardMove',
+		label: m.video_editor_timeline,
+		scope: 'timeline',
+		keys: ['left', 'right', 'shift+left', 'shift+right', 'enter', 'escape'],
+		phase: 'capture',
+		target: 'text',
+		repeat: true,
+		run: (ctx) => {
+			const key = ctx.event?.key;
+			if (key === 'Enter') finishKeyboardMove(false);
+			else if (key === 'Escape') finishKeyboardMove(true);
+			else nudgeKeyboardMove((key === 'ArrowLeft' ? -1 : 1) * (ctx.event?.shiftKey ? 10 : 1));
+			return { ok: true };
+		}
+	});
+
+	/** Neighbours and transition bridges at a clip's edges, for smart trim zones. */
+	function clipTrimContext(item: TimelineItem): ClipTrimContext {
+		return {
+			hasLeftNeighbor: findRollingNeighbor(item, 'trim-start') !== null,
+			hasRightNeighbor: findRollingNeighbor(item, 'trim-end') !== null,
+			hasStartBridge: transitionsStore.list.some((transition) => transition.toItemId === item.id),
+			hasEndBridge: transitionsStore.list.some((transition) => transition.fromItemId === item.id)
+		};
 	}
 
-	function joinContextNeighbor(neighborId: string): void {
-		if (contextPrimaryItem) joinSelectionItems([contextPrimaryItem.id, neighborId]);
+	function groupWithSelection(trackId: string): void {
+		const ids = selectedTrackIds.includes(trackId)
+			? selectedTrackIds
+			: [...selectedTrackIds, trackId];
+		void editorCommands.invoke('track.group', { trackIds: ids }).then((result) => {
+			if (result.ok) selectedTrackIds = [];
+		});
 	}
 
 	function consolidateSelection(): void {
 		if (!captionConsolidationTarget) return;
 		const result = consolidateCaptionItems(captionConsolidationTarget);
 		if (result.itemIds.length === 0) return;
-		selectedItemIds = result.itemIds;
-		selectedItemId = result.itemIds.at(-1) ?? null;
+		editorSelection.itemIds = result.itemIds;
+		editorSelection.itemId = result.itemIds.at(-1) ?? null;
 		onedit();
 	}
 
-	function onPanelKeydown(event: KeyboardEvent): void {
-		if (handleAccessibleMediaPlacementKey(event)) return;
-		const matches = createShortcutMatcher(event, keyboardShortcuts.bindings);
-		if (!matches) return;
-		if (keyframesPanel?.handleKeyframeEditorShortcut(event, matches) ?? false) return;
-		if (matches('COMPOSITION_SELECT_ALL')) {
-			event.preventDefault();
-			selectedItemIds = timelineStore.items
+	function panelCommand(
+		id: string,
+		shortcuts: EditorShortcutId[],
+		run: (shortcut: EditorShortcutId | undefined) => void
+	) {
+		return defineEditorCommand({
+			id: `timeline.${id}`,
+			label: shortcutCommandLabels[shortcuts[0]!],
+			scope: 'timeline',
+			shortcuts,
+			repeat: true,
+			run: (ctx) => {
+				run(ctx.shortcut);
+				return { ok: true };
+			}
+		});
+	}
+
+	// Keyboard placement of a dragged-in media request owns its keys until it commits.
+	const placementCommand = defineEditorCommand({
+		id: 'timeline.placeMedia',
+		label: m.video_editor_timeline,
+		scope: 'timeline',
+		keys: ['escape', 'enter', 'up', 'down', 'left', 'right', 'shift+left', 'shift+right'],
+		target: 'any',
+		repeat: true,
+		run: (ctx) => {
+			if (ctx.event) drops.handleAccessibleMediaPlacementKey(ctx.event);
+			return { ok: true };
+		}
+	});
+
+	const panelCommands = [
+		panelCommand('selectAll', ['COMPOSITION_SELECT_ALL'], () => {
+			editorSelection.itemIds = timelineStore.items
 				.filter(
 					(item) =>
 						!item.sequenceColorGrade &&
 						!isTrackEffectivelyLocked(item.trackId, timelineStore.tracks)
 				)
 				.map((item) => item.id);
-			selectedItemId = selectedItemIds.at(-1) ?? null;
-			selectedTransitionId = null;
-			return;
-		}
-		if (matches('ZOOM_IN')) {
-			event.preventDefault();
-			zoomBy(TIMELINE_ZOOM_STEP);
-			return;
-		}
-		if (matches('ZOOM_OUT')) {
-			event.preventDefault();
-			zoomBy(1 / TIMELINE_ZOOM_STEP);
-			return;
-		}
-		if (matches('ZOOM_TO_100_ALT')) {
-			event.preventDefault();
-			zoomTo100();
-			return;
-		}
-		if (matches('ZOOM_TO_FIT', 'ZOOM_TO_100')) {
-			event.preventDefault();
-			if (matches('ZOOM_TO_100')) zoomTo100();
-			else zoomToFit();
-			return;
-		}
-		if (matches('LINK_AUDIO_VIDEO')) {
-			event.preventDefault();
-			linkSelection();
-		} else if (matches('UNLINK_AUDIO_VIDEO')) {
-			event.preventDefault();
-			unlinkSelection();
-		} else if (matches('JOIN_ITEMS')) {
-			event.preventDefault();
-			joinSelection();
-		} else if (matches('CLEAR_KEYFRAMES')) {
-			event.preventDefault();
-			openClearKeyframesDialog();
-		} else if (matches('SPLIT_AT_CURSOR')) {
-			event.preventDefault();
-			splitHoveredTimelineItem();
-		} else if (matches('RAZOR_TOOL')) {
-			event.preventDefault();
-			toggleEditTool('razor');
-		} else if (matches('RATE_STRETCH_TOOL')) {
-			event.preventDefault();
-			toggleEditTool('rate-stretch');
-		} else if (matches('SLIP_TOOL')) {
-			event.preventDefault();
-			toggleEditTool('slip');
-		} else if (matches('SLIDE_TOOL')) {
-			event.preventDefault();
-			toggleEditTool('slide');
-		} else if (matches('SELECTION_TOOL')) {
-			event.preventDefault();
-			activeEditTool = null;
-			editPreviewStore.clear();
-		} else if (matches('PREVIOUS_SNAP_POINT', 'NEXT_SNAP_POINT')) {
-			event.preventDefault();
+			editorSelection.itemId = editorSelection.itemIds.at(-1) ?? null;
+			editorSelection.transitionId = null;
+		}),
+		panelCommand('zoomIn', ['ZOOM_IN'], () => zoomBy(TIMELINE_ZOOM_STEP)),
+		panelCommand('zoomOut', ['ZOOM_OUT'], () => zoomBy(1 / TIMELINE_ZOOM_STEP)),
+		panelCommand('zoomTo100', ['ZOOM_TO_100', 'ZOOM_TO_100_ALT'], () => zoomTo100()),
+		panelCommand('zoomToFit', ['ZOOM_TO_FIT'], () => zoomToFit()),
+		panelCommand('clearKeyframes', ['CLEAR_KEYFRAMES'], () => openClearKeyframesDialog()),
+		panelCommand('splitAtCursor', ['SPLIT_AT_CURSOR'], () => splitHoveredTimelineItem()),
+		panelCommand('editPoint', ['PREVIOUS_SNAP_POINT', 'NEXT_SNAP_POINT'], (shortcut) => {
 			const points = timelineNavigationSnapPoints({
 				items: timelineStore.items,
 				tracks: timelineStore.tracks,
 				transitions: transitionsStore.list,
 				markers: timelineStore.markers
 			});
-			const frame = matches('NEXT_SNAP_POINT')
-				? points.find((point) => point > timelineStore.currentFrame)
-				: points.findLast((point) => point < timelineStore.currentFrame);
+			const frame =
+				shortcut === 'NEXT_SNAP_POINT'
+					? points.find((point) => point > timelineStore.currentFrame)
+					: points.findLast((point) => point < timelineStore.currentFrame);
 			if (frame !== undefined) setCurrentFrame(frame);
-		}
-	}
+		})
+	];
 
 	function isRateStretchKind(kind: TimelineDragKind): boolean {
 		return kind === 'rate-stretch' || kind === 'rate-stretch-start' || kind === 'rate-stretch-end';
@@ -3084,11 +1767,19 @@
 		return kind === 'rate-stretch-start' ? 'start' : 'end';
 	}
 
-	function startDrag(event: PointerEvent, id: string, requestedKind: TimelineDragKind): void {
+	/**
+	 * Starts a clip gesture. `mode` comes from the smart trim zone under the
+	 * pointer; Shift (ripple) and Alt (roll) still override it while held.
+	 */
+	function startDrag(
+		event: PointerEvent,
+		id: string,
+		requestedKind: TimelineDragKind,
+		mode: 'ripple' | 'roll' | null = null
+	): void {
 		if (event.button !== 0) return;
 		shuttleScrubResume.cancel();
 		clearHoverPreview();
-		clearSyncLockPreview();
 		breakingTransitionPreviewIds = [];
 		event.stopPropagation();
 		if (event.currentTarget instanceof HTMLElement) {
@@ -3100,12 +1791,12 @@
 			requestedKind === 'move' &&
 			!modifiesSelection &&
 			!event.altKey &&
-			selectedItemIds.includes(id);
-		if (modifiesSelection || !selectedItemIds.includes(id))
+			editorSelection.itemIds.includes(id);
+		if (modifiesSelection || !editorSelection.itemIds.includes(id))
 			applyItemSelection(id, modifiesSelection ? 'toggle' : 'replace');
-		else selectedItemId = id;
+		else editorSelection.itemId = id;
 		// Removing a clip from the selection must not start moving it.
-		if (!selectedItemIds.includes(id)) return;
+		if (!editorSelection.itemIds.includes(id)) return;
 		const item = timelineStore.itemById.get(id);
 		if (!item) return;
 		if (isTrackEffectivelyLocked(item.trackId, timelineStore.tracks)) {
@@ -3121,14 +1812,15 @@
 		if ((kind === 'slip' || kind === 'slide') && item.type !== 'video' && item.type !== 'audio')
 			return;
 		if (isRateStretchKind(kind) && !isRateStretchableType(item)) return;
-		const rollingNeighbor =
-			(kind === 'trim-start' || kind === 'trim-end') && event.altKey && !event.shiftKey
-				? findRollingNeighbor(item, kind)
-				: null;
-		if ((kind === 'trim-start' || kind === 'trim-end') && event.altKey && !rollingNeighbor) return;
-		const ripple = (kind === 'trim-start' || kind === 'trim-end') && event.shiftKey;
+		const trimKind = kind === 'trim-start' || kind === 'trim-end';
+		const wantsRoll = (event.altKey && !event.shiftKey) || (mode === 'roll' && !event.shiftKey);
+		const rollingNeighbor = trimKind && wantsRoll ? findRollingNeighbor(item, kind) : null;
+		if (trimKind && event.altKey && !rollingNeighbor) return;
+		const ripple =
+			trimKind &&
+			(event.shiftKey || ((timelineStore.rippleTrimEnabled || mode === 'ripple') && !event.altKey));
 		let breakingTransitionIds =
-			(kind === 'trim-start' || kind === 'trim-end') && !event.shiftKey && !event.altKey
+			trimKind && !ripple && !rollingNeighbor
 				? transitionsStore.list
 						.filter((transition) =>
 							kind === 'trim-start'
@@ -3152,13 +1844,9 @@
 		const slideNeighbors = kind === 'slide' ? findSlideNeighbors(item) : null;
 		breakingTransitionPreviewIds = breakingTransitionIds;
 		const editItems = unlockedEditItems(beforeSnapshot);
-		const moveSelectionIds = selectedItemIds.includes(id) ? selectedItemIds : [id];
-		const synchronizedIds = Array.from(
-			new Set(
-				moveSelectionIds.flatMap((selectedId) =>
-					getSynchronizedLinkedItems(editItems, selectedId).map((candidate) => candidate.id)
-				)
-			)
+		const moveSelectionIds = editorSelection.itemIds.includes(id) ? editorSelection.itemIds : [id];
+		const synchronizedIds = getSynchronizedLinkedSelection(editItems, moveSelectionIds).map(
+			(candidate) => candidate.id
 		);
 		const rippleDownstreamIds = ripple
 			? editItems
@@ -3203,6 +1891,11 @@
 			slideRight: slideNeighbors?.right ? $state.snapshot(slideNeighbors.right) : null,
 			trackPushPlan,
 			trackPushDelta: 0,
+			rowTops: kind === 'move' ? trackRowTops() : new Map(),
+			originalById:
+				kind === 'move'
+					? new Map(beforeSnapshot.items.map((candidate) => [candidate.id, candidate]))
+					: new Map(),
 			collapseSelectionOnClick,
 			activated:
 				kind === 'track-push' ||
@@ -3271,9 +1964,7 @@
 				: { snappedFrame: proposed, snapTarget: null, didSnap: false };
 			const from = Math.max(0, snap.snappedFrame);
 			activeSnapTarget = from === snap.snappedFrame ? snap.snapTarget : null;
-			const targetTrackId =
-				document.elementFromPoint(clientX, drag.latestClientY)?.closest<HTMLElement>('[data-track]')
-					?.dataset.track ?? drag.original.trackId;
+			const targetTrackId = trackIdAtPoint(clientX, drag.latestClientY) ?? drag.original.trackId;
 			const moves = planLinkedMoveGesture(
 				drag.original,
 				from,
@@ -3287,7 +1978,7 @@
 			rejectedMove =
 				targetTrackId !== drag.original.trackId &&
 				moves.find((move) => move.id === drag!.id)?.trackId !== targetTrackId;
-			previewMoveItems(moves);
+			showMoveGhost(moves);
 			return;
 		}
 		if (drag.kind === 'slip') {
@@ -3391,32 +2082,6 @@
 					}))
 				]);
 				drag.rippleMoveIds = plan.moves.map((move) => move.id);
-				const durationInFrames = plan.patch.durationInFrames ?? drag.original.durationInFrames;
-				const shift = durationInFrames - drag.original.durationInFrames;
-				const editedTrackIds = new Set(
-					getSynchronizedLinkedItems(drag.editItems, drag.original.id).map(
-						(candidate) => candidate.trackId
-					)
-				);
-				const oldEnd = drag.original.from + drag.original.durationInFrames;
-				setSyncLockPreview(
-					shift < 0
-						? buildRemovedIntervalPreviewUpdatesForSyncLockedTracks({
-								items: drag.beforeSnapshot.items,
-								tracks: drag.beforeSnapshot.tracks,
-								editedTrackIds,
-								intervals: [{ start: oldEnd + shift, end: oldEnd }]
-							})
-						: shift > 0
-							? buildInsertedGapPreviewUpdatesForSyncLockedTracks({
-									items: drag.beforeSnapshot.items,
-									tracks: drag.beforeSnapshot.tracks,
-									editedTrackIds,
-									cutFrame: oldEnd,
-									amount: shift
-								})
-							: []
-				);
 				ensureEditPreviewPublished();
 			}
 			return;
@@ -3472,6 +2137,47 @@
 		previewUpdateItems([{ id: drag.id, patch: plan.patch }, ...(plan.linkedPatches ?? [])]);
 	}
 
+	/**
+	 * The track row under a point. Clips are skipped: a moving clip's ghost is
+	 * offset into another row while its element stays in its original one.
+	 */
+	function trackIdAtPoint(clientX: number, clientY: number): string | undefined {
+		for (const element of document.elementsFromPoint(clientX, clientY)) {
+			if (element.closest('[data-timeline-item-id]')) continue;
+			const trackId = element.closest<HTMLElement>('[data-track]')?.dataset.track;
+			if (trackId) return trackId;
+		}
+		return undefined;
+	}
+
+	function trackRowTops(): Map<string, number> {
+		const tops = new Map<string, number>();
+		for (const row of scrollContainer?.querySelectorAll<HTMLElement>('[data-track]') ?? []) {
+			if (row.dataset.track) tops.set(row.dataset.track, row.offsetTop);
+		}
+		return tops;
+	}
+
+	/** Draws the planned move as a pixel offset; the store changes once on release. */
+	function showMoveGhost(moves: Array<{ id: string; from: number; trackId?: string }>): void {
+		if (!drag) return;
+		pendingMoves = moves;
+		const offsets = new Map<string, { x: number; y: number }>();
+		const trackIds = new Set<string>();
+		for (const move of moves) {
+			const original = drag.originalById.get(move.id);
+			if (!original) continue;
+			const targetTrackId = move.trackId ?? original.trackId;
+			offsets.set(move.id, {
+				x: (move.from - original.from) * pxPerFrame,
+				y: (drag.rowTops.get(targetTrackId) ?? 0) - (drag.rowTops.get(original.trackId) ?? 0)
+			});
+			trackIds.add(original.trackId);
+		}
+		promoteDragItems(moves.map((move) => move.id));
+		moveGhost = { offsets, trackIds };
+	}
+
 	function commandTypeFor(kind: TimelineDragKind, rolling = false, ripple = false): string {
 		if (ripple) return 'RIPPLE_EDIT';
 		if (rolling) return 'ROLLING_EDIT';
@@ -3488,33 +2194,32 @@
 		if (!drag) return;
 		const completed = drag;
 		if (completed.rafId !== null) cancelAnimationFrame(completed.rafId);
+		// A move only touches the items it moved, so it knows whether it changed
+		// anything without comparing whole snapshots.
+		const moved =
+			completed.kind === 'move'
+				? pendingMoves.filter((move) => {
+						const original = completed.originalById.get(move.id);
+						return (
+							original !== undefined &&
+							(original.from !== move.from ||
+								(move.trackId !== undefined && move.trackId !== original.trackId))
+						);
+					})
+				: [];
 		if (cancelled) {
 			restoreSnapshot(completed.beforeSnapshot);
-		} else {
+		} else if (completed.activated && completed.kind === 'move') {
+			if (moved.length > 0) timelineStore._moveItems(moved);
+		} else if (completed.activated) {
 			timelineStore._commitPreviewItems();
 		}
+		pendingMoves = [];
+		moveGhost = null;
 		if (!cancelled && completed.ripple) {
 			const current = timelineStore.itemById.get(completed.id);
 			const shift = current ? current.durationInFrames - completed.original.durationInFrames : 0;
 			if (shift !== 0) {
-				const editedTrackIds = new Set(
-					getSynchronizedLinkedItems(completed.editItems, completed.original.id).map(
-						(candidate) => candidate.trackId
-					)
-				);
-				const oldEnd = completed.original.from + completed.original.durationInFrames;
-				if (shift < 0) {
-					propagateRemovedIntervalsToSyncLockedTracks({
-						editedTrackIds,
-						intervals: [{ start: oldEnd + shift, end: oldEnd }]
-					});
-				} else {
-					propagateInsertedGapToSyncLockedTracks({
-						editedTrackIds,
-						cutFrame: oldEnd,
-						amount: shift
-					});
-				}
 				pruneOrphanedTransitions();
 			}
 		}
@@ -3533,10 +2238,16 @@
 			const removedCount = previousCount - transitionsStore.list.length;
 			if (removedCount > 0) ontransitionbreak(removedCount);
 		}
-		clearSyncLockPreview();
 		breakingTransitionPreviewIds = [];
 		editPreviewStore.clear();
-		if (!cancelled && !snapshotsEqual(completed.beforeSnapshot, captureSnapshot())) {
+		// A click that never crossed the drag threshold applied no edit.
+		if (
+			!cancelled &&
+			completed.activated &&
+			(completed.kind === 'move'
+				? moved.length > 0 || transitionsStore.list !== completed.beforeSnapshot.transitions
+				: !snapshotsEqual(completed.beforeSnapshot, captureSnapshot()))
+		) {
 			commandHistory.addUndoEntry(
 				{
 					type: commandTypeFor(completed.kind, completed.rollingNeighbor !== null, completed.ripple)
@@ -3596,7 +2307,6 @@
 		}
 		drag.ripple = enabled;
 		if (!enabled) {
-			clearSyncLockPreview();
 			// Releasing Shift while Alt is still held morphs back to a rolling edit,
 			// mirroring FreeCut's per-frame Alt && !Shift rolling check.
 			if (drag.altHeld) setRollingMode(true);
@@ -3703,60 +2413,11 @@
 	}
 
 	function onDragKeyUp(event: KeyboardEvent): void {
-		if (event.key === 'Shift') setRippleMode(false);
+		if (event.key === 'Shift') setRippleMode(timelineStore.rippleTrimEnabled && !drag?.altHeld);
 		if (event.key === 'Alt') {
 			if (drag) drag.altHeld = false;
 			setRollingMode(false);
 		}
-	}
-
-	/**
-	 * Canvas-pixel nudge for Shift+Arrow / Mod+Shift+Arrow, ported from FreeCut's
-	 * Shift+Arrow visual-nudge hotkeys (1 px, 10 px with Mod). COLLISION
-	 * RESOLUTION with the timeline frame nudge below: Shift+Arrow moves selected
-	 * *visual* items on the canvas and never touches timeline frames; timeline-only
-	 * kinds (audio/adjustment/controller) keep the frame path (Shift = x10). Plain
-	 * arrows without Shift always stay on the frame path. This matches the
-	 * NUDGE_* shortcut labels ("Nudge selection ... by N px").
-	 * Returns true when a canvas nudge was committed.
-	 */
-	function nudgeSelectionOnCanvas(event: KeyboardEvent, item: TimelineItem): boolean {
-		if (drag || !event.shiftKey) return false;
-		const unit =
-			event.key === 'ArrowLeft'
-				? [-1, 0]
-				: event.key === 'ArrowRight'
-					? [1, 0]
-					: event.key === 'ArrowUp'
-						? [0, -1]
-						: event.key === 'ArrowDown'
-							? [0, 1]
-							: null;
-		if (!unit) return false;
-		const step = event.metaKey || event.ctrlKey ? 10 : 1;
-		const updates = planCanvasNudge(
-			timelineStore.items,
-			selectedItemIds,
-			item.id,
-			unit[0] * step,
-			unit[1] * step
-		).filter(
-			(update) =>
-				!isTrackEffectivelyLocked(
-					timelineStore.itemById.get(update.id)?.trackId ?? '',
-					timelineStore.tracks
-				)
-		);
-		if (updates.length === 0) return false;
-		event.preventDefault();
-		event.stopPropagation();
-		const before = captureSnapshot();
-		timelineStore._updateItems(updates);
-		if (!snapshotsEqual(before, captureSnapshot())) {
-			commandHistory.addUndoEntry({ type: 'NUDGE_ITEMS' }, before);
-			onedit();
-		}
-		return true;
 	}
 
 	function applyKeyboardEdit(
@@ -3764,7 +2425,6 @@
 		item: TimelineItem,
 		kind: TimelineDragKind
 	): void {
-		if (nudgeSelectionOnCanvas(event, item)) return;
 		if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
 		if (isTrackEffectivelyLocked(item.trackId, timelineStore.tracks)) return;
 		if (kind === 'track-push' && trackPushGapBefore(item, timelineStore.items) <= 0) return;
@@ -3800,7 +2460,7 @@
 					item,
 					Math.max(0, item.from + delta),
 					editItems,
-					selectedItemIds.includes(item.id) ? selectedItemIds : [item.id]
+					editorSelection.itemIds.includes(item.id) ? editorSelection.itemIds : [item.id]
 				)
 			);
 		} else if (kind === 'slip') {
@@ -3890,18 +2550,6 @@
 		}
 	}
 
-	function addNamedTrack(kind: TrackKind): void {
-		const number =
-			mediaTracks(timelineStore.tracks).filter((track) => track.kind === kind).length + 1;
-		addTrack(
-			kind,
-			kind === 'video'
-				? m.video_editor_track_video_name({ number })
-				: m.video_editor_track_audio_name({ number })
-		);
-		onedit();
-	}
-
 	function selectTrack(event: MouseEvent, trackId: string): void {
 		const track = timelineStore.tracks.find((candidate) => candidate.id === trackId);
 		if (!track) return;
@@ -3921,17 +2569,6 @@
 		selectedTrackIds = ids;
 	}
 
-	function createGroupFromSelection(): void {
-		const validIds = selectedTrackIds.filter((id) =>
-			mediaTracks(timelineStore.tracks).some((track) => track.id === id)
-		);
-		if (validIds.length === 0) return;
-		const number = timelineStore.tracks.filter(isTrackGroup).length + 1;
-		if (!createTrackGroup(validIds, m.video_editor_track_group_name({ number }))) return;
-		selectedTrackIds = [];
-		onedit();
-	}
-
 	function requestDeleteGroup(trackId: string): void {
 		const group = timelineStore.tracks.find((track) => track.id === trackId && isTrackGroup(track));
 		if (!group) return;
@@ -3941,11 +2578,6 @@
 			trackCount: trackChildren(timelineStore.tracks, group.id).length
 		};
 		deleteGroupDialogOpen = true;
-	}
-
-	function toggleEditTool(tool: AdvancedEditTool): void {
-		activeEditTool = activeEditTool === tool ? null : tool;
-		editPreviewStore.clear();
 	}
 
 	function beginEditPreview(): void {
@@ -4000,27 +2632,6 @@
 		else beginEditPreview();
 	}
 
-	function toggleSnap(): void {
-		const enabled = !timelineStore.snapEnabled;
-		timelineStore._setSnapEnabled(enabled);
-		emitEditorSound(enabled ? 'toggleOn' : 'toggleOff', editorSession.clock.isPlaying);
-	}
-
-	function toggleAudioSkimming(): void {
-		previewPlaybackSettings.toggleAudioSkimming();
-		if (!previewPlaybackSettings.audioSkimmingEnabled) audioSkimController.stop();
-		emitEditorSound(
-			previewPlaybackSettings.audioSkimmingEnabled ? 'toggleOn' : 'toggleOff',
-			editorSession.clock.isPlaying
-		);
-	}
-
-	function toggleLinkedSelection(): void {
-		const enabled = !timelineStore.linkedSelectionEnabled;
-		timelineStore._setLinkedSelectionEnabled(enabled);
-		emitEditorSound(enabled ? 'toggleOn' : 'toggleOff', editorSession.clock.isPlaying);
-	}
-
 	function editTrack(action: () => boolean, sound?: 'toggleOn' | 'toggleOff'): void {
 		if (!action()) return;
 		onedit();
@@ -4032,34 +2643,32 @@
 		if (closeGapAtPosition(timelineContextTarget.trackId, timelineContextTarget.frame)) onedit();
 	}
 
-	function closeContextTrackGaps(): void {
-		if (!contextTrack || contextTrack.isGroup) return;
-		if (closeAllGapsOnTrack(contextTrack.id)) onedit();
+	function closeTrackGaps(trackId: string): void {
+		if (closeAllGapsOnTrack(trackId)) onedit();
 	}
 
-	function removeContextEmptyTracks(): void {
-		if (!contextTrack || contextTrack.isGroup) return;
-		const removedIds = new Set(removeEmptyTracks(contextTrack.id));
+	function removeEmptyTracksFrom(trackId: string): void {
+		const removedIds = new Set(removeEmptyTracks(trackId));
 		if (removedIds.size === 0) return;
-		selectedTrackIds = selectedTrackIds.filter((trackId) => !removedIds.has(trackId));
+		selectedTrackIds = selectedTrackIds.filter((id) => !removedIds.has(id));
 		onedit();
 	}
 
-	function deleteTrack(trackId: string): void {
-		const removedItemIds = new Set(
-			timelineStore.items.filter((item) => item.trackId === trackId).map((item) => item.id)
-		);
-		const selectedWasRemoved = selectedItemId ? removedItemIds.has(selectedItemId) : false;
-		if (!removeTrack(trackId)) return;
-		if (selectedWasRemoved) selectedItemId = null;
-		selectedItemIds = selectedItemIds.filter((id) => !removedItemIds.has(id));
-		selectedTrackIds = selectedTrackIds.filter((id) => id !== trackId);
-		onedit();
+	/** Right-click or "..." on a header selects the track (or the group's tracks) first. */
+	function selectTrackForMenu(track: TimelineTrack): void {
+		const ids = isTrackGroup(track)
+			? trackChildren(timelineStore.tracks, track.id).map((childTrack) => childTrack.id)
+			: [track.id];
+		if (!ids.every((id) => selectedTrackIds.includes(id))) selectedTrackIds = ids;
+	}
+
+	function trackGroupIds(trackId: string): string[] {
+		return selectedTrackIds.includes(trackId) ? selectedTrackIds : [...selectedTrackIds, trackId];
 	}
 
 	onDestroy(() => {
 		if (mixerOpen) onmixerlayoutchange(false, mixerHeight);
-		clearMediaDropPreview(true);
+		drops.clearMediaDropPreview(true);
 		clearActiveMediaDrag();
 		clearHoverPreview();
 		editPreviewStore.clear();
@@ -4075,7 +2684,7 @@
 		if (timelineViewportAnimationFrame !== null)
 			cancelAnimationFrame(timelineViewportAnimationFrame);
 		audioSkimController.dispose();
-		clearEffectDropPreview();
+		drops.clearEffectDropPreview();
 		clearEffectDragData();
 		tiles.dispose();
 		timelineItemObserver?.disconnect();
@@ -4137,9 +2746,8 @@
 	}
 
 	function changeTimelineZoomFromSlider(position: number): void {
-		// Bits UI normalizes an externally supplied value to the nearest step and
-		// reports it through onValueChange. Ignore that sub-step echo so buttons,
-		// wheel input, and restored project zoom remain exact.
+		// The range snaps to its step; ignore sub-step echoes so buttons, wheel
+		// input and restored project zoom remain exact.
 		if (Math.abs(position - timelineZoomToSlider(zoom)) <= 0.000_51) return;
 		applyTimelineZoom(timelineSliderToZoom(position), playheadAnchor());
 	}
@@ -4211,10 +2819,10 @@
 				marquee ||
 				trackHeightResize ||
 				markers.markerDrag ||
-				mediaDropPreview ||
-				effectDropTargetIds.length > 0 ||
-				transitionDropPreview ||
-				sceneDropPreview ||
+				drops.mediaDropPreview ||
+				drops.effectDropTargetIds.length > 0 ||
+				drops.transitionDropPreview ||
+				drops.sceneDropPreview ||
 				deleteGroupDialogOpen ||
 				bentoLayoutOpen ||
 				clearKeyframesDialogOpen
@@ -4306,22 +2914,15 @@
 		}
 	}
 
-	let pendingKeyframeProperty = $state<KeyframeProperty>('opacity');
-	let keyframeEditorMode = $state<KeyframeEditorMode>('dopesheet');
-	let selectedKeyframe = $state<{
-		property: KeyframeProperty;
-		frame: number;
-	} | null>(null);
-
 	const selectedItem = $derived(
-		selectedItemId ? timelineStore.itemById.get(selectedItemId) : undefined
+		editorSelection.itemId ? timelineStore.itemById.get(editorSelection.itemId) : undefined
 	);
 	const clearKeyframeDialogOptions = $derived.by(() => {
 		const grouped = new Map<
 			KeyframeClearProperty,
 			{ value: KeyframeClearProperty; label: string; keyframeCount: number }
 		>();
-		for (const itemId of selectedItemIds) {
+		for (const itemId of editorSelection.itemIds) {
 			const item = timelineStore.itemById.get(itemId);
 			if (!item || isTrackEffectivelyLocked(item.trackId, timelineStore.tracks)) continue;
 			for (const option of keyframeClearOptions(item)) {
@@ -4340,7 +2941,7 @@
 		return [...grouped.values()].toSorted((left, right) => left.label.localeCompare(right.label));
 	});
 	const lockedAnimatedSelectionCount = $derived(
-		selectedItemIds.filter((itemId) => {
+		editorSelection.itemIds.filter((itemId) => {
 			const item = timelineStore.itemById.get(itemId);
 			return (
 				item !== undefined &&
@@ -4352,16 +2953,14 @@
 	const clearableKeyframeCount = $derived(
 		clearKeyframeDialogOptions.reduce((total, option) => total + option.keyframeCount, 0)
 	);
-	const canLinkSelectedItems = $derived(canLinkSelection(timelineStore.items, selectedItemIds));
-	const canUnlinkSelectedItems = $derived(
-		selectedItemIds.some((id) => timelineStore.itemById.get(id)?.linkedGroupId !== undefined)
+	const canLinkSelectedItems = $derived(
+		canLinkSelection(timelineStore.items, editorSelection.itemIds)
 	);
-	const contextTrack = $derived.by(() => {
-		const target = timelineContextTarget;
-		return target?.kind === 'track'
-			? timelineStore.tracks.find((track) => track.id === target.trackId)
-			: undefined;
-	});
+	const canUnlinkSelectedItems = $derived(
+		editorSelection.itemIds.some(
+			(id) => timelineStore.itemById.get(id)?.linkedGroupId !== undefined
+		)
+	);
 	const contextSpaceGap = $derived.by(() => {
 		if (timelineContextTarget?.kind !== 'space' || !timelineContextTarget.trackId) return null;
 		return findTrackGapAtFrame(
@@ -4376,125 +2975,18 @@
 			timelineContextTarget.trackId !== null &&
 			canCloseGapAtPosition(timelineContextTarget.trackId, timelineContextTarget.frame)
 	);
-	const contextTrackGapsCanClose = $derived(
-		contextTrack !== undefined && !contextTrack.isGroup && canCloseAllGapsOnTrack(contextTrack.id)
-	);
-	const contextEmptyTrackIds = $derived.by(() =>
-		contextTrack && !contextTrack.isGroup
-			? emptyTrackIdsForRemoval(timelineStore.tracks, timelineStore.items, contextTrack.id)
-			: []
-	);
 	const contextTransition = $derived.by(() => {
 		const target = timelineContextTarget;
 		return target?.kind === 'transition'
 			? transitionsStore.list.find((transition) => transition.id === target.transitionId)
 			: undefined;
 	});
-	const contextPrimaryItem = $derived(
-		timelineContextTarget?.kind === 'items'
-			? timelineStore.itemById.get(timelineContextTarget.primaryId)
-			: undefined
-	);
-	const contextPrimaryMedia = $derived(
-		contextPrimaryItem?.mediaId ? mediaPool.get(contextPrimaryItem.mediaId) : undefined
-	);
-	const transcriptionPendingSet = $derived(new Set(transcriptionPendingItemIds));
-	const aiCaptionPendingSet = $derived(new Set(aiCaptionPendingItemIds));
-	const contextHasTranscriptCaptions = $derived(
-		contextPrimaryItem
-			? timelineStore.items.some(
-					(item) =>
-						item.captionSource?.type === 'transcript' &&
-						item.captionSource.clipId === contextPrimaryItem.id
-				)
-			: false
-	);
-	const contextHasAiCaptions = $derived(
-		contextPrimaryItem
-			? timelineStore.items.some(
-					(item) =>
-						item.captionSource?.type === 'ai-captions' &&
-						item.captionSource.clipId === contextPrimaryItem.id
-				)
-			: false
-	);
-	const contextCanManageCaptions = $derived(
-		Boolean(
-			contextPrimaryItem &&
-			(contextPrimaryItem.type === 'video' || contextPrimaryItem.type === 'audio') &&
-			contextPrimaryItem.mediaId &&
-			contextPrimaryItem.isReversed !== true &&
-			!isTrackEffectivelyLocked(contextPrimaryItem.trackId, timelineStore.tracks) &&
-			(contextPrimaryItem.type !== 'audio' ||
-				!timelineStore.items.some(
-					(item) =>
-						item.type === 'video' &&
-						item.mediaId === contextPrimaryItem.mediaId &&
-						item.linkedGroupId !== undefined &&
-						item.linkedGroupId === contextPrimaryItem.linkedGroupId
-				))
-		)
-	);
-	const contextCanExtractEmbeddedSubtitles = $derived(
-		contextCanManageCaptions &&
-			contextPrimaryMedia !== undefined &&
-			canExtractEmbeddedSubtitles(contextPrimaryMedia)
-	);
-	const contextItems = $derived.by(() =>
-		timelineContextTarget?.kind === 'items'
-			? timelineContextTarget.itemIds
-					.map((id) => timelineStore.itemById.get(id))
-					.filter((item): item is TimelineItem => item !== undefined)
-			: []
-	);
-	const contextMediaItemIds = $derived(
-		contextItems
-			.filter((item) => item.type === 'video' || item.type === 'audio')
-			.map((item) => item.id)
-	);
-	const contextVoiceText = $derived(
-		contextPrimaryItem?.type === 'text' ? getTextItemPlainText(contextPrimaryItem).trim() : ''
-	);
-	const hasContextPrimaryEditTools = $derived.by(
-		() =>
-			contextPrimaryItem?.type === 'video' ||
-			contextPrimaryItem?.type === 'audio' ||
-			(contextPrimaryItem?.type === 'text' && contextVoiceText.length > 0) ||
-			captionConsolidationTarget !== null
-	);
-	const contextGradeSourceItem = $derived(contextItems.find((item) => hasColorGrade(item.effects)));
-	const contextGradeTargetItemIds = $derived(
-		contextItems.filter((item) => item.type !== 'audio').map((item) => item.id)
-	);
-	const hasContextGradeActions = $derived(
-		contextGradeSourceItem !== undefined ||
-			(Boolean(colorPreviewStore.gradeClipboard?.length) && contextGradeTargetItemIds.length > 0)
-	);
-	const hasContextEditTools = $derived(hasContextPrimaryEditTools || hasContextGradeActions);
 	const contextMarker = $derived.by(() => {
 		const target = timelineContextTarget;
 		return target?.kind === 'marker'
 			? timelineStore.markers.find((marker) => marker.id === target.markerId)
 			: undefined;
 	});
-	const contextItemsEditable = $derived.by(() => {
-		if (timelineContextTarget?.kind !== 'items') return false;
-		return timelineContextTarget.itemIds.some((id) => {
-			const item = timelineStore.itemById.get(id);
-			return item && !isTrackEffectivelyLocked(item.trackId, timelineStore.tracks);
-		});
-	});
-	const contextItemsAllEditable = $derived(
-		contextItems.length > 0 &&
-			contextItems.every((item) => !isTrackEffectivelyLocked(item.trackId, timelineStore.tracks))
-	);
-	const contextMediaItemsEditable = $derived(
-		contextItems.some(
-			(item) =>
-				(item.type === 'video' || item.type === 'audio') &&
-				!isTrackEffectivelyLocked(item.trackId, timelineStore.tracks)
-		)
-	);
 	const canJoinSelectedItems = $derived.by(() => {
 		const lockedTrackIds = new Set(
 			effectiveMediaTracks(timelineStore.tracks)
@@ -4502,7 +2994,7 @@
 				.map((track) => track.id)
 		);
 		const groups = new Map<string, TimelineItem[]>();
-		for (const id of selectedItemIds) {
+		for (const id of editorSelection.itemIds) {
 			const item = timelineStore.itemById.get(id);
 			if (!item || lockedTrackIds.has(item.trackId)) continue;
 			const key = `${item.trackId}\u0000${item.type}`;
@@ -4512,22 +3004,13 @@
 		}
 		return [...groups.values()].some(canJoinMultipleItems);
 	});
-	const contextJoinableNeighbors = $derived.by(() => {
-		if (
-			!contextPrimaryItem ||
-			isTrackEffectivelyLocked(contextPrimaryItem.trackId, timelineStore.tracks)
-		) {
-			return {};
-		}
-		return joinableItemNeighbors(timelineStore.items, contextPrimaryItem);
-	});
 	const captionConsolidationTarget = $derived.by<CaptionConsolidationOptions | null>(() => {
 		const lockedTrackIds = new Set(
 			effectiveMediaTracks(timelineStore.tracks)
 				.filter((track) => track.locked)
 				.map((track) => track.id)
 		);
-		const selected = selectedItemIds
+		const selected = editorSelection.itemIds
 			.map((id) => timelineStore.itemById.get(id))
 			.filter((item): item is TimelineItem => item !== undefined);
 		const sourceClip = selected.find(
@@ -4566,17 +3049,7 @@
 			!transitionsStore.at(selectedItem, frame - selectedItem.from)
 		);
 	});
-	const bentoEligibleIds = $derived(eligibleBentoItemIds(selectedItemIds));
-	const hasContextClipActions = $derived(
-		Boolean(
-			contextPrimaryItem ||
-			canJoinSelectedItems ||
-			bentoEligibleIds.length >= 2 ||
-			captionConsolidationTarget ||
-			clearableKeyframeCount > 0 ||
-			lockedAnimatedSelectionCount > 0
-		)
-	);
+	const bentoEligibleIds = $derived(eligibleBentoItemIds(editorSelection.itemIds));
 	const pathVertexSelection = $derived(
 		selectedItem ? pathVertexSelectionStore.forItem(selectedItem.id) : null
 	);
@@ -4585,32 +3058,33 @@
 			? visiblePathVertexProperties(getAnimatablePropertiesForItem(selectedItem), {
 					itemKeyframes: selectedItem.keyframes,
 					selectedVertexIndices: pathVertexSelection?.indices,
-					showAllVertices: pathVertexSelection?.showAll,
-					alwaysInclude: selectedKeyframe?.property
+					showAllVertices: pathVertexSelection?.showAll
 				})
 			: []
 	);
+
+	onMount(() =>
+		editorCommands.register([placementCommand], {
+			surface: {
+				scope: 'timeline',
+				isActive: () => mediaPlacement.request !== null && drops.mediaDropPreview !== null
+			}
+		})
+	);
+	onMount(() => editorCommands.register(panelCommands));
+	onMount(() =>
+		editorCommands.register([keyboardMoveCommand], {
+			surface: { scope: 'timeline', isActive: () => timelineTool.keyboardMoveItemId !== null }
+		})
+	);
+
+	// The first clip placed on an empty sequence zooms the timeline to fit.
+	let timelineWasEmpty = timelineStore.maxItemEndFrame === 0;
 	$effect(() => {
-		if (availableKeyframeProperties.includes(pendingKeyframeProperty)) return;
-		const property = availableKeyframeProperties.includes('opacity')
-			? 'opacity'
-			: availableKeyframeProperties[0];
-		if (property) pendingKeyframeProperty = property;
+		const empty = timelineStore.maxItemEndFrame === 0;
+		if (timelineWasEmpty && !empty) untrack(() => requestAnimationFrame(zoomToFit));
+		timelineWasEmpty = empty;
 	});
-	const hasPendingKeyframeProperty = $derived(
-		availableKeyframeProperties.includes(pendingKeyframeProperty)
-	);
-	const keyframePropertyOptions = $derived(
-		availableKeyframeProperties.map((property) => ({
-			value: property,
-			label: keyframeLabel(property)
-		}))
-	);
-	const keyframeViewOptions = $derived([
-		{ value: 'dopesheet', label: m.video_editor_keyframe_view_dopesheet() },
-		{ value: 'graph', label: m.video_editor_keyframe_view_graph() },
-		{ value: 'split', label: m.video_editor_keyframe_view_split() }
-	]);
 
 	onMount(() => {
 		if (!scrollContainer) return;
@@ -4620,13 +3094,6 @@
 		observer.observe(scrollContainer);
 		return () => observer.disconnect();
 	});
-
-	function keyframeLabel(property: KeyframeProperty): string {
-		return (
-			(selectedItem && effectPropertyLabel(selectedItem, property)) ??
-			(selectedItem ? editorPropertyLabel(selectedItem, property) : property)
-		);
-	}
 
 	function clearKeyframePropertyLabel(item: TimelineItem, property: KeyframeClearProperty): string {
 		if (property === 'position') return m.video_editor_expression_position();
@@ -4642,315 +3109,21 @@
 	}
 </script>
 
-<svelte:window onkeydown={onPanelKeydown} />
-
-<div class="flex size-full min-h-0 flex-col">
-	<div
-		class="flex max-w-full min-w-0 shrink-0 scroll-px-1 items-center gap-2 overflow-x-auto px-3 py-1"
-		onfocusin={(event) => {
-			const target = event.target;
-			if (!(target instanceof HTMLElement)) return;
-			requestAnimationFrame(() => {
-				if (target.isConnected && document.activeElement === target)
-					target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-			});
-		}}
-	>
-		<span class="text-xs text-[var(--video-editor-muted)]">{m.video_editor_timeline()}</span>
-		<div class="flex items-center gap-0.5 border-l border-[var(--video-editor-border)] pl-2">
-			<Button
-				variant="ghost"
-				size="icon"
-				class="size-7 rounded"
-				aria-label={m.video_editor_add_marker()}
-				title={`${m.video_editor_add_marker()} (M)`}
-				onclick={() => markers.addMarkerAtPlayhead()}
-			>
-				<ProtectedIcon icon="editor-marker" class="size-3.5" />
-			</Button>
-			<MarkerListPopover {onedit} onselect={(marker) => markers.selectMarker(marker)} />
-			<Button
-				variant="ghost"
-				size="icon"
-				class="size-7 rounded data-[active=true]:bg-[var(--video-editor-selection)] data-[active=true]:text-[var(--video-editor-selection-text)]"
-				data-active={timelineStore.snapEnabled}
-				aria-pressed={timelineStore.snapEnabled}
-				aria-label={timelineStore.snapEnabled
-					? m.video_editor_snap_disable()
-					: m.video_editor_snap_enable()}
-				title={timelineStore.snapEnabled
-					? m.video_editor_snap_disable()
-					: m.video_editor_snap_enable()}
-				onclick={toggleSnap}
-			>
-				<ProtectedIcon icon="editor-snap" class="size-3.5" />
-			</Button>
-			<DropdownMenu.Root>
-				<DropdownMenu.Trigger>
-					{#snippet child({ props })}
-						<Button
-							{...props}
-							variant="ghost"
-							size="icon"
-							class="size-7 rounded"
-							aria-label={`${m.video_editor_timeline()}: ${m.image_editor_more_actions()}`}
-							title={`${m.video_editor_timeline()}: ${m.image_editor_more_actions()}`}
-						>
-							<ThemeIcon role="more-horizontal" class="size-3.5" />
-						</Button>
-					{/snippet}
-				</DropdownMenu.Trigger>
-				<DropdownMenu.Content
-					class="video-editor-theme max-h-(--bits-dropdown-menu-content-available-height) w-60 overflow-y-auto"
-					collisionPadding={8}
-					align="start"
-				>
-					<DropdownMenu.Item onclick={() => addNamedTrack('video')}>
-						{m.video_editor_track_add_video()}
-					</DropdownMenu.Item>
-					<DropdownMenu.Item onclick={() => addNamedTrack('audio')}>
-						{m.video_editor_track_add_audio()}
-					</DropdownMenu.Item>
-					<DropdownMenu.Separator />
-					<DropdownMenu.Item
-						disabled={!markerBefore(timelineStore.markers, timelineStore.currentFrame)}
-						onclick={() =>
-							jumpToMarker(markerBefore(timelineStore.markers, timelineStore.currentFrame))}
-					>
-						{m.video_editor_previous_marker()}
-					</DropdownMenu.Item>
-					<DropdownMenu.Item
-						disabled={!markerAfter(timelineStore.markers, timelineStore.currentFrame)}
-						onclick={() =>
-							jumpToMarker(markerAfter(timelineStore.markers, timelineStore.currentFrame))}
-					>
-						{m.video_editor_next_marker()}
-					</DropdownMenu.Item>
-					<DropdownMenu.Separator />
-					<DropdownMenu.Item
-						disabled={!canCreateTrackGroup(selectedTrackIds)}
-						class="max-w-[calc(100vw-2rem)] whitespace-normal"
-						onclick={createGroupFromSelection}
-					>
-						{replacesGroupNames
-							? m.video_editor_track_group_merge()
-							: m.video_editor_track_group_selected()}
-					</DropdownMenu.Item>
-					<DropdownMenu.Separator />
-					<DropdownMenu.CheckboxItem
-						checked={previewPlaybackSettings.audioSkimmingEnabled}
-						onCheckedChange={toggleAudioSkimming}
-					>
-						{m.video_editor_audio_skimming_hint()}
-					</DropdownMenu.CheckboxItem>
-					<DropdownMenu.CheckboxItem
-						checked={timelineStore.linkedSelectionEnabled}
-						onCheckedChange={toggleLinkedSelection}
-					>
-						{m.video_editor_linked_selection_enable()}
-					</DropdownMenu.CheckboxItem>
-					<DropdownMenu.Separator />
-					{#each [['razor', m.video_editor_shortcuts_command_razor_tool()], ['slip', m.video_editor_slip()], ['slide', m.video_editor_slide()], ['rate-stretch', m.video_editor_rate_stretch()], ['track-push', m.video_editor_track_push()]] as tool}
-						<DropdownMenu.CheckboxItem
-							checked={activeEditTool === tool[0]}
-							onCheckedChange={() => toggleEditTool(tool[0] as AdvancedEditTool)}
-						>
-							{tool[1]}
-						</DropdownMenu.CheckboxItem>
-					{/each}
-				</DropdownMenu.Content>
-			</DropdownMenu.Root>
-		</div>
-		<div class="ml-auto flex items-center gap-1">
-			{#if selectedItem}
-				<DropdownMenu.Root>
-					<DropdownMenu.Trigger>
-						{#snippet child({ props })}
-							<Button
-								{...props}
-								variant="ghost"
-								size="icon"
-								class="size-7 rounded"
-								aria-label={`${selectedItem.label}: ${m.image_editor_more_actions()}`}
-								title={`${selectedItem.label}: ${m.image_editor_more_actions()}`}
-							>
-								<ThemeIcon role="more-horizontal" class="size-3.5" />
-							</Button>
-						{/snippet}
-					</DropdownMenu.Trigger>
-					<DropdownMenu.Content class="video-editor-theme w-60" align="end">
-						<DropdownMenu.Item
-							disabled={bentoEligibleIds.length < 2}
-							onclick={() => (bentoLayoutOpen = true)}
-						>
-							{m.video_editor_bento_open()}
-						</DropdownMenu.Item>
-						<DropdownMenu.Item
-							disabled={!canFreezeSelectedItem || freezeFramePending}
-							onclick={() => onfreezeframe(selectedItem.id)}
-						>
-							{m.video_editor_freeze_frame()}
-						</DropdownMenu.Item>
-						<DropdownMenu.Item disabled={!canJoinSelectedItems} onclick={joinSelection}>
-							{m.video_editor_join_selected()}
-						</DropdownMenu.Item>
-						{#if captionConsolidationTarget}
-							<DropdownMenu.Item onclick={consolidateSelection}>
-								{m.video_editor_consolidate_captions()}
-							</DropdownMenu.Item>
-						{/if}
-						<DropdownMenu.Separator />
-						<DropdownMenu.Item disabled={!canLinkSelectedItems} onclick={linkSelection}>
-							{m.video_editor_link_selected()}
-						</DropdownMenu.Item>
-						<DropdownMenu.Item disabled={!canUnlinkSelectedItems} onclick={unlinkSelection}>
-							{m.video_editor_unlink_selected()}
-						</DropdownMenu.Item>
-					</DropdownMenu.Content>
-				</DropdownMenu.Root>
-				<span
-					class="mr-2 max-w-40 truncate rounded bg-[var(--video-editor-control)] px-2 py-0.5 text-xs"
-				>
-					{selectedItemIds.length > 1
-						? m.video_editor_items_selected({ count: selectedItemIds.length })
-						: selectedItem.label}
-				</span>
-				<Button
-					variant="ghost"
-					size="icon"
-					class="size-7 rounded data-[active=true]:bg-[var(--video-editor-selection)] data-[active=true]:text-[var(--video-editor-selection-text)]"
-					data-active={keyframesOpen}
-					aria-pressed={keyframesOpen}
-					aria-label={m.video_editor_keyframes()}
-					title={m.video_editor_keyframes()}
-					onclick={() => (keyframesOpen = !keyframesOpen)}
-				>
-					<ProtectedIcon icon="editor-keyframe" class="size-3.5" />
-				</Button>
-				{#if keyframesOpen}
-					<AppSelect
-						class="h-7 w-36 text-xs"
-						value={pendingKeyframeProperty}
-						disabled={!hasPendingKeyframeProperty}
-						options={keyframePropertyOptions}
-						ariaLabel={m.video_editor_keyframe_property()}
-						onValueChange={(value) => keyframesPanel?.setPendingKeyframeProperty(value)}
-					/>
-					<button
-						type="button"
-						class="flex items-center gap-1 rounded px-1 py-0.5 text-xs hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] disabled:cursor-not-allowed disabled:opacity-40 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-						disabled={!hasPendingKeyframeProperty}
-						onclick={() => keyframesPanel?.addKeyframeAtPlayhead(pendingKeyframeProperty)}
-						><ProtectedIcon icon="editor-keyframe" class="size-2.5 fill-current" />
-						{m.video_editor_keyframe_add()}</button
-					>
-					<button
-						type="button"
-						class="rounded px-1.5 py-0.5 text-xs font-semibold text-[var(--video-editor-muted)] hover:bg-[var(--video-editor-control-hover)] disabled:cursor-not-allowed disabled:opacity-40 data-[active=true]:bg-[var(--video-editor-primary)] data-[active=true]:text-[var(--video-editor-primary-text)] [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-						data-active={selectedItem
-							? autoKeyframeStore.isEnabled(selectedItem.id, pendingKeyframeProperty)
-							: false}
-						aria-pressed={selectedItem
-							? autoKeyframeStore.isEnabled(selectedItem.id, pendingKeyframeProperty)
-							: false}
-						disabled={!hasPendingKeyframeProperty}
-						aria-label={m.video_editor_property_auto_key({
-							property: keyframeLabel(pendingKeyframeProperty)
-						})}
-						onclick={() =>
-							selectedItem && autoKeyframeStore.toggle(selectedItem.id, pendingKeyframeProperty)}
-						>A</button
-					>
-					<button
-						type="button"
-						class="rounded px-1 py-0.5 text-xs hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] disabled:cursor-not-allowed disabled:opacity-40 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-						disabled={clearableKeyframeCount === 0}
-						aria-label={m.video_editor_clear_keyframes_toolbar()}
-						title={m.video_editor_clear_keyframes_toolbar_hint()}
-						onclick={openClearKeyframesDialog}
-					>
-						{m.video_editor_clear_keyframes_toolbar()}
-					</button>
-					<AppSelect
-						class="h-7 w-24 text-xs"
-						value={keyframeEditorMode}
-						options={keyframeViewOptions}
-						ariaLabel={m.video_editor_keyframe_view()}
-						onValueChange={(value) => keyframesPanel?.setKeyframeEditorMode(value)}
-					/>
-				{/if}
-			{/if}
-			<Button
-				variant="ghost"
-				size="icon"
-				class="size-7 rounded data-[active=true]:bg-[var(--video-editor-selection)] data-[active=true]:text-[var(--video-editor-selection-text)]"
-				data-active={beatPanelOpen}
-				aria-pressed={beatPanelOpen}
-				aria-label={m.video_editor_beat_panel_title()}
-				title={m.video_editor_beat_panel_title()}
-				onclick={toggleBeatPanel}
-			>
-				<ThemeIcon role="audio" class="size-3.5" />
-			</Button>
-			<Button
-				variant="ghost"
-				size="icon"
-				class="size-7 rounded data-[active=true]:bg-[var(--video-editor-selection)] data-[active=true]:text-[var(--video-editor-selection-text)]"
-				data-active={mixerOpen}
-				aria-pressed={mixerOpen}
-				aria-label={m.video_editor_mixer_toggle()}
-				title={m.video_editor_mixer_toggle_hint()}
-				onclick={toggleMixer}
-			>
-				<ThemeIcon role="controls" class="size-3.5" />
-			</Button>
-			<button
-				type="button"
-				class="rounded p-1 hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-				aria-label={m.video_editor_zoom_out()}
-				title={m.video_editor_zoom_out_hint()}
-				onclick={() => zoomBy(1 / TIMELINE_ZOOM_STEP)}
-			>
-				<ProtectedIcon icon="editor-zoom-out" class="size-4" />
-			</button>
-			<Slider
-				class="w-28"
-				min={0}
-				max={1}
-				step={0.001}
-				value={timelineZoomToSlider(zoom)}
-				ariaLabel={m.video_editor_zoom()}
-				onValueChange={changeTimelineZoomFromSlider}
-			/>
-			<button
-				type="button"
-				class="rounded p-1 hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-				aria-label={m.video_editor_zoom_in()}
-				title={m.video_editor_zoom_in_hint()}
-				onclick={() => zoomBy(TIMELINE_ZOOM_STEP)}
-			>
-				<ProtectedIcon icon="editor-zoom-in" class="size-4" />
-			</button>
-			<button
-				type="button"
-				class="min-w-10 rounded px-1 py-0.5 font-mono text-xs text-[var(--video-editor-muted)] tabular-nums hover:bg-[var(--video-editor-control-hover)] hover:text-[var(--video-editor-text)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-				aria-label={m.video_editor_zoom_100()}
-				title={m.video_editor_zoom_100_hint()}
-				onclick={zoomTo100}
-			>
-				{Math.round(zoom * 100)}%
-			</button>
-			<button
-				type="button"
-				class="rounded p-1 hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-				aria-label={m.video_editor_zoom_fit()}
-				title={m.video_editor_zoom_fit_hint()}
-				onclick={zoomToFit}
-			>
-				<ProtectedIcon icon="editor-zoom-fit" class="size-4" />
-			</button>
-		</div>
-	</div>
+<div class="flex size-full min-h-0 flex-col" bind:clientHeight={panelHeight}>
+	<TimelineToolbar
+		{zoom}
+		hint={keyboardMoveHint ?? toolbarHint}
+		{mixerOpen}
+		keyframesOpen={keyframeSheet.open && selectedItem !== undefined}
+		keyframesDisabledReason={selectedItem ? null : m.video_editor_command_reason_select_clip()}
+		onzoomslider={changeTimelineZoomFromSlider}
+		onfit={zoomToFit}
+		ontogglemixer={toggleMixer}
+		ontogglekeyframes={() => void editorCommands.invoke('keyframes.toggleEditor')}
+		onaddmarker={() => markers.addMarkerAtPlayhead()}
+		onselectmarker={(marker) => markers.selectMarker(marker)}
+		{onedit}
+	/>
 	<DestructiveConfirmDialog
 		bind:open={deleteGroupDialogOpen}
 		title={m.video_editor_track_group_delete_title()}
@@ -4971,11 +3144,12 @@
 			selectedTrackIds = selectedTrackIds.filter((id) =>
 				mediaTracks(timelineStore.tracks).some((track) => track.id === id)
 			);
-			selectedItemIds = selectedItemIds.filter((id) => {
+			editorSelection.itemIds = editorSelection.itemIds.filter((id) => {
 				const item = timelineStore.itemById.get(id);
 				return item ? !removedTrackIds.has(item.trackId) : false;
 			});
-			if (selectedItemId && !timelineStore.itemById.has(selectedItemId)) selectedItemId = null;
+			if (editorSelection.itemId && !timelineStore.itemById.has(editorSelection.itemId))
+				editorSelection.itemId = null;
 			onedit();
 			return { ok: true };
 		}}
@@ -4989,9 +3163,15 @@
 		onapplied={() => onedit()}
 	/>
 
+	{#if repeatOpen}
+		{#await import('./repeat-selection-dialog.svelte') then { default: RepeatSelectionDialog }}
+			<RepeatSelectionDialog bind:open={repeatOpen} itemIds={editorSelection.ids} />
+		{/await}
+	{/if}
+
 	<ClearKeyframesDialog
 		bind:open={clearKeyframesDialogOpen}
-		itemIds={selectedItemIds}
+		itemIds={editorSelection.itemIds}
 		options={clearKeyframeDialogOptions}
 		lockedItemCount={lockedAnimatedSelectionCount}
 		oncleared={(result) => {
@@ -5002,12 +3182,8 @@
 	/>
 
 	<div class="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
-		{#if selectedMarker || mixerOpen || beatPanelOpen}
-			<div
-				class="max-h-1/2 shrink-0 overflow-y-auto {mixerOpen || beatPanelOpen
-					? 'min-h-24'
-					: 'min-h-9'}"
-			>
+		{#if selectedMarker || mixerOpen}
+			<div class="max-h-1/2 shrink-0 overflow-y-auto {mixerOpen ? 'min-h-24' : 'min-h-9'}">
 				{#if selectedMarker}
 					<div
 						class="flex min-h-9 max-w-full items-center gap-2 overflow-x-auto border-t border-[var(--video-editor-border)] px-3 py-1 text-xs"
@@ -5022,6 +3198,7 @@
 							{m.video_editor_marker_label()}
 							<Input
 								class="h-7 w-44 rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-field)] px-2 text-[var(--video-editor-field-text)] outline-none focus:border-[var(--video-editor-focus-border)]"
+								data-marker-label-input
 								value={markers.markerLabelDraft}
 								oninput={(event) => (markers.markerLabelDraft = event.currentTarget.value)}
 								onblur={() =>
@@ -5070,7 +3247,7 @@
 										aria-label={m.video_editor_marker_color()}
 									>
 										<span
-											class="size-4 rounded-full border border-black/30"
+											class="size-4 rounded-full border border-[var(--video-editor-border)]"
 											style={`background:${selectedMarker.color}`}
 										></span>
 									</Button>
@@ -5100,15 +3277,15 @@
 									{#each MARKER_PRESET_COLORS as color, index (color)}
 										<button
 											type="button"
-											class="grid size-6 place-items-center rounded focus-visible:outline-2 focus-visible:outline-[oklch(0.66_0.14_45)] [@media(pointer:coarse)]:size-11"
+											class="grid size-6 place-items-center rounded focus-visible:outline-2 focus-visible:outline-[var(--video-editor-accent)] [@media(pointer:coarse)]:size-11"
 											aria-label={m.video_editor_marker_color_choice({ number: index + 1 })}
 											aria-pressed={selectedMarker.color.toLowerCase() === color.toLowerCase()}
 											onclick={() => markers.commitMarkerPatch(selectedMarker, { color })}
 										>
 											<span
-												class="size-4 rounded-full border border-black/30 {selectedMarker.color.toLowerCase() ===
+												class="size-4 rounded-full border border-[var(--video-editor-border)] {selectedMarker.color.toLowerCase() ===
 												color.toLowerCase()
-													? 'ring-2 ring-white/80'
+													? 'ring-2 ring-[var(--video-editor-text)]'
 													: ''}"
 												style={`background:${color}`}
 											></span>
@@ -5128,16 +3305,23 @@
 								</Button>
 							</DropdownMenu.Content>
 						</DropdownMenu.Root>
-						<Button
-							variant="ghost"
-							size="icon"
-							class="ml-auto size-7 rounded text-red-300 hover:bg-red-500/15 hover:text-red-200"
-							aria-label={m.video_editor_delete_marker()}
-							title={`${m.video_editor_delete_marker()} (Shift+M)`}
-							onclick={() => markers.deleteTimelineMarker(selectedMarker.id)}
+						<Tip
+							label={m.video_editor_delete_marker()}
+							shortcut={formatShortcutBinding(keyboardShortcuts.bindings.REMOVE_MARKER)}
 						>
-							<ThemeIcon role="delete" class="size-3.5" />
-						</Button>
+							{#snippet trigger(props)}
+								<Button
+									{...props}
+									variant="ghost"
+									size="icon"
+									class="ms-auto size-7 rounded text-red-300 hover:bg-red-500/15 hover:text-red-200"
+									aria-label={m.video_editor_delete_marker()}
+									onclick={() => markers.deleteTimelineMarker(selectedMarker.id)}
+								>
+									<ThemeIcon role="delete" class="size-3.5" />
+								</Button>
+							{/snippet}
+						</Tip>
 					</div>
 				{/if}
 
@@ -5160,10 +3344,6 @@
 						<AudioMixerPanel />
 					</div>
 				{/if}
-
-				{#if beatPanelOpen}
-					<BeatDetectionPanel bind:selectedItemId />
-				{/if}
 			</div>
 		{/if}
 
@@ -5179,6 +3359,9 @@
 						oncontextmenucapture={prepareTimelineContextMenu}
 						onkeydown={openTimelineContextMenuFromKeyboard}
 						onscroll={scheduleTimelineViewportUpdate}
+						onpointerdowncapture={() => {
+							if (timelineTool.keyboardMoveItemId) finishKeyboardMove(false);
+						}}
 						onpointerdown={(event) => {
 							clearHoverPreview();
 							if (mediaPlacement.request) return;
@@ -5194,29 +3377,47 @@
 					>
 						{#if mediaPlacement.request || rejectedMove}
 							<div
-								class="pointer-events-none absolute top-1 right-2 left-2 z-[70] w-auto rounded-md border border-[oklch(0.38_0.015_55)] bg-[oklch(0.17_0.01_55_/_0.96)] px-3 py-1.5 text-xs text-white shadow-xl sm:right-auto sm:left-1/2 sm:w-max sm:max-w-[calc(100%-1rem)] sm:-translate-x-1/2"
+								class="pointer-events-none absolute start-2 end-2 top-1 z-[70] w-auto rounded-md border border-[var(--video-editor-overlay-border)] bg-[var(--video-editor-overlay)] px-3 py-1.5 text-xs text-[var(--video-editor-overlay-text)] shadow-xl sm:end-auto sm:left-1/2 sm:w-max sm:max-w-[calc(100%-1rem)] sm:-translate-x-1/2"
 								role="status"
 								aria-live="polite"
 								data-media-placement-status
 							>
 								<span class="font-medium"
-									>{mediaDropPreview?.label ?? mediaPlacement.request?.payload.label ?? ''}</span
+									>{drops.mediaDropPreview?.label ??
+										mediaPlacement.request?.payload.label ??
+										''}</span
 								>
-								<span class="ml-1 text-[oklch(0.7_0.015_55)]">
+								{#if mediaPlacement.request && drops.mediaDropPreview && !rejectedMove}
+									<span class="ms-1 tabular-nums"
+										>{m.video_editor_media_placement_position({
+											track: drops.mediaDropPreview.newTrack
+												? m.video_editor_media_placement_new_track_badge()
+												: (trackBadgeById.get(drops.mediaDropPreview.trackId) ??
+													m.video_editor_media_placement_new_track_badge()),
+											time: formatTimelinePreviewTimecode(
+												drops.mediaDropPreview.from,
+												timelineStore.fps
+											)
+										})}</span
+									>
+								{/if}
+								<span class="ms-1 text-[var(--video-editor-overlay-muted)]">
 									{rejectedMove
 										? m.video_editor_media_placement_unavailable()
-										: !mediaDropPreview
+										: !drops.mediaDropPreview
 											? m.video_editor_media_placement_instruction()
-											: mediaDropPreview.valid
-												? m.video_editor_media_placement_ready()
-												: m.video_editor_media_placement_unavailable()}
+											: drops.mediaDropPreview.newTrack
+												? m.video_editor_media_placement_new_track()
+												: drops.mediaDropPreview.valid
+													? m.video_editor_media_placement_ready()
+													: m.video_editor_media_placement_unavailable()}
 								</span>
 							</div>
 						{/if}
 						<div class="relative select-none" style="width:{timelineWidth}px">
 							{#if marquee?.active}
 								<div
-									class="pointer-events-none absolute z-50 border border-[oklch(0.72_0.14_45)] bg-[oklch(0.66_0.14_45_/_0.16)]"
+									class="pointer-events-none absolute z-50 border border-[var(--video-editor-accent-strong)] bg-[var(--video-editor-accent-soft)]"
 									style={marqueeStyle()}
 									data-timeline-marquee
 								></div>
@@ -5239,12 +3440,12 @@
 								onpointerdown={startRulerScrub}
 							>
 								<div
-									class="sticky left-0 z-30 h-full border-r border-[var(--video-editor-border)] bg-[var(--timeline-track)]"
+									class="sticky start-0 z-30 h-full border-e border-[var(--video-editor-border)] bg-[var(--timeline-track)]"
 									style="width:{TRACK_HEADER_WIDTH}px"
 								></div>
 								{#each rulerTicks() as tick (tick)}
 									<span
-										class="absolute bottom-0 border-l border-[var(--video-editor-border)] pl-1 font-mono text-xs text-[var(--video-editor-muted)]"
+										class="absolute bottom-0 border-s border-[var(--video-editor-border)] ps-1 font-mono text-xs text-[var(--video-editor-muted)]"
 										style="left:{timelineX(tick)}px"
 									>
 										{tickLabel(tick)}
@@ -5256,31 +3457,43 @@
 								role="group"
 								aria-label={m.video_editor_markers_lane()}
 							>
-								{#each [...timelineStore.markers].sort((left, right) => left.frame - right.frame) as marker (marker.id)}
-									<button
-										type="button"
-										class="pointer-events-auto absolute top-0 flex h-6 w-5 -translate-x-1/2 cursor-grab items-start justify-center pt-0.5 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-white active:cursor-grabbing [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
-										style="left:{timelineX(marker.frame)}px"
-										aria-label={`${markers.markerName(marker)}, ${m.video_editor_marker_frame_value({ frame: marker.frame })}`}
-										aria-pressed={timelineStore.selectedMarkerId === marker.id}
-										title={`${markers.markerName(marker)} · ${m.video_editor_marker_frame_value({ frame: marker.frame })} · ${m.video_editor_marker_keyboard()}`}
-										data-timeline-marker={marker.id}
-										data-marquee-ignore
-										onpointerdown={(event) => markers.startMarkerDrag(event, marker)}
-										ondblclick={(event) => {
-											event.stopPropagation();
-											markers.deleteTimelineMarker(marker.id);
-										}}
-										onkeydown={(event) => markers.onMarkerKeydown(event, marker)}
+								{#each sortedMarkers as marker (marker.id)}
+									<Tip
+										label={`${markers.markerName(marker)} · ${m.video_editor_marker_frame_value({ frame: marker.frame })}`}
+										hint={m.video_editor_marker_keyboard()}
 									>
-										<span
-											class="block h-0 w-0 border-r-[6px] border-l-[6px] border-r-transparent border-l-transparent drop-shadow-sm {timelineStore.selectedMarkerId ===
-											marker.id
-												? 'drop-shadow-[0_0_2px_white]'
-												: ''}"
-											style={`border-top:10px solid ${marker.color}`}
-										></span>
-									</button>
+										{#snippet trigger(props)}
+											<button
+												{...props}
+												type="button"
+												class="pointer-events-auto absolute top-0 flex h-6 w-5 -translate-x-1/2 cursor-grab items-start justify-center pt-0.5 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--video-editor-accent-strong)] active:cursor-grabbing [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+												style="left:{timelineX(marker.frame)}px"
+												aria-label={`${markers.markerName(marker)}, ${m.video_editor_marker_frame_value({ frame: marker.frame })}`}
+												aria-pressed={timelineStore.selectedMarkerId === marker.id}
+												data-timeline-marker={marker.id}
+												data-marquee-ignore
+												onpointerdown={(event) => markers.startMarkerDrag(event, marker)}
+												ondblclick={(event) => {
+													event.stopPropagation();
+													markers.selectMarker(marker);
+													requestAnimationFrame(() => {
+														document
+															.querySelector<HTMLInputElement>('[data-marker-label-input]')
+															?.focus();
+													});
+												}}
+												onkeydown={(event) => markers.onMarkerKeydown(event, marker)}
+											>
+												<span
+													class="block h-0 w-0 border-s-[6px] border-e-[6px] border-s-transparent border-e-transparent drop-shadow-sm {timelineStore.selectedMarkerId ===
+													marker.id
+														? 'drop-shadow-[0_0_2px_var(--video-editor-text)]'
+														: ''}"
+													style={`border-top:10px solid ${marker.color}`}
+												></span>
+											</button>
+										{/snippet}
+									</Tip>
 								{/each}
 							</div>
 							<TimelineVoiceoverOverlay {timelineX} pixelsPerFrame={pxPerFrame} />
@@ -5294,103 +3507,48 @@
 									...track,
 									...effectiveTrackState(track, timelineStore.tracks)
 								}}
-								{@const renderPlan = timelineRenderPlan(track.id)}
+								{@const promotedItemId = trackPromotedItemId(track.id)}
+								{@const renderPlan = timelineRenderPlan(track.id, promotedItemId)}
 								{@const trackTransitions = visibleTransitionsForTrack(track.id, renderPlan)}
+								{@const trackDimmed =
+									resolvedTrack.visible === false ||
+									(track.kind === 'audio' && resolvedTrack.muted)}
 								<div
-									class="relative isolate border-b border-[var(--video-editor-border)] {resolvedTrack.visible ===
-										false ||
-									(track.kind === 'audio' && resolvedTrack.muted)
+									class="relative isolate border-b border-[var(--video-editor-border)] {trackDimmed
 										? 'bg-[var(--video-editor-control)]'
-										: ''} {track.isGroup ? 'z-[31] bg-[var(--video-editor-control-hover)]' : ''}"
+										: ''} {track.isGroup
+										? 'z-[31] bg-[var(--video-editor-control-hover)]'
+										: ''} {moveGhost?.trackIds.has(track.id) ? 'z-[32]' : ''}"
 									style="height:{track.height}px"
 									data-track={track.id}
 									role="group"
 									aria-label={track.name}
 									onpointerdown={track.isGroup
 										? undefined
-										: (event) => placeMediaWithPointer(event, track.id)}
+										: (event) => drops.placeMediaWithPointer(event, track.id)}
 									onpointermove={track.isGroup
 										? undefined
-										: (event) => {
-												const request = mediaPlacement.request;
-												const resolved = request ? resolveDraggedMedia(request.payload) : null;
-												if (!request || !resolved) return;
-												const position = snappedMediaFrame(
-													event.clientX,
-													resolved.durationInFrames
-												);
-												updateMediaDropPreview(
-													request.payload,
-													track.id,
-													position.from,
-													position.snapTarget
-												);
-											}}
+										: (event) => drops.hoverMediaPlacement(event, track.id)}
 									ondragenter={track.isGroup
 										? undefined
-										: (event) => {
-												if (
-													!previewMediaDrop(event, track.id) &&
-													!previewGeneratedItemDrop(event, track.id) &&
-													!previewStickerDrop(event, track.id) &&
-													!previewStockDrop(event, track.id) &&
-													!previewLottieDrop(event, track.id) &&
-													!previewEffectAdjustmentDrop(event, track.id)
-												) {
-													previewSceneDrop(event, track.id);
-												}
-											}}
+										: (event) => drops.previewTrackDrop(event, track.id)}
 									ondragover={track.isGroup
 										? undefined
-										: (event) => {
-												if (
-													!previewMediaDrop(event, track.id) &&
-													!previewGeneratedItemDrop(event, track.id) &&
-													!previewStickerDrop(event, track.id) &&
-													!previewStockDrop(event, track.id) &&
-													!previewLottieDrop(event, track.id) &&
-													!previewEffectAdjustmentDrop(event, track.id)
-												) {
-													previewSceneDrop(event, track.id);
-												}
-											}}
-									ondragleave={track.isGroup
-										? undefined
-										: (event) => {
-												leaveMediaDrop(event);
-												leaveGeneratedItemDrop(event);
-												leaveStickerDrop(event);
-												leaveStockDrop(event);
-												leaveLottieDrop(event);
-												leaveEffectAdjustmentDrop(event);
-												leaveSceneDrop(event);
-											}}
-									ondrop={track.isGroup
-										? undefined
-										: (event) => {
-												if (
-													!dropMedia(event, track.id) &&
-													!dropSticker(event, track.id) &&
-													!dropStock(event, track.id) &&
-													!dropLottie(event, track.id) &&
-													!dropGeneratedItem(event, track.id) &&
-													!dropEffectAdjustment(event, track.id)
-												) {
-													dropScene(event, track.id);
-												}
-											}}
+										: (event) => drops.previewTrackDrop(event, track.id)}
+									ondragleave={track.isGroup ? undefined : drops.leaveTrackDrop}
+									ondrop={track.isGroup ? undefined : (event) => drops.dropOnTrack(event, track.id)}
 								>
 									<div
-										class="sticky left-0 z-30 h-full"
+										class="sticky start-0 z-30 h-full"
 										style="width:{TRACK_HEADER_WIDTH}px"
 										data-marquee-ignore
 									>
 										<TimelineTrackHeader
 											{track}
 											effectiveTrack={resolvedTrack}
-											itemCount={track.isGroup
-												? trackChildren(timelineStore.tracks, track.id).length
-												: (timelineStore.itemsByTrackId.get(track.id) ?? []).length}
+											badge={trackBadgeById.get(track.id)}
+											targeted={targetedTrackIds.has(track.id)}
+											clipCount={trackClipCount(track.id)}
 											canDelete={track.isGroup
 												? mediaTracks(timelineStore.tracks).length -
 														trackChildren(timelineStore.tracks, track.id).length >=
@@ -5421,138 +3579,29 @@
 											ondeletegroup={() => requestDeleteGroup(track.id)}
 											onmoveup={() => editTrack(() => moveTrack(track.id, -1))}
 											onmovedown={() => editTrack(() => moveTrack(track.id, 1))}
-											onrename={(name) => editTrack(() => renameTrack(track.id, name))}
+											ongroup={() => groupWithSelection(track.id)}
+											canGroup={() => canCreateTrackGroup(trackGroupIds(track.id))}
+											canCloseGaps={() => canCloseAllGapsOnTrack(track.id)}
+											onclosegaps={() => closeTrackGaps(track.id)}
+											emptyTrackCount={() =>
+												emptyTrackIdsForRemoval(timelineStore.tracks, timelineStore.items, track.id)
+													.length}
+											ondeleteempty={() => removeEmptyTracksFrom(track.id)}
+											onmenuopen={() => selectTrackForMenu(track)}
 											onreorderpointerdown={(event) => trackReorder.start(event, track.id)}
-											onheightpointerdown={(event) => startTrackHeightResize(event, track.id)}
-											onheightkeydown={(event) => resizeTrackHeightFromKeyboard(event, track.id)}
-											onheightreset={(event) => resetTrackHeight(event, track.id)}
-											onvisibility={() =>
-												editTrack(
-													() => toggleTrackVisibility(track.id),
-													track.visible === false ? 'toggleOn' : 'toggleOff'
-												)}
-											onmute={() =>
-												editTrack(
-													() => toggleTrackMute(track.id),
-													track.muted ? 'toggleOff' : 'toggleOn'
-												)}
-											onsolo={() =>
-												editTrack(
-													() => toggleTrackSolo(track.id),
-													track.solo ? 'toggleOff' : 'toggleOn'
-												)}
-											onlock={() =>
-												editTrack(
-													() => toggleTrackLock(track.id),
-													track.locked ? 'toggleOff' : 'toggleOn'
-												)}
-											onsynclock={() =>
-												editTrack(
-													() => toggleTrackSyncLock(track.id),
-													track.syncLock ? 'toggleOff' : 'toggleOn'
-												)}
-											ondelete={() => deleteTrack(track.id)}
 										/>
 									</div>
-									{#if sceneDropPreview?.trackId === track.id}
-										<div
-											class="pointer-events-none absolute top-1 z-20 h-[calc(100%-8px)] overflow-hidden rounded-sm border border-dashed border-[oklch(0.72_0.13_45)] bg-[oklch(0.4_0.04_250_/_0.78)] px-2 py-1 text-xs text-white shadow-lg"
-											style={clipStyle({
-												from: sceneDropPreview.from,
-												durationInFrames: sceneDropPreview.durationInFrames,
-												type: 'video'
-											})}
-											data-scene-drop-preview
-										>
-											<span class="block truncate">{sceneDropPreview.label}</span>
-											<span class="sr-only" role="status" aria-live="polite">
-												{m.video_editor_scene_drop_ready()}
-											</span>
-										</div>
-									{/if}
-									{#if generatedItemDropPreview?.trackId === track.id}
-										<div
-											class="pointer-events-none absolute top-1 z-20 flex h-[calc(100%-8px)] items-center overflow-hidden rounded-sm border border-dashed border-fuchsia-300 bg-fuchsia-950/80 px-2 py-1 text-xs text-white shadow-lg"
-											style={clipStyle({
-												from: generatedItemDropPreview.from,
-												durationInFrames: generatedItemDropPreview.durationInFrames,
-												type: 'text'
-											})}
-											data-generated-item-drop-preview
-										>
-											<span class="block truncate">{generatedItemDropPreview.label}</span>
-										</div>
-									{/if}
-									{#if stickerDropPreview?.trackId === track.id}
-										<div
-											class="pointer-events-none absolute top-1 z-20 flex h-[calc(100%-8px)] items-center overflow-hidden rounded-sm border border-dashed border-amber-300 bg-amber-950/80 px-2 py-1 text-xs text-white shadow-lg"
-											style={clipStyle({
-												from: stickerDropPreview.from,
-												durationInFrames: stickerDropPreview.durationInFrames,
-												type: 'image'
-											})}
-											data-sticker-drop-preview
-										>
-											<span class="block truncate">{stickerDropPreview.label}</span>
-										</div>
-									{/if}
-									{#if stockDropPreview?.trackId === track.id}
-										<div
-											class="pointer-events-none absolute top-1 z-20 flex h-[calc(100%-8px)] items-center overflow-hidden rounded-sm border border-dashed border-sky-300 bg-sky-950/80 px-2 py-1 text-xs text-white shadow-lg"
-											style={clipStyle({
-												from: stockDropPreview.from,
-												durationInFrames: stockDropPreview.durationInFrames,
-												type: 'video'
-											})}
-											data-stock-drop-preview
-										>
-											<span class="block truncate">{stockDropPreview.label}</span>
-										</div>
-									{/if}
-									{#if lottieDropPreview?.trackId === track.id}
-										<div
-											class="pointer-events-none absolute top-1 z-20 flex h-[calc(100%-8px)] items-center overflow-hidden rounded-sm border border-dashed border-violet-300 bg-violet-950/80 px-2 py-1 text-xs text-white shadow-lg"
-											style={clipStyle({
-												from: lottieDropPreview.from,
-												durationInFrames: lottieDropPreview.durationInFrames,
-												type: 'video'
-											})}
-											data-lottie-drop-preview
-										>
-											<span class="block truncate">{lottieDropPreview.label}</span>
-										</div>
-									{/if}
-									{#if effectAdjustmentDropPreview?.trackId === track.id}
-										<div
-											class="pointer-events-none absolute top-1 z-20 flex h-[calc(100%-8px)] items-center overflow-hidden rounded-sm border border-dashed border-[oklch(0.72_0.14_45)] bg-[oklch(0.3_0.08_45_/_0.84)] px-2 py-1 text-xs text-white shadow-lg"
-											style={clipStyle({
-												from: effectAdjustmentDropPreview.from,
-												durationInFrames: effectAdjustmentDropPreview.durationInFrames,
-												type: 'adjustment'
-											})}
-											data-effect-adjustment-drop-preview
-										>
-											<span class="block truncate">{effectAdjustmentDropPreview.label}</span>
-										</div>
-									{/if}
-									{#if mediaDropPreview && (mediaDropPreview.trackId === track.id || mediaDropPreview.secondaryTrackId === track.id)}
-										<div
-											class="pointer-events-none absolute top-1 z-20 flex h-[calc(100%-8px)] items-center overflow-hidden rounded-sm border border-dashed px-2 py-1 text-xs text-white shadow-lg {mediaDropPreview.valid
-												? 'border-[oklch(0.72_0.14_145)] bg-[oklch(0.32_0.09_145_/_0.86)]'
-												: 'border-red-400 bg-red-500/25'}"
-											style={`left:${timelineX(mediaDropPreview.from)}px;width:${frameToPx(mediaDropPreview.durationInFrames)}px`}
-											data-media-drop-preview
-											data-valid={String(mediaDropPreview.valid)}
-											data-reason={mediaDropPreview.reason ?? undefined}
-											data-secondary={String(mediaDropPreview.secondaryTrackId === track.id)}
-										>
-											<span class="block truncate">{mediaDropPreview.label}</span>
-										</div>
-									{/if}
+									<TimelineTrackDropPreviews
+										{drops}
+										trackId={track.id}
+										{clipStyle}
+										{timelineX}
+										{frameToPx}
+									/>
 									{#if renderPlan.isDense}
 										<TimelineDensityOverview
 											buckets={renderPlan.densityBuckets}
-											{selectedItemIds}
+											selectedItemIds={editorSelection.itemIds}
 											locked={resolvedTrack.locked}
 											{timelineX}
 											{frameToPx}
@@ -5564,310 +3613,81 @@
 										/>
 									{/if}
 									{#each renderPlan.nativeItems as item (item.id)}
-										{@const displayItem = previewedItem(item)}
-										{@const pushAvailability = trackPushAvailability(item)}
 										{@const syncOffsetFrames = linkedSyncOffset(item)}
-										{#if !syncLockPreviewById[item.id]?.hidden}
-											<!-- svelte-ignore a11y_no_static_element_interactions -->
-											<div
-												class="group/timeline-item @container absolute top-1 h-[calc(100%-8px)] touch-none rounded-sm border text-left {selectedItemIds.includes(
-													item.id
-												)
-													? 'border-[oklch(0.66_0.14_45)] ring-1 ring-[oklch(0.66_0.14_45)]'
-													: 'border-transparent'} {resolvedTrack.locked ? 'opacity-75' : ''}"
-												style={clipStyle(displayItem)}
-												data-timeline-item-id={item.id}
-												data-editor-shortcuts-enabled
-												use:observeTimelineItem={item.id}
-												ondragenter={(event) => previewCatalogDrop(event, item.id)}
-												ondragover={(event) => previewCatalogDrop(event, item.id)}
-												ondragleave={(event) => leaveCatalogDrop(event, item.id)}
-												ondrop={(event) => dropCatalogItem(event, item.id)}
-											>
-												{#if transitionDropPreview?.hoveredItemId === item.id}
-													<div
-														class="pointer-events-none absolute inset-y-0 z-40 w-1/3 border border-dashed border-[oklch(0.72_0.14_45)] bg-[oklch(0.66_0.14_45_/_0.2)] {transitionDropPreview.edge ===
-														'left'
-															? 'left-0 rounded-l-sm'
-															: 'right-0 rounded-r-sm'}"
-														data-transition-drop-preview
-														data-transition-edge={transitionDropPreview.edge}
-													></div>
-												{/if}
-												{#if effectDropTargetIds.includes(item.id)}
-													<div
-														class="pointer-events-none absolute inset-0 z-40 rounded-sm border border-dashed border-[oklch(0.66_0.14_45_/_0.95)] bg-[oklch(0.66_0.14_45_/_0.16)] shadow-[inset_0_0_0_1px_oklch(0.66_0.14_45_/_0.35)]"
-														data-effect-drop-preview
-													>
-														{#if effectDropHoveredItemId === item.id}
-															<span class="sr-only" role="status" aria-live="polite">
-																{m.video_editor_effects_drop_ready({
-																	count: effectDropTargetIds.length
-																})}
-															</span>
-														{/if}
-														{#if effectDropHoveredItemId === item.id && effectDropTargetIds.length > 1}
-															<span
-																class="absolute top-1 right-1 rounded-full bg-[oklch(0.66_0.14_45)] px-1.5 py-0.5 text-xs font-medium text-[oklch(0.16_0.008_55)]"
-															>
-																{m.video_editor_effects_drop_count({
-																	count: effectDropTargetIds.length
-																})}
-															</span>
-														{/if}
-													</div>
-												{/if}
-												<button
-													type="button"
-													class="absolute inset-0 flex min-w-0 items-center overflow-hidden text-left {activeEditTool ===
-													'razor'
-														? 'cursor-crosshair'
-														: activeEditTool === 'track-push'
-															? pushAvailability === 'ready'
-																? 'cursor-col-resize'
-																: 'cursor-not-allowed'
-															: activeEditTool === 'rate-stretch'
-																? 'cursor-ew-resize'
-																: activeEditTool === 'slip' || activeEditTool === 'slide'
-																	? 'cursor-move'
-																	: 'cursor-grab active:cursor-grabbing'}"
-													aria-pressed={selectedItemIds.includes(item.id)}
-													aria-label={activeEditTool === 'track-push'
-														? `${item.label}. ${m.video_editor_track_push_handle()}`
-														: timelineItemAriaLabel(item, syncOffsetFrames)}
-													aria-disabled={activeEditTool === 'track-push' &&
-														pushAvailability !== 'ready'}
-													title={activeEditTool === 'track-push' ? trackPushTitle(item) : undefined}
-													onclick={(event) => {
-														event.stopPropagation();
-														if (event.detail === 0) selectItem(event, item.id);
-													}}
-													ondblclick={(event) => {
-														if (!item.compositionId) return;
-														event.stopPropagation();
-														onopencomposition(item.compositionId);
-													}}
-													onkeydown={(event) =>
-														handleTimelineItemKeydown(event, item, activeEditTool)}
-													onpointerdown={(event) =>
-														activeEditTool === 'razor'
-															? razorSplitTimelineItem(event, item.id)
-															: startDrag(event, item.id, activeEditTool ?? 'move')}
-												>
-													{#if editorSettings.showFilmstrips && item.type === 'video'}
-														{@const filmstripTiles = tiles.filmstripTilesFor(displayItem)}
-														{#if filmstripTiles}
-															<div
-																class="pointer-events-none absolute inset-x-0 bottom-0 h-8 overflow-hidden"
-																data-filmstrip
-															>
-																{#each filmstripTiles as tile (tile.slot)}
-																	<FilmstripTile
-																		bitmap={tiles.filmstripBitmapFor(item.mediaId, tile.index)}
-																		url={tile.url}
-																		style="left:{tile.x}px;width:{tile.width}px"
-																	/>
-																{/each}
-															</div>
-														{/if}
-													{/if}
-													{#if editorSettings.showFilmstrips && item.type === 'image' && item.mediaId && isAnimatedImageMedia(mediaPool.get(item.mediaId))}
-														{@const animationTiles = tiles.animatedImageTilesFor(displayItem)}
-														{#if animationTiles}
-															<div
-																class="pointer-events-none absolute inset-x-0 bottom-0 h-8 overflow-hidden"
-																data-filmstrip
-															>
-																{#each animationTiles as tile (tile.slot)}
-																	<FilmstripTile
-																		bitmap={tiles.animatedImageBitmapFor(item.mediaId, tile.index)}
-																		url={null}
-																		style="left:{tile.x}px;width:{tile.width}px"
-																	/>
-																{/each}
-															</div>
-														{/if}
-													{/if}
-													{#if editorSettings.showWaveforms && !displayItem.audioDetached}
-														{@const waveform = tiles.timelineWaveform(displayItem)}
-														{#if waveform}
-															<svg
-																class="pointer-events-none absolute bottom-0 h-10 origin-center"
-																style="left:{waveform.leftPx}px;width:{waveform.widthPx}px;transform:scaleY({displayItem.type ===
-																'audio'
-																	? audioVolumeWaveformScale(audio.audioVolumeDb(displayItem))
-																	: 1})"
-																viewBox="0 0 {waveform.widthPx} {TIMELINE_WAVEFORM_HEIGHT}"
-																preserveAspectRatio="none"
-																data-waveform-window
-																data-render-width={waveform.widthPx}
-																data-clip-width={waveform.clipWidthPx}
-															>
-																<polyline
-																	points={waveform.points}
-																	fill="none"
-																	stroke="oklch(0.85 0.03 120)"
-																	stroke-width="0.6"
-																/>
-															</svg>
-														{/if}
-													{/if}
-													<span
-														class="relative z-10 min-w-0 flex-1 truncate px-2 text-xs text-white/90"
-														>{item.label}</span
-													>
-													{#if syncOffsetFrames !== null}
-														<TimelineLinkedSyncBadge
-															offsetFrames={syncOffsetFrames}
-															{fps}
-															clipWidthPx={frameToPx(displayItem.durationInFrames)}
-														/>
-													{/if}
-													{#if item.isReversed}
-														<span
-															class="relative z-10 mr-2 rounded bg-black/55 px-1 py-0.5 text-xs font-semibold text-white/85"
-															title={m.video_editor_clip_reverse()}
-														>
-															{m.video_editor_clip_reverse_badge()}
-														</span>
-													{/if}
-												</button>
-												<TimelineFadeHandles
-													{item}
-													selected={selectedItemIds.includes(item.id)}
-													trackLocked={isTrackEffectivelyLocked(item.trackId, timelineStore.tracks)}
-													{activeEditTool}
-													{onedit}
-												/>
-												{#if displayItem.type === 'audio' && selectedItemIds.includes(item.id) && activeEditTool === null}
-													{@const volumeDb = audio.audioVolumeDb(displayItem)}
-													<button
-														type="button"
-														role="slider"
-														class="absolute inset-x-0 z-30 h-3 -translate-y-1/2 cursor-ns-resize touch-none rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-white [@media(pointer:coarse)]:h-11"
-														style="top:{audioVolumeLinePercent(volumeDb)}%"
-														aria-label={`${m.video_editor_clip_volume()}: ${formatAudioVolumeDb(volumeDb)}`}
-														aria-valuemin={AUDIO_VOLUME_DB_MIN}
-														aria-valuemax={AUDIO_VOLUME_DB_MAX}
-														aria-valuenow={volumeDb}
-														aria-valuetext={formatAudioVolumeDb(volumeDb)}
-														onpointerdown={(event) => audio.startAudioVolumeDrag(event, item)}
-														onkeydown={(event) => audio.adjustAudioVolumeWithKeyboard(event, item)}
-														ondblclick={(event) => {
-															event.preventDefault();
-															event.stopPropagation();
-															audio.setAudioVolumeFromTimeline(item, 0);
-														}}
-													>
-														<span
-															class="pointer-events-none absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-white/75 shadow-[0_0_0_1px_rgb(0_0_0_/_0.25)]"
-														></span>
-														{#if audio.audioVolumeDrag?.itemId === item.id}
-															<span
-																class="pointer-events-none absolute right-1 bottom-full mb-1 rounded bg-black/90 px-1.5 py-0.5 font-mono text-xs text-white shadow-lg"
-																data-audio-volume-readout
-															>
-																{formatAudioVolumeDb(volumeDb)}
-															</span>
-														{/if}
-													</button>
-												{/if}
-												<button
-													type="button"
-													class="absolute inset-y-0 left-0 z-20 w-3 max-w-[25%] min-w-0! cursor-ew-resize opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-white @max-[8px]:pointer-events-none [@media(pointer:coarse)]:w-11 {activeEditTool ===
-													'track-push'
-														? pushAvailability === 'ready'
-															? 'bg-cyan-400/45 hover:bg-cyan-300/70'
-															: 'cursor-not-allowed bg-white/10'
-														: 'bg-white/15 hover:bg-white/40'}"
-													aria-label={activeEditTool === 'track-push'
-														? m.video_editor_track_push_handle()
-														: activeEditTool === 'rate-stretch'
-															? m.video_editor_rate_stretch()
-															: m.video_editor_trim_start()}
-													aria-disabled={activeEditTool === 'track-push' &&
-														pushAvailability !== 'ready'}
-													title={activeEditTool === 'track-push'
-														? trackPushTitle(item)
-														: activeEditTool === 'rate-stretch'
-															? m.video_editor_rate_stretch()
-															: m.video_editor_trim_keyboard()}
-													onkeydown={(event) =>
-														applyKeyboardEdit(
-															event,
-															item,
-															activeEditTool === 'rate-stretch'
-																? 'rate-stretch-start'
-																: activeEditTool === 'track-push'
-																	? 'track-push'
-																	: 'trim-start'
-														)}
-													onpointerdown={(event) =>
-														startDrag(
-															event,
-															item.id,
-															activeEditTool === 'rate-stretch'
-																? 'rate-stretch-start'
-																: activeEditTool === 'track-push'
-																	? 'track-push'
-																	: 'trim-start'
-														)}
-												></button>
-												<button
-													type="button"
-													class="absolute inset-y-0 right-0 z-20 w-3 max-w-[25%] min-w-0! cursor-ew-resize bg-white/15 opacity-0 group-hover:opacity-100 hover:bg-white/40 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-white @max-[8px]:pointer-events-none [@media(pointer:coarse)]:w-11"
-													aria-label={activeEditTool === 'rate-stretch'
-														? m.video_editor_rate_stretch()
-														: m.video_editor_trim_end()}
-													title={activeEditTool === 'rate-stretch'
-														? m.video_editor_rate_stretch()
-														: m.video_editor_trim_keyboard()}
-													onkeydown={(event) =>
-														applyKeyboardEdit(
-															event,
-															item,
-															activeEditTool === 'rate-stretch' ? 'rate-stretch-end' : 'trim-end'
-														)}
-													onpointerdown={(event) =>
-														startDrag(
-															event,
-															item.id,
-															activeEditTool === 'rate-stretch' ? 'rate-stretch-end' : 'trim-end'
-														)}
-												></button>
-											</div>
-										{/if}
+										<TimelineClip
+											{item}
+											displayItem={item}
+											headerWidth={TRACK_HEADER_WIDTH}
+											{pxPerFrame}
+											trackHeight={track.height}
+											{fps}
+											selected={selectedItemIdSet.has(item.id)}
+											trackLocked={resolvedTrack.locked}
+											dimmed={trackDimmed}
+											tool={timelineTool.tool}
+											rippleTrimEnabled={timelineStore.rippleTrimEnabled}
+											pushAvailability={activeEditTool === 'track-push'
+												? trackPushAvailability(item)
+												: 'ready'}
+											pushTitle={activeEditTool === 'track-push' ? trackPushTitle(item) : undefined}
+											{syncOffsetFrames}
+											ariaLabel={activeEditTool === 'track-push'
+												? `${item.label}. ${m.video_editor_track_push_handle()}`
+												: timelineItemAriaLabel(item, syncOffsetFrames)}
+											keyboardMoving={timelineTool.keyboardMoveItemId === item.id}
+											ghost={moveGhost?.offsets.get(item.id)}
+											{tiles}
+											{audio}
+											{drops}
+											observe={observeTimelineItem}
+											trimContext={clipTrimContext}
+											onstartdrag={(event, kind, mode) => startDrag(event, item.id, kind, mode)}
+											onrazor={(event) => razorSplitTimelineItem(event, item.id)}
+											onselect={(event) => selectItem(event, item.id)}
+											onopen={() =>
+												item.compositionId &&
+												void editorCommands.invoke('sequence.open', {
+													compositionId: item.compositionId
+												})}
+											onkeyboardmove={() => handleClipActivate(item)}
+											ontrimkey={(event, kind) => applyKeyboardEdit(event, item, kind)}
+											onhint={(hint) => (toolbarHint = hint)}
+											{onedit}
+										/>
 									{/each}
 									{#each trackTransitions as transition (transition.id)}
 										{@const geometry = transitionGeometry(transition, track.id)}
 										{#if geometry && !breakingTransitionPreviewIds.includes(transition.id)}
 											<!-- svelte-ignore a11y_no_static_element_interactions -->
 											<div
-												class="group absolute top-1 z-30 flex h-[calc(100%-8px)] items-start justify-center rounded-sm border bg-[repeating-linear-gradient(135deg,oklch(0.66_0.14_45_/_0.2)_0_4px,transparent_4px_8px)] {selectedTransitionId ===
+												class="group absolute top-1 z-30 flex h-[calc(100%-8px)] items-start justify-center rounded-sm border bg-[repeating-linear-gradient(135deg,var(--video-editor-accent-soft)_0_4px,transparent_4px_8px)] {editorSelection.transitionId ===
 												transition.id
-													? 'border-[oklch(0.82_0.16_65)] ring-2 ring-[oklch(0.66_0.14_45_/_0.48)]'
-													: 'border-[oklch(0.76_0.14_45_/_0.7)]'}"
+													? 'border-[var(--video-editor-accent-strong)] ring-2 ring-[color-mix(in_oklch,var(--video-editor-accent)_48%,transparent)]'
+													: 'border-[color-mix(in_oklch,var(--video-editor-accent)_70%,transparent)]'}"
 												style="left:{geometry.left}px;width:{geometry.width}px"
 												data-transition-id={transition.id}
-												ondragenter={(event) => previewTransitionBridgeDrop(event, transition.id)}
-												ondragover={(event) => previewTransitionBridgeDrop(event, transition.id)}
-												ondragleave={(event) => leaveTransitionBridgeDrop(event, transition.id)}
-												ondrop={(event) => dropTransitionOnBridge(event, transition.id)}
+												ondragenter={(event) =>
+													drops.previewTransitionBridgeDrop(event, transition.id)}
+												ondragover={(event) =>
+													drops.previewTransitionBridgeDrop(event, transition.id)}
+												ondragleave={(event) =>
+													drops.leaveTransitionBridgeDrop(event, transition.id)}
+												ondrop={(event) => drops.dropTransitionOnBridge(event, transition.id)}
 											>
-												{#if transitionBridgeDropPreviewId === transition.id}
+												{#if drops.transitionBridgeDropPreviewId === transition.id}
 													<div
-														class="pointer-events-none absolute inset-0 z-30 rounded-sm border border-dashed border-[oklch(0.88_0.17_65)] bg-[oklch(0.66_0.14_45_/_0.28)]"
+														class="pointer-events-none absolute inset-0 z-30 rounded-sm border border-dashed border-[var(--video-editor-accent-strong)] bg-[color-mix(in_oklch,var(--video-editor-accent)_28%,transparent)]"
 														data-transition-bridge-drop-preview
 													></div>
 												{/if}
 												<button
 													type="button"
-													class="absolute inset-0 overflow-hidden rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[oklch(0.82_0.16_65)]"
+													class="absolute inset-0 overflow-hidden rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--video-editor-accent-strong)]"
 													aria-label={m.video_editor_transition()}
 													onclick={() => selectTransition(transition.id)}
 												>
 													<span
-														class="mt-0.5 inline-block max-w-[calc(100%-8px)] truncate rounded bg-[oklch(0.16_0.008_55_/_0.88)] px-1 text-xs font-medium whitespace-nowrap text-[oklch(0.88_0.09_65)]"
+														class="mt-0.5 inline-block max-w-[calc(100%-8px)] truncate rounded bg-[var(--video-editor-panel)] px-1 text-xs font-medium whitespace-nowrap text-[var(--video-editor-accent-strong)]"
 													>
 														{localizedTransitionLabel(
 															transition.presentation ??
@@ -5878,78 +3698,78 @@
 														)}
 													</span>
 												</button>
-												<button
-													type="button"
-													class="absolute inset-y-0 -left-3 z-20 w-6 cursor-ew-resize touch-none rounded-l-sm opacity-0 group-hover:opacity-100 hover:bg-white/25 hover:opacity-100 focus-visible:bg-white/25 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-white [@media(pointer:coarse)]:-left-[22px] [@media(pointer:coarse)]:w-11"
-													aria-label={m.video_editor_transition_resize_start()}
-													title={m.video_editor_transition_resize_keyboard()}
-													onkeydown={(event) =>
-														resizeTransitionWithKeyboard(event, transition, 'left')}
-													onpointerdown={(event) =>
-														startTransitionResize(event, transition, 'left')}
-												></button>
-												<button
-													type="button"
-													class="absolute inset-y-0 -right-3 z-20 w-6 cursor-ew-resize touch-none rounded-r-sm opacity-0 group-hover:opacity-100 hover:bg-white/25 hover:opacity-100 focus-visible:bg-white/25 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-white [@media(pointer:coarse)]:-right-[22px] [@media(pointer:coarse)]:w-11"
-													aria-label={m.video_editor_transition_resize_end()}
-													title={m.video_editor_transition_resize_keyboard()}
-													onkeydown={(event) =>
-														resizeTransitionWithKeyboard(event, transition, 'right')}
-													onpointerdown={(event) =>
-														startTransitionResize(event, transition, 'right')}
-												></button>
+												<Tip
+													label={m.video_editor_transition_resize_start()}
+													hint={m.video_editor_transition_resize_keyboard()}
+												>
+													{#snippet trigger(props)}
+														<button
+															{...props}
+															type="button"
+															class="absolute inset-y-0 -start-3 z-20 w-6 cursor-ew-resize touch-none rounded-s-sm opacity-0 group-hover:opacity-100 hover:bg-[color-mix(in_oklch,var(--video-editor-clip-label)_25%,transparent)] hover:opacity-100 focus-visible:bg-[color-mix(in_oklch,var(--video-editor-clip-label)_25%,transparent)] focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-[var(--video-editor-clip-label)] [@media(pointer:coarse)]:-start-[22px] [@media(pointer:coarse)]:w-11"
+															aria-label={m.video_editor_transition_resize_start()}
+															onkeydown={(event) =>
+																resizeTransitionWithKeyboard(event, transition, 'left')}
+															onpointerdown={(event) =>
+																startTransitionResize(event, transition, 'left')}
+														></button>
+													{/snippet}
+												</Tip>
+												<Tip
+													label={m.video_editor_transition_resize_end()}
+													hint={m.video_editor_transition_resize_keyboard()}
+												>
+													{#snippet trigger(props)}
+														<button
+															{...props}
+															type="button"
+															class="absolute inset-y-0 -end-3 z-20 w-6 cursor-ew-resize touch-none rounded-e-sm opacity-0 group-hover:opacity-100 hover:bg-[color-mix(in_oklch,var(--video-editor-clip-label)_25%,transparent)] hover:opacity-100 focus-visible:bg-[color-mix(in_oklch,var(--video-editor-clip-label)_25%,transparent)] focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-[var(--video-editor-clip-label)] [@media(pointer:coarse)]:-end-[22px] [@media(pointer:coarse)]:w-11"
+															aria-label={m.video_editor_transition_resize_end()}
+															onkeydown={(event) =>
+																resizeTransitionWithKeyboard(event, transition, 'right')}
+															onpointerdown={(event) =>
+																startTransitionResize(event, transition, 'right')}
+														></button>
+													{/snippet}
+												</Tip>
 											</div>
 										{/if}
 									{/each}
-									{#if !track.isGroup}<div
-											class="absolute inset-x-0 bottom-0 z-50 h-2 cursor-row-resize touch-none bg-transparent focus-visible:bg-[oklch(0.66_0.14_45_/_0.25)] focus-visible:outline-none [@media(pointer:coarse)]:hidden"
-											role="slider"
-											tabindex="0"
-											aria-orientation="vertical"
-											aria-label={m.video_editor_track_resize({ name: track.name })}
-											aria-valuemin={MIN_TRACK_HEIGHT}
-											aria-valuemax={MAX_TRACK_HEIGHT}
-											aria-valuenow={track.height}
-											aria-valuetext={formatTrackHeightText(track.height)}
-											title={m.video_editor_track_resize_hint()}
-											data-track-resize={track.id}
-											data-marquee-ignore
-											onpointerdown={(event) => startTrackHeightResize(event, track.id)}
-											ondblclick={(event) => resetTrackHeight(event, track.id)}
-											onkeydown={(event) => resizeTrackHeightFromKeyboard(event, track.id)}
-										></div>{/if}
+									{#if !track.isGroup}<Tip
+											label={m.video_editor_track_resize({ name: track.name })}
+											hint={m.video_editor_track_resize_hint()}
+										>
+											{#snippet trigger(props)}
+												<div
+													{...props}
+													class="absolute inset-x-0 bottom-0 z-50 h-2 cursor-row-resize touch-none bg-transparent focus-visible:bg-[color-mix(in_oklch,var(--video-editor-accent)_25%,transparent)] focus-visible:outline-none [@media(pointer:coarse)]:hidden"
+													role="slider"
+													tabindex="-1"
+													aria-orientation="vertical"
+													aria-label={m.video_editor_track_resize({ name: track.name })}
+													aria-valuemin={MIN_TRACK_HEIGHT}
+													aria-valuemax={MAX_TRACK_HEIGHT}
+													aria-valuenow={track.height}
+													aria-valuetext={formatTrackHeightText(track.height)}
+													data-track-resize={track.id}
+													data-marquee-ignore
+													onpointerdown={(event) => startTrackHeightResize(event, track.id)}
+													ondblclick={(event) => resetTrackHeight(event, track.id)}
+													onkeydown={(event) => resizeTrackHeightFromKeyboard(event, track.id)}
+												></div>
+											{/snippet}
+										</Tip>{/if}
 								</div>
 							{/each}
 
-							<!-- Keyframe dopesheet for the selected clip -->
-							{#if selectedItem && keyframesOpen}
-								<TimelineKeyframesPanel
-									bind:this={keyframesPanel}
-									{selectedItem}
-									{keyframesOpen}
-									bind:selectedKeyframe
-									bind:keyframeEditorMode
-									bind:pendingKeyframeProperty
-									{availableKeyframeProperties}
-									{keyframeLabel}
-									{pxPerFrame}
-									{timelineWidth}
-									{timelineX}
-									{scrollContainer}
-									trackHeaderWidth={TRACK_HEADER_WIDTH}
-									{setCurrentFrame}
-									{onedit}
-								/>
-							{/if}
-
 							{#if activeSnapTarget}
 								<div
-									class="pointer-events-none absolute top-0 bottom-0 z-40 w-px bg-[oklch(0.76_0.14_45)]"
+									class="pointer-events-none absolute top-0 bottom-0 z-40 w-px bg-[var(--video-editor-accent-strong)]"
 									style="left:{timelineX(activeSnapTarget.frame)}px"
 									data-snap-guideline={activeSnapTarget.type}
 								>
 									<span
-										class="absolute top-6 left-1 rounded border border-[oklch(0.48_0.11_45)] bg-[oklch(0.18_0.015_55)] px-1.5 py-0.5 font-mono text-[9px] whitespace-nowrap text-[oklch(0.88_0.09_65)]"
+										class="absolute start-1 top-6 rounded border border-[var(--video-editor-accent)] bg-[var(--video-editor-panel)] px-1.5 py-0.5 font-mono text-[9px] whitespace-nowrap text-[var(--video-editor-accent-strong)]"
 									>
 										{m.video_editor_snapped_to({
 											time: tickLabel(activeSnapTarget.frame)
@@ -5960,16 +3780,16 @@
 
 							{#if $timelinePreviewScrub.frame !== null && timelineX($timelinePreviewScrub.frame) >= timelineViewport.scrollLeft + TRACK_HEADER_WIDTH}
 								<div
-									class="pointer-events-none absolute top-0 bottom-0 z-40 w-px bg-white/65"
+									class="pointer-events-none absolute top-0 bottom-0 z-40 w-px bg-[color-mix(in_oklch,var(--video-editor-text)_65%,transparent)]"
 									style="left:{timelineX($timelinePreviewScrub.frame)}px"
 									data-timeline-preview-scrubber
 									aria-hidden="true"
 								>
 									<span
-										class="absolute top-1 left-1/2 size-2.5 -translate-x-1/2 rotate-45 rounded-[2px] border border-black/70 bg-white"
+										class="absolute top-1 left-1/2 size-2.5 -translate-x-1/2 rotate-45 rounded-[2px] border border-[var(--video-editor-keyframe-outline)] bg-[var(--video-editor-text)]"
 									></span>
 									<span
-										class="absolute top-6 left-1 rounded border border-white/20 bg-black/85 px-1.5 py-0.5 font-mono text-[10px] whitespace-nowrap text-white shadow-sm"
+										class="absolute start-1 top-6 rounded border border-[var(--video-editor-overlay-border)] bg-[var(--video-editor-overlay)] px-1.5 py-0.5 font-mono text-[10px] whitespace-nowrap text-[var(--video-editor-overlay-text)] shadow-sm"
 										style:transform={`translateX(min(0px, calc(${timelineViewport.scrollLeft + timelineViewport.width - timelineX($timelinePreviewScrub.frame) - 8}px - 100%)))`}
 										data-timeline-preview-timecode
 									>
@@ -5979,16 +3799,16 @@
 							{/if}
 
 							<!-- Playhead -->
-							{#if timelineX(timelineStore.currentFrame) >= timelineViewport.scrollLeft + TRACK_HEADER_WIDTH}
+							{#if playheadX >= timelineViewport.scrollLeft + TRACK_HEADER_WIDTH}
 								<div
-									class="pointer-events-none absolute top-0 bottom-0 z-30 w-px bg-[oklch(0.66_0.14_45)]"
-									style="left:{timelineX(timelineStore.currentFrame)}px"
+									class="pointer-events-none absolute top-0 bottom-0 z-30 w-px bg-[var(--video-editor-playhead)]"
+									style="left:0;transform:translateX({playheadX}px)"
 								></div>
 							{/if}
 							<!-- In/out range shade -->
 							{#if timelineStore.inPoint !== null && timelineStore.outPoint !== null}
 								<div
-									class="pointer-events-none absolute top-6 bottom-0 z-10 bg-[oklch(0.66_0.14_45_/_0.08)]"
+									class="pointer-events-none absolute top-6 bottom-0 z-10 bg-[var(--video-editor-accent-faint)]"
 									style="left:{timelineX(timelineStore.inPoint)}px;width:{frameToPx(
 										(timelineStore.outPoint ?? 0) - (timelineStore.inPoint ?? 0)
 									)}px"
@@ -6007,281 +3827,25 @@
 						{m.video_editor_transition_delete()}
 					</ContextMenu.Item>
 				{:else if timelineContextTarget?.kind === 'items'}
-					{#if contextPrimaryItem?.compositionId}
-						<ContextMenu.Item
-							onclick={() => {
-								if (contextPrimaryItem?.compositionId) {
-									onopencomposition(contextPrimaryItem.compositionId);
-								}
-							}}
-						>
-							{m.video_editor_sequence_open()}
-						</ContextMenu.Item>
-						<ContextMenu.Item
-							disabled={!contextItemsAllEditable}
-							onclick={() => ondissolvecompound(contextPrimaryItem.id)}
-						>
-							{m.video_editor_dissolve_compound()}
-						</ContextMenu.Item>
-					{:else if contextPrimaryItem}
-						<ContextMenu.Item
-							disabled={!contextItemsAllEditable}
-							onclick={() => oncreatecompound(contextItems.map((item) => item.id))}
-						>
-							{m.video_editor_create_compound()}
-						</ContextMenu.Item>
-					{/if}
-					{#if hasContextEditTools}
-						<ContextMenu.Sub>
-							<ContextMenu.SubTrigger>{m.video_editor_tools()}</ContextMenu.SubTrigger>
-							<ContextMenu.SubContent class="video-editor-theme w-56">
-								{#if contextPrimaryItem?.type === 'video' || contextPrimaryItem?.type === 'audio'}
-									<ContextMenu.Item
-										disabled={!contextMediaItemsEditable}
-										onclick={() =>
-											onreverseitems(contextMediaItemIds, contextPrimaryItem?.isReversed !== true)}
-									>
-										{m.video_editor_clip_reverse()}
-										<ContextMenu.Shortcut>
-											{contextPrimaryItem?.isReversed
-												? m.video_editor_clip_reverse_on()
-												: m.video_editor_clip_reverse_off()}
-										</ContextMenu.Shortcut>
-									</ContextMenu.Item>
-									{#if contextPrimaryItem?.type === 'video'}
-										<ContextMenu.Sub>
-											<ContextMenu.SubTrigger
-												disabled={sceneScanPending ||
-													isTrackEffectivelyLocked(
-														contextPrimaryItem.trackId,
-														timelineStore.tracks
-													)}
-											>
-												{m.video_editor_scene_split()}
-											</ContextMenu.SubTrigger>
-											<ContextMenu.SubContent class="video-editor-theme w-52">
-												<ContextMenu.Item
-													onclick={() => onsplitscenes(contextPrimaryItem.id, 'fast')}
-												>
-													{m.video_editor_scene_split_fast()}
-													<ContextMenu.Shortcut>4 fps</ContextMenu.Shortcut>
-												</ContextMenu.Item>
-												<ContextMenu.Item
-													onclick={() => onsplitscenes(contextPrimaryItem.id, 'adaptive-lfm')}
-												>
-													{m.video_editor_scene_split_adaptive()}
-													<ContextMenu.Shortcut>{m.video_editor_local()}</ContextMenu.Shortcut>
-												</ContextMenu.Item>
-											</ContextMenu.SubContent>
-										</ContextMenu.Sub>
-									{/if}
-									<ContextMenu.Separator />
-									<ContextMenu.Item
-										onclick={() => onopenspeechcleanup('fillers', contextMediaItemIds)}
-									>
-										{m.video_editor_cleanup_fillers_short()}
-									</ContextMenu.Item>
-									<ContextMenu.Item
-										onclick={() => onopenspeechcleanup('silence', contextMediaItemIds)}
-									>
-										{m.video_editor_cleanup_silence_short()}
-									</ContextMenu.Item>
-								{:else if contextPrimaryItem?.type === 'text' && contextVoiceText}
-									<ContextMenu.Item
-										onclick={() => oncreatevoice(contextPrimaryItem.id, contextVoiceText)}
-									>
-										{m.video_editor_text_create_voice()}
-									</ContextMenu.Item>
-								{/if}
-								{#if contextPrimaryItem && (contextCanManageCaptions || captionConsolidationTarget)}
-									<ContextMenu.Sub>
-										<ContextMenu.SubTrigger>{m.video_editor_tool_captions()}</ContextMenu.SubTrigger
-										>
-										<ContextMenu.SubContent class="video-editor-theme w-60">
-											{#if contextCanManageCaptions}
-												<ContextMenu.Item
-													disabled={transcriptionPendingSet.has(contextPrimaryItem.id)}
-													onclick={() => ontranscribecaptions(contextPrimaryItem.id)}
-												>
-													{transcriptionPendingSet.has(contextPrimaryItem.id)
-														? m.video_editor_captions_updating()
-														: contextHasTranscriptCaptions
-															? m.video_editor_captions_regenerate()
-															: m.video_editor_captions_generate()}
-												</ContextMenu.Item>
-												<ContextMenu.Item
-													disabled={aiCaptionPendingSet.has(contextPrimaryItem.id)}
-													onclick={() => onaicaptions(contextPrimaryItem.id)}
-												>
-													{aiCaptionPendingSet.has(contextPrimaryItem.id)
-														? m.video_editor_ai_scene_captions_updating()
-														: contextHasAiCaptions
-															? m.video_editor_ai_scene_captions_refresh()
-															: m.video_editor_ai_scene_captions_generate()}
-												</ContextMenu.Item>
-											{/if}
-											{#if contextCanExtractEmbeddedSubtitles}
-												<ContextMenu.Item onclick={() => onextractsubtitles(contextPrimaryItem.id)}>
-													{m.video_editor_extract_embedded_subtitles()}
-												</ContextMenu.Item>
-											{/if}
-											{#if captionConsolidationTarget}
-												<ContextMenu.Item onclick={consolidateSelection}>
-													{m.video_editor_consolidate_captions()}
-												</ContextMenu.Item>
-											{/if}
-										</ContextMenu.SubContent>
-									</ContextMenu.Sub>
-								{/if}
-								{#if hasContextGradeActions}
-									{#if hasContextPrimaryEditTools}<ContextMenu.Separator />{/if}
-									{#if contextGradeSourceItem}
-										<ContextMenu.Item onclick={() => oncopygrade(contextGradeSourceItem.id)}>
-											{m.video_editor_color_copy_grade()}
-										</ContextMenu.Item>
-									{/if}
-									{#if colorPreviewStore.gradeClipboard?.length && contextGradeTargetItemIds.length > 0}
-										<ContextMenu.Item onclick={() => onpastegrade(contextGradeTargetItemIds)}>
-											{m.video_editor_color_paste_grade()}
-										</ContextMenu.Item>
-									{/if}
-								{/if}
-							</ContextMenu.SubContent>
-						</ContextMenu.Sub>
-					{/if}
-					{#if contextPrimaryItem?.type === 'video'}
-						<ContextMenu.Item
-							disabled={!canFreezeSelectedItem || freezeFramePending}
-							onclick={() => {
-								if (contextPrimaryItem) onfreezeframe(contextPrimaryItem.id);
-							}}
-						>
-							{m.video_editor_freeze_frame()}
-						</ContextMenu.Item>
-					{/if}
-					{#if contextJoinableNeighbors.previous}
-						<ContextMenu.Item
-							onclick={() => {
-								const previous = contextJoinableNeighbors.previous;
-								if (previous) joinContextNeighbor(previous.id);
-							}}
-						>
-							{m.video_editor_join_previous()}
-							<ContextMenu.Shortcut
-								>{formatShortcutBinding(
-									keyboardShortcuts.bindings.JOIN_ITEMS
-								)}</ContextMenu.Shortcut
-							>
-						</ContextMenu.Item>
-					{/if}
-					{#if contextJoinableNeighbors.next}
-						<ContextMenu.Item
-							onclick={() => {
-								const next = contextJoinableNeighbors.next;
-								if (next) joinContextNeighbor(next.id);
-							}}
-						>
-							{m.video_editor_join_next()}
-							<ContextMenu.Shortcut
-								>{formatShortcutBinding(
-									keyboardShortcuts.bindings.JOIN_ITEMS
-								)}</ContextMenu.Shortcut
-							>
-						</ContextMenu.Item>
-					{/if}
-					{#if canJoinSelectedItems}
-						<ContextMenu.Item onclick={joinSelection}>
-							{m.video_editor_join_selected()}
-							<ContextMenu.Shortcut
-								>{formatShortcutBinding(
-									keyboardShortcuts.bindings.JOIN_ITEMS
-								)}</ContextMenu.Shortcut
-							>
-						</ContextMenu.Item>
-					{/if}
-					{#if bentoEligibleIds.length >= 2}
-						<ContextMenu.Item onclick={() => (bentoLayoutOpen = true)}>
-							{m.video_editor_bento_open()}
-						</ContextMenu.Item>
-					{/if}
-					{#if clearableKeyframeCount > 0 || lockedAnimatedSelectionCount > 0}
-						<ContextMenu.Item
-							disabled={clearableKeyframeCount === 0}
-							onclick={openClearKeyframesDialog}
-						>
-							{m.video_editor_clear_keyframes_toolbar()}
-							<ContextMenu.Shortcut
-								>{formatShortcutBinding(
-									keyboardShortcuts.bindings.CLEAR_KEYFRAMES
-								)}</ContextMenu.Shortcut
-							>
-						</ContextMenu.Item>
-					{/if}
-					{#if hasContextClipActions}<ContextMenu.Separator />{/if}
-					<ContextMenu.Item onclick={() => oncutselection()}>
-						{m.video_editor_shortcuts_command_cut()}
-						<ContextMenu.Shortcut
-							>{formatShortcutBinding(keyboardShortcuts.bindings.CUT)}</ContextMenu.Shortcut
-						>
-					</ContextMenu.Item>
-					<ContextMenu.Item onclick={() => oncopyselection()}>
-						{m.common_copy()}
-						<ContextMenu.Shortcut
-							>{formatShortcutBinding(keyboardShortcuts.bindings.COPY)}</ContextMenu.Shortcut
-						>
-					</ContextMenu.Item>
-					<ContextMenu.Separator />
-					<ContextMenu.Item disabled={!contextItemsEditable} onclick={onsplitselection}>
-						{m.video_editor_shortcuts_command_split()}
-						<ContextMenu.Shortcut
-							>{[
-								keyboardShortcuts.bindings.SPLIT_AT_PLAYHEAD,
-								keyboardShortcuts.bindings.SPLIT_AT_PLAYHEAD_ALT
-							]
-								.filter(Boolean)
-								.map((binding) => formatShortcutBinding(binding))
-								.join(' / ')}</ContextMenu.Shortcut
-						>
-					</ContextMenu.Item>
-					{#if contextPrimaryItem && canDetachAudio(contextPrimaryItem)}
-						<ContextMenu.Item onclick={detachContextAudio}
-							>{m.video_editor_detach_audio()}</ContextMenu.Item
-						>
-					{/if}
-					{#if canLinkSelectedItems}
-						<ContextMenu.Item onclick={linkSelection}
-							>{m.video_editor_link_selected()}</ContextMenu.Item
-						>
-					{:else if canUnlinkSelectedItems}
-						<ContextMenu.Item onclick={unlinkSelection}
-							>{m.video_editor_unlink_selected()}</ContextMenu.Item
-						>
-					{/if}
-					<ContextMenu.Separator />
-					<ContextMenu.Item
-						variant="destructive"
-						disabled={!contextItemsEditable}
-						onclick={ondeleteselection}
-					>
-						{m.video_editor_delete_leave_gap()}
-						<ContextMenu.Shortcut
-							>{formatShortcutBinding(
-								keyboardShortcuts.bindings.DELETE_SELECTED
-							)}</ContextMenu.Shortcut
-						>
-					</ContextMenu.Item>
-					<ContextMenu.Item
-						variant="destructive"
-						disabled={!contextItemsEditable}
-						onclick={onrippledeleteselection}
-					>
-						{m.video_editor_ripple_delete()}
-						<ContextMenu.Shortcut
-							>{formatShortcutBinding(
-								keyboardShortcuts.bindings.RIPPLE_DELETE
-							)}</ContextMenu.Shortcut
-						>
-					</ContextMenu.Item>
+					<TimelineItemContextMenu
+						itemIds={timelineContextTarget.itemIds}
+						primaryId={timelineContextTarget.primaryId}
+						canFreeze={canFreezeSelectedItem}
+						canJoinSelection={canJoinSelectedItems}
+						canLinkSelection={canLinkSelectedItems}
+						canUnlinkSelection={canUnlinkSelectedItems}
+						bentoAvailable={bentoEligibleIds.length >= 2}
+						{captionConsolidationTarget}
+						{clearableKeyframeCount}
+						{lockedAnimatedSelectionCount}
+						{freezeFramePending}
+						{sceneScanPending}
+						{transcriptionPendingItemIds}
+						onconsolidatecaptions={consolidateSelection}
+						onopenbento={() => (bentoLayoutOpen = true)}
+						onclearkeyframes={openClearKeyframesDialog}
+						onrepeat={() => (repeatOpen = true)}
+					/>
 				{:else if contextMarker}
 					<ContextMenu.Item onclick={() => markers.selectMarker(contextMarker)}>
 						{markers.markerName(contextMarker)} · {m.video_editor_marker_frame_value({
@@ -6296,7 +3860,7 @@
 									onclick={() => markers.commitMarkerPatch(contextMarker, { color })}
 								>
 									<span
-										class="size-3 rounded-full border border-black/30"
+										class="size-3 rounded-full border border-[var(--video-editor-border)]"
 										style={`background:${color}`}
 									></span>
 									{m.video_editor_marker_color_choice({ number: index + 1 })}
@@ -6319,95 +3883,6 @@
 					>
 						{m.video_editor_delete_marker()}
 					</ContextMenu.Item>
-				{:else if contextTrack}
-					{@const parentTrack = contextTrack.parentTrackId
-						? timelineStore.tracks.find((track) => track.id === contextTrack.parentTrackId)
-						: undefined}
-					{@const effectiveContextTrack = effectiveTrackState(contextTrack, timelineStore.tracks)}
-					{#if !contextTrack.isGroup}
-						<ContextMenu.Item disabled={!contextTrackGapsCanClose} onclick={closeContextTrackGaps}>
-							{m.video_editor_track_close_all_gaps()}
-						</ContextMenu.Item>
-						<ContextMenu.Separator />
-						<ContextMenu.Sub>
-							<ContextMenu.SubTrigger>{m.video_editor_track_add()}</ContextMenu.SubTrigger>
-							<ContextMenu.SubContent class="video-editor-theme w-48">
-								<ContextMenu.Item onclick={() => addNamedTrack('video')}>
-									{m.video_editor_track_add_video()}
-								</ContextMenu.Item>
-								<ContextMenu.Item onclick={() => addNamedTrack('audio')}>
-									{m.video_editor_track_add_audio()}
-								</ContextMenu.Item>
-							</ContextMenu.SubContent>
-						</ContextMenu.Sub>
-						<ContextMenu.Item
-							disabled={contextEmptyTrackIds.length === 0}
-							onclick={removeContextEmptyTracks}
-						>
-							{m.video_editor_track_delete_empty()}
-						</ContextMenu.Item>
-						<ContextMenu.Separator />
-					{/if}
-					<ContextMenu.Item
-						disabled={parentTrack?.visible === false}
-						onclick={() => editTrack(() => toggleTrackVisibility(contextTrack.id))}
-					>
-						{effectiveContextTrack.visible
-							? m.video_editor_track_hide()
-							: m.video_editor_track_show()}
-					</ContextMenu.Item>
-					<ContextMenu.Item
-						disabled={Boolean(parentTrack?.locked)}
-						onclick={() => editTrack(() => toggleTrackLock(contextTrack.id))}
-					>
-						{effectiveContextTrack.locked
-							? m.video_editor_track_unlock()
-							: m.video_editor_track_lock()}
-					</ContextMenu.Item>
-					<ContextMenu.Item
-						disabled={Boolean(parentTrack?.muted)}
-						onclick={() => editTrack(() => toggleTrackMute(contextTrack.id))}
-					>
-						{effectiveContextTrack.muted
-							? m.video_editor_track_unmute()
-							: m.video_editor_track_mute()}
-					</ContextMenu.Item>
-					<ContextMenu.Item
-						disabled={Boolean(parentTrack?.solo)}
-						onclick={() => editTrack(() => toggleTrackSolo(contextTrack.id))}
-					>
-						{effectiveContextTrack.solo
-							? m.video_editor_track_unsolo()
-							: m.video_editor_track_solo()}
-					</ContextMenu.Item>
-					{#if contextTrack.isGroup}
-						<ContextMenu.Item onclick={() => editTrack(() => ungroupTracks(contextTrack.id))}>
-							{m.video_editor_track_group_ungroup_hint()}
-						</ContextMenu.Item>
-					{:else}
-						<ContextMenu.Item onclick={() => editTrack(() => toggleTrackSyncLock(contextTrack.id))}>
-							{contextTrack.syncLock !== false
-								? m.video_editor_track_sync_unlock()
-								: m.video_editor_track_sync_lock()}
-						</ContextMenu.Item>
-					{/if}
-					<ContextMenu.Separator />
-					<ContextMenu.Item
-						variant="destructive"
-						disabled={contextTrack.isGroup
-							? mediaTracks(timelineStore.tracks).length -
-									trackChildren(timelineStore.tracks, contextTrack.id).length <
-								1
-							: mediaTracks(timelineStore.tracks).length <= 1}
-						onclick={() =>
-							contextTrack.isGroup
-								? requestDeleteGroup(contextTrack.id)
-								: deleteTrack(contextTrack.id)}
-					>
-						{contextTrack.isGroup
-							? m.video_editor_track_group_delete()
-							: m.video_editor_track_delete()}
-					</ContextMenu.Item>
 				{:else if timelineContextTarget?.kind === 'space'}
 					{#if contextSpaceGap}
 						<ContextMenu.Item disabled={!contextSpaceGapCanClose} onclick={closeContextGap}>
@@ -6427,6 +3902,20 @@
 							>{formatShortcutBinding(keyboardShortcuts.bindings.PASTE)}</ContextMenu.Shortcut
 						>
 					</ContextMenu.Item>
+					<ContextMenu.Item onclick={() => void editorCommands.invoke('clip.addController')}>
+						{m.video_editor_motion_add_controller()}
+					</ContextMenu.Item>
+					<ContextMenu.Separator />
+					<ContextMenu.Item
+						onclick={() => void editorCommands.invoke('track.add', { kind: 'video' })}
+					>
+						{m.video_editor_track_add_video()}
+					</ContextMenu.Item>
+					<ContextMenu.Item
+						onclick={() => void editorCommands.invoke('track.add', { kind: 'audio' })}
+					>
+						{m.video_editor_track_add_audio()}
+					</ContextMenu.Item>
 				{/if}
 			</ContextMenu.Content>
 		</ContextMenu.Root>
@@ -6442,6 +3931,24 @@
 		onscroll={scrollTimelineFromNavigator}
 		onzoom={zoomTimelineFromNavigator}
 	/>
+	{#if keyframeSheet.open && selectedItem}
+		<LazyPanel load={() => import('./timeline-keyframe-sheet.svelte')} rows={3}>
+			{#snippet children({ default: TimelineKeyframeSheet })}
+				<TimelineKeyframeSheet
+					item={selectedItem}
+					properties={availableKeyframeProperties}
+					headerWidth={TRACK_HEADER_WIDTH}
+					{timelineX}
+					scrollLeft={timelineViewport.scrollLeft}
+					{pxPerFrame}
+					viewportWidth={timelineViewport.width}
+					maxHeight={Math.max(160, panelHeight - 140)}
+					{setCurrentFrame}
+					{onedit}
+				/>
+			{/snippet}
+		</LazyPanel>
+	{/if}
 </div>
 
 <style>

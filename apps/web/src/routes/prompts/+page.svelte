@@ -1,7 +1,9 @@
 <script lang="ts">
-	import { client } from '$lib/api/client';
-	import type { operations } from '$lib/api/types';
-	import { ThemeIcon, ProtectedIcon } from '$lib/themes/icons';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { appBranding } from '#lib/app-branding.svelte.ts';
+	import { client } from '#lib/api/client.ts';
+	import type { operations } from '#lib/api/types.js';
+	import { ThemeIcon, ProtectedIcon } from '#lib/themes/icons/index.ts';
 	import { createQuery } from '@tanstack/svelte-query';
 	import {
 		promptCategoriesQueryOptions,
@@ -9,31 +11,34 @@
 		promptsQueryOptions,
 		type Prompt
 	} from '@openpost/query-catalog';
-	import { queryClient } from '$lib/query/client';
+	import { queryClient } from '#lib/query/client.ts';
 	import {
 		captureQueryMutationSession,
 		queryMutationSessionIsCurrent,
 		settleQueryMutationSession,
 		type QueryMutationSession
-	} from '$lib/query/authorization-boundary';
-	import { reconcileQueryMutation } from '$lib/query/mutation-reconciliation';
-	import { promptQueryAPI } from '$lib/query/prompts';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { ui } from '$lib/stores/ui.svelte';
-	import { auth } from '$lib/stores/auth';
-	import { Button } from '$lib/components/ui/button';
-	import { Textarea } from '$lib/components/ui/textarea';
-	import * as Select from '$lib/components/ui/select';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import PageContainer from '$lib/components/page-container.svelte';
-	import EmptyState from '$lib/components/empty-state.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import AppToast from '$lib/components/app-toast.svelte';
-	import DestructiveConfirmDialog from '$lib/components/destructive-confirm-dialog.svelte';
-	import type { DestructiveActionOutcome } from '$lib/destructive-action-outcome';
+	} from '#lib/query/authorization-boundary.ts';
+	import { reconcileQueryMutation } from '#lib/query/mutation-reconciliation.ts';
+	import { promptQueryAPI } from '#lib/query/prompts.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { ui } from '#lib/stores/ui.svelte.ts';
+	import { auth } from '#lib/stores/auth.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Textarea } from '#lib/components/ui/textarea/index.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import PageContainer from '#lib/components/page-container.svelte';
+	import SectionHeading from '#lib/components/section-heading.svelte';
+	import EmptyState from '#lib/components/empty-state.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import ListSearch from '#lib/components/list-search.svelte';
+	import { toUserMessage } from '#lib/errors.ts';
+	import { showToast } from '#lib/toast.ts';
+	import DestructiveConfirmDialog from '#lib/components/destructive-confirm-dialog.svelte';
+	import type { DestructiveActionOutcome } from '#lib/destructive-action-outcome.ts';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { m } from '$lib/paraglide/messages';
+	import { m } from '#lib/paraglide/messages.js';
 	type PromptsQueryParams = NonNullable<operations['get-random-prompt']['parameters']['query']>;
 
 	let selectedCategory = $state<string>('all');
@@ -53,8 +58,7 @@
 	let newPromptExample = $state('');
 	let newPromptCategory = $state('');
 	let submitting = $state(false);
-	let toastMessage = $state('');
-	let toastTone = $state<'success' | 'error'>('success');
+	let search = $state('');
 	let deleteDialogOpen = $state(false);
 	let promptToDelete = $state.raw<Prompt | null>(null);
 	let mutationSequence = 0;
@@ -67,17 +71,27 @@
 		readonly sequence: number;
 		readonly workspaceID: string;
 	}
+	/** 'all', 'mine' (prompts you or your Workspace added), or one category. */
+	const categoryParam = $derived(
+		selectedCategory === 'all' || selectedCategory === 'mine' ? '' : selectedCategory
+	);
 	const promptsQuery = createQuery(() => ({
-		...promptsQueryOptions(
-			promptQueryAPI,
-			workspaceID,
-			selectedCategory === 'all' ? '' : selectedCategory
-		),
+		...promptsQueryOptions(promptQueryAPI, workspaceID, categoryParam),
 		placeholderData: (previousData, previousQuery) =>
 			previousQuery?.queryKey[3] === workspaceID ? previousData : undefined
 	}));
 	const categoriesQuery = createQuery(() => promptCategoriesQueryOptions(promptQueryAPI));
-	const prompts = $derived<Prompt[]>(promptsQuery.data ?? []);
+	const prompts = $derived.by<Prompt[]>(() => {
+		const query = search.trim().toLocaleLowerCase();
+		return (promptsQuery.data ?? []).filter(
+			(prompt) =>
+				(selectedCategory !== 'mine' || !prompt.is_built_in) &&
+				(!query ||
+					prompt.text.toLocaleLowerCase().includes(query) ||
+					(prompt.example ?? '').toLocaleLowerCase().includes(query) ||
+					prompt.category.toLocaleLowerCase().includes(query))
+		);
+	});
 	const hasPromptData = $derived(promptsQuery.data !== undefined);
 	const categories = $derived(categoriesQuery.data ?? []);
 	const loading = $derived(promptsQuery.isFetching);
@@ -87,10 +101,23 @@
 			promptsQuery.isPending ||
 			(categoriesQuery.isPending && !hasCategoryData)
 	);
-	const error = $derived(queryErrorMessage(promptsQuery.error, m.prompts_load_failed()));
-	const categoriesError = $derived(
-		queryErrorMessage(categoriesQuery.error, m.prompts_load_failed())
+	const error = $derived(
+		promptsQuery.error ? toUserMessage(promptsQuery.error, m.prompts_load_failed()) : ''
 	);
+	const categoriesError = $derived(
+		categoriesQuery.error ? toUserMessage(categoriesQuery.error, m.prompts_load_failed()) : ''
+	);
+
+	/** Built-in categories are Title Case on the server; show them in sentence case. */
+	function categoryLabel(category: string): string {
+		return category
+			.split(' ')
+			.map((word, index) =>
+				index > 0 && /^[A-Z][a-z]/u.test(word) ? word.toLocaleLowerCase() : word
+			)
+			.join(' ')
+			.replace(/-To\b/u, '-to');
+	}
 
 	$effect(() => {
 		const actorID = $auth.user?.id ?? '';
@@ -108,7 +135,6 @@
 		newPromptExample = '';
 		newPromptCategory = '';
 		submitting = false;
-		toastMessage = '';
 		deleteDialogOpen = false;
 		promptToDelete = null;
 	});
@@ -197,10 +223,7 @@
 					});
 			const { error: err, response } = result;
 			settleQueryMutationSession(view.session, response);
-			if (err)
-				throw new Error(
-					err.detail || (target ? m.prompts_save_failed() : m.prompts_create_failed())
-				);
+			if (err) throw { detail: err.detail, status: response.status };
 			const reconciled = await reconcileQueryMutation(queryClient, view.session, {
 				invalidate: [{ queryKey: promptQueryKeys.lists(view.workspaceID) }]
 			});
@@ -209,17 +232,13 @@
 			showAddPrompt = false;
 			newPromptText = '';
 			newPromptExample = '';
-			toastTone = 'success';
-			toastMessage = target ? m.prompts_saved() : m.prompts_created();
+			showToast(target ? m.prompts_saved() : m.prompts_created(), 'success');
 		} catch (e) {
 			if (!promptMutationViewIsCurrent(view)) return;
-			toastTone = 'error';
-			toastMessage =
-				e instanceof Error
-					? e.message
-					: target
-						? m.prompts_save_failed()
-						: m.prompts_create_failed();
+			showToast(
+				toUserMessage(e, target ? m.prompts_save_failed() : m.prompts_create_failed()),
+				'error'
+			);
 		} finally {
 			if (view.sequence === mutationSequence) submitting = false;
 		}
@@ -239,7 +258,7 @@
 				params: { path: { id: prompt.id } }
 			});
 			settleQueryMutationSession(view.session, response);
-			if (err) throw new Error(err.detail || m.prompts_delete_failed());
+			if (err) throw { detail: err.detail, status: response.status };
 			const reconciled = await reconcileQueryMutation(queryClient, view.session, {
 				invalidate: [{ queryKey: promptQueryKeys.lists(view.workspaceID) }]
 			});
@@ -248,10 +267,7 @@
 			return { ok: true, successMessage: m.prompts_deleted() };
 		} catch (e) {
 			if (!promptMutationViewIsCurrent(view)) return { ok: false };
-			return {
-				ok: false,
-				message: e instanceof Error ? e.message : m.prompts_delete_failed()
-			};
+			return { ok: false, message: toUserMessage(e, m.prompts_delete_failed()) };
 		}
 	}
 
@@ -269,79 +285,48 @@
 		randomLoading = true;
 		try {
 			const params: PromptsQueryParams = { workspace_id: selectedWorkspace };
-			if (category !== 'all') params.category = category;
-			const { data, error: err } = await client.GET('/prompts/random', {
+			if (category !== 'all' && category !== 'mine') params.category = category;
+			const {
+				data,
+				error: err,
+				response
+			} = await client.GET('/prompts/random', {
 				params: { query: params }
 			});
 			if (!isCurrent()) return;
-			if (err) throw new Error(err.detail || m.prompts_random_failed());
-			if (!data) throw new Error(m.prompts_random_failed());
+			if (err || !data) throw { detail: err?.detail, status: response.status };
 			randomPrompt = data;
 		} catch (e) {
 			if (!isCurrent()) return;
-			toastTone = 'error';
-			toastMessage = e instanceof Error ? e.message : m.prompts_random_failed();
+			showToast(toUserMessage(e, m.prompts_random_failed()), 'error');
 		} finally {
 			if (sequence === randomSequence) randomLoading = false;
 		}
 	}
 
 	function usePrompt(prompt: Prompt) {
+		if (!ui.startNewPost()) return;
 		ui.setPrompt({ text: prompt.text, example: prompt.example ?? '' });
-		goto(resolve('/'));
+		void goto(resolve('/'));
 	}
 
 	$effect(() => {
 		if (categories.length > 0 && !newPromptCategory) newPromptCategory = categories[0];
 	});
-
-	function queryErrorMessage(cause: unknown, fallback: string) {
-		return cause instanceof Error ? cause.message : cause ? fallback : '';
-	}
 </script>
 
 <svelte:head>
-	<title>{m.prompts_page_title()}</title>
+	<title>{appBranding.title(m.prompts_page_title())}</title>
 </svelte:head>
 
-{#if toastMessage}
-	<AppToast
-		message={toastMessage}
-		tone={toastTone}
-		dismissLabel={m.common_close()}
-		onDismiss={() => (toastMessage = '')}
-	/>
-{/if}
-
 <PageContainer
-	title={m.prompts_title()}
-	description={m.prompts_description()}
+	title={m.sidebar_prompts()}
 	themeIconRole="idea"
 	loading={routeLoading}
 	loadingMessage={m.common_loading()}
 	loadingLayout="grid"
 >
 	{#snippet actions()}
-		<Select.Root
-			type="single"
-			value={selectedCategory}
-			onValueChange={(value) => {
-				selectedCategory = value;
-				randomSequence += 1;
-				randomPrompt = null;
-				randomLoading = false;
-			}}
-		>
-			<Select.Trigger bind:ref={categoryFilter} class="w-40">
-				{selectedCategory === 'all' ? m.prompts_all_categories() : selectedCategory}
-			</Select.Trigger>
-			<Select.Content>
-				<Select.Item value="all">{m.prompts_all_categories()}</Select.Item>
-				{#each categories as category (category)}
-					<Select.Item value={category}>{category}</Select.Item>
-				{/each}
-			</Select.Content>
-		</Select.Root>
 		<Button
 			onclick={getRandomPrompt}
 			variant="outline"
@@ -359,6 +344,44 @@
 		</Button>
 	{/snippet}
 
+	{#snippet navigation()}
+		<div class="flex items-center gap-2 pb-4">
+			<ListSearch bind:value={search} label={m.prompts_search()} class="min-w-0 flex-1" />
+			<Select.Root
+				type="single"
+				value={selectedCategory}
+				onValueChange={(value) => {
+					selectedCategory = value;
+					randomSequence += 1;
+					randomPrompt = null;
+					randomLoading = false;
+				}}
+			>
+				<Select.Trigger
+					bind:ref={categoryFilter}
+					class="w-36 shrink-0 sm:w-48"
+					aria-label={m.prompts_category()}
+				>
+					<span class="truncate">
+						{selectedCategory === 'all'
+							? m.prompts_all_categories()
+							: selectedCategory === 'mine'
+								? m.prompts_yours()
+								: categoryLabel(selectedCategory)}
+					</span>
+				</Select.Trigger>
+				<Select.Content>
+					<Select.Item value="all">{m.prompts_all_categories()}</Select.Item>
+					<Select.Item value="mine">{m.prompts_yours()}</Select.Item>
+					<Select.Separator />
+					{#each categories as category (category)}
+						<Select.Item value={category}>{categoryLabel(category)}</Select.Item>
+					{/each}
+				</Select.Content>
+			</Select.Root>
+		</div>
+	{/snippet}
+
 	<div class="space-y-6">
 		{#if randomLoading}
 			<p class="text-sm text-muted-foreground" role="status">{m.common_loading()}</p>
@@ -369,12 +392,16 @@
 				aria-label={m.compose_writing_prompt()}
 				aria-live="polite"
 			>
-				<h2 class="text-sm font-semibold">{m.compose_writing_prompt()}</h2>
-				<p class="mt-2 text-sm leading-relaxed whitespace-pre-wrap">{randomPrompt.text}</p>
+				<SectionHeading level={2} size="section">{m.compose_writing_prompt()}</SectionHeading>
+				<p class="mt-2 text-sm leading-relaxed whitespace-pre-wrap" dir="auto">
+					{randomPrompt.text}
+				</p>
 				{#if randomPrompt.example}
 					<div class="mt-3 border-t pt-3">
 						<h3 class="text-xs font-medium text-muted-foreground">{m.prompts_example_label()}</h3>
-						<p class="mt-2 text-sm leading-relaxed whitespace-pre-wrap">{randomPrompt.example}</p>
+						<p class="mt-2 text-sm leading-relaxed whitespace-pre-wrap" dir="auto">
+							{randomPrompt.example}
+						</p>
 					</div>
 				{/if}
 				<Button class="mt-3 gap-2" onclick={() => randomPrompt && usePrompt(randomPrompt)}>
@@ -405,11 +432,19 @@
 		{#if loading && hasPromptData}
 			<span class="sr-only" role="status">{m.common_loading()}</span>
 		{/if}
-		{#if hasPromptData && prompts.length === 0}
+		{#if hasPromptData && prompts.length === 0 && search.trim()}
+			<EmptyState
+				themeIconRole="search"
+				title={m.prompts_no_match()}
+				actionLabel={m.media_clear_search()}
+				onAction={() => (search = '')}
+				variant="dashed"
+				size="lg"
+			/>
+		{:else if hasPromptData && prompts.length === 0}
 			<EmptyState
 				themeIconRole="idea"
 				title={m.prompts_empty()}
-				description={m.prompts_empty_body()}
 				actionLabel={m.prompts_add()}
 				onAction={() => openPromptEditor(null)}
 				variant="dashed"
@@ -428,9 +463,9 @@
 			<div class="space-y-6">
 				{#each Object.entries(groupedPrompts) as [category, categoryPrompts] (category)}
 					<section>
-						<h2 class="mb-3 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
-							{category}
-						</h2>
+						<SectionHeading level={2} size="compact" class="mb-3">
+							{categoryLabel(category)}
+						</SectionHeading>
 						<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
 							{#each categoryPrompts as prompt (prompt.id)}
 								<article
@@ -438,53 +473,61 @@
 								>
 									<button
 										type="button"
-										class="flex-1 rounded-t-md p-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+										class="flex-1 rounded-md p-3 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 										onclick={() => usePrompt(prompt)}
+										aria-label={m.prompts_write_from({ prompt: prompt.text })}
 									>
 										<p
 											class="line-clamp-3 text-sm leading-relaxed text-foreground/80 group-hover:text-foreground"
+											dir="auto"
 										>
 											{prompt.text}
 										</p>
 										{#if prompt.example}
 											<p
 												class="mt-2 line-clamp-3 border-t pt-2 text-xs leading-relaxed text-muted-foreground group-hover:text-muted-foreground/80"
+												dir="auto"
 											>
 												<span class="font-medium">{m.prompts_example_label()}:</span>
 												{prompt.example}
 											</p>
 										{/if}
 									</button>
-									<div
-										class="flex min-h-10 w-full items-center justify-between border-t px-3 py-1.5"
-									>
-										<span class="text-xs text-muted-foreground">
-											{prompt.is_built_in ? m.prompts_built_in() : m.prompts_custom()}
-										</span>
-										<div class="flex items-center gap-1">
+									{#if !prompt.is_built_in}
+										<div
+											class="flex min-h-10 w-full items-center justify-end gap-1 border-t px-2 py-1"
+										>
 											{#if canEditPrompt(prompt)}
-												<Button
-													variant="ghost"
-													size="icon-sm"
-													onclick={(event) => openPromptEditor(prompt, event)}
-													aria-label={m.prompts_edit_title()}
-												>
-													<ThemeIcon role="edit" class="size-3.5" />
-												</Button>
+												<Tip label={m.prompts_edit_title()}>
+													{#snippet trigger(tipProps)}
+														<Button
+															{...tipProps}
+															variant="ghost"
+															size="icon-sm"
+															onclick={(event) => openPromptEditor(prompt, event)}
+															aria-label={m.prompts_edit_title()}
+														>
+															<ThemeIcon role="edit" class="size-3.5" />
+														</Button>
+													{/snippet}
+												</Tip>
 											{/if}
-											{#if !prompt.is_built_in}
-												<Button
-													variant="ghost"
-													size="icon-sm"
-													class="text-muted-foreground hover:text-destructive"
-													onclick={() => requestDeletePrompt(prompt)}
-													aria-label={m.prompts_delete()}
-												>
-													<ThemeIcon role="delete" class="size-3.5" />
-												</Button>
-											{/if}
+											<Tip label={m.prompts_delete()}>
+												{#snippet trigger(tipProps)}
+													<Button
+														{...tipProps}
+														variant="ghost"
+														size="icon-sm"
+														class="text-muted-foreground hover:text-destructive"
+														onclick={() => requestDeletePrompt(prompt)}
+														aria-label={m.prompts_delete()}
+													>
+														<ThemeIcon role="delete" class="size-3.5" />
+													</Button>
+												{/snippet}
+											</Tip>
 										</div>
-									</div>
+									{/if}
 								</article>
 							{/each}
 						</div>
@@ -545,11 +588,13 @@
 								onValueChange={(v) => (newPromptCategory = v)}
 							>
 								<Select.Trigger id="prompt-category" class="w-full">
-									{newPromptCategory || m.prompts_select_category()}
+									{newPromptCategory
+										? categoryLabel(newPromptCategory)
+										: m.prompts_select_category()}
 								</Select.Trigger>
 								<Select.Content>
 									{#each categories as category (category)}
-										<Select.Item value={category}>{category}</Select.Item>
+										<Select.Item value={category}>{categoryLabel(category)}</Select.Item>
 									{/each}
 								</Select.Content>
 							</Select.Root>
@@ -562,7 +607,10 @@
 							disabled={!newPromptText.trim() || !newPromptCategory || submitting}
 						>
 							{#if submitting}
-								<ProtectedIcon icon="loading" class="mr-2 h-4 w-4 animate-spin" />
+								<ProtectedIcon
+									icon="loading"
+									class="me-2 h-4 w-4 animate-spin motion-reduce:animate-none"
+								/>
 							{/if}
 							{editingPrompt ? m.common_save() : m.prompts_add()}
 						</Button>

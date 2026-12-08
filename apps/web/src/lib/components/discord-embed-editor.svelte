@@ -1,11 +1,12 @@
 <script lang="ts">
-	import { Button } from '$lib/components/ui/button';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Input } from '$lib/components/ui/input';
-	import { Textarea } from '$lib/components/ui/textarea';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Textarea } from '#lib/components/ui/textarea/index.ts';
 	import { z } from 'zod';
 	import ColorPicker from './color-picker.svelte';
-	import { m } from '$lib/paraglide/messages';
+	import Disclosure from '#lib/components/disclosure.svelte';
+	import { m } from '#lib/paraglide/messages.js';
 
 	const embedFieldSchema = z.strictObject({
 		name: z.string(),
@@ -127,9 +128,8 @@
 				/>
 			</div>
 		</div>
-		<details class="space-y-3 rounded-md border p-3">
-			<summary class="cursor-pointer text-sm font-medium">{m.compose_embed_more()}</summary>
-			<div class="grid gap-3 pt-3 sm:grid-cols-2">
+		<Disclosure summary={m.compose_embed_more()} boxed class="rounded-md" summaryClass="px-3 py-2">
+			<div class="grid gap-3 px-3 pt-3 pb-3 sm:grid-cols-2">
 				<div class="sm:col-span-2">
 					<label class="text-xs font-medium" for={`${id}-url`}>{m.compose_link_url()}</label>
 					<Input
@@ -340,7 +340,7 @@
 						>{m.compose_embed_add_field()}</Button
 					>{/if}
 			</div>
-		</details>
+		</Disclosure>
 		<Button
 			type="button"
 			variant="ghost"

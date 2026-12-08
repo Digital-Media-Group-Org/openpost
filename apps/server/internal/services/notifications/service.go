@@ -45,7 +45,7 @@ const (
 	OwnershipTransferSemanticKind    = "organization_ownership_nomination"
 	OwnershipTransferReviewAction    = "ownership_transfer.review"
 
-	visibleWorkspaceNotifications = "(workspace_id = ? OR workspace_id = '')"
+	visibleWorkspaceNotifications = "(workspace_id = ? OR workspace_id IS NULL)"
 )
 
 var (
@@ -395,12 +395,6 @@ func (s *Service) muteView(ctx context.Context, db bun.IDB, row models.UserNotif
 	return view, err
 }
 
-func (s *Service) create(ctx context.Context, input createInput) error {
-	return s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		return s.createWithDB(ctx, tx, input)
-	})
-}
-
 // createWithDB is reachable only after notification-owned outcome
 // materialization has selected policy and presentation.
 func (s *Service) createWithDB(ctx context.Context, db bun.IDB, input createInput) error {
@@ -570,12 +564,7 @@ func (s *Service) enqueueWorkspaceInvitation(ctx context.Context, db bun.IDB, in
 	if err != nil {
 		return EmailDelivery{Status: EmailDeliveryFailed}, fmt.Errorf("encode workspace invitation email job: %w", err)
 	}
-	job, err := jobregistry.NewJob(JobTypeEmailDelivery, string(payload), s.now())
-	if err != nil {
-		return EmailDelivery{Status: EmailDeliveryFailed}, err
-	}
-	job.ID = jobID
-	if _, err := db.NewInsert().Model(job).On("CONFLICT DO NOTHING").Exec(ctx); err != nil {
+	if _, _, err := jobregistry.Enqueue(ctx, db, jobregistry.Spec{Type: JobTypeEmailDelivery, Payload: string(payload), RunAt: s.now(), ID: jobID, Coalesce: true}); err != nil {
 		return EmailDelivery{Status: EmailDeliveryFailed}, err
 	}
 	return EmailDelivery{Status: EmailDeliveryQueued, JobID: jobID}, nil
@@ -688,12 +677,7 @@ func (s *Service) enqueueEmailWithDB(ctx context.Context, db bun.IDB, input crea
 	if err != nil {
 		return fmt.Errorf("encode notification email job: %w", err)
 	}
-	job, err := jobregistry.NewJob(JobTypeEmailDelivery, string(payload), s.now())
-	if err != nil {
-		return err
-	}
-	job.ID = jobID
-	_, err = db.NewInsert().Model(job).On("CONFLICT DO NOTHING").Exec(ctx)
+	_, _, err = jobregistry.Enqueue(ctx, db, jobregistry.Spec{Type: JobTypeEmailDelivery, Payload: string(payload), RunAt: s.now(), ID: jobID, Coalesce: true})
 	return err
 }
 
@@ -745,12 +729,7 @@ func (s *Service) enqueueDigestJobWithDB(ctx context.Context, db bun.IDB, userID
 	if err != nil {
 		return fmt.Errorf("encode notification digest job: %w", err)
 	}
-	job, err := jobregistry.NewJob(JobTypeEmailDelivery, string(payload), windowAt)
-	if err != nil {
-		return err
-	}
-	job.ID = jobID
-	_, err = db.NewInsert().Model(job).On("CONFLICT DO NOTHING").Exec(ctx)
+	_, _, err = jobregistry.Enqueue(ctx, db, jobregistry.Spec{Type: JobTypeEmailDelivery, Payload: string(payload), RunAt: windowAt, ID: jobID, Coalesce: true})
 	return err
 }
 
@@ -959,7 +938,7 @@ func (s *Service) loadDailyDigestItems(
 		Where("user_id = ? AND delivery_id = ? AND delivered_at IS NULL", userID, deliveryID)
 	total, err := pending.Count(ctx)
 	if err != nil || total == 0 {
-		return nil, total, err
+		return nil, int(total), err
 	}
 	var items []models.UserNotificationDigestItem
 	if err = s.db.NewSelect().Model(&items).
@@ -967,7 +946,7 @@ func (s *Service) loadDailyDigestItems(
 		Order("created_at ASC", "id ASC").Limit(20).Scan(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, fmt.Errorf("load notification digest items: %w", err)
 	}
-	return items, total, nil
+	return items, int(total), nil
 }
 
 func (s *Service) discardMutedDigestItems(ctx context.Context, userID, deliveryID string, windowAt time.Time) error {
@@ -1071,7 +1050,7 @@ func (s *Service) List(ctx context.Context, userID, workspaceID, credentialWorks
 	query := s.db.NewSelect().Model(&items).
 		Where("user_id = ?", userID).
 		Order("created_at DESC", "id DESC").
-		Limit(limit + 1)
+		Limit(int64(limit + 1))
 	if workspaceID != "" {
 		if strictWorkspace {
 			query = query.Where("workspace_id = ?", workspaceID)
@@ -1084,7 +1063,7 @@ func (s *Service) List(ctx context.Context, userID, workspaceID, credentialWorks
 		if err != nil {
 			return NotificationPage{}, err
 		}
-		query = query.Where("(created_at < ? OR (created_at = ? AND id < ?))", createdAt, createdAt, id)
+		query = query.Where("(created_at, id) < (?, ?)", createdAt, id)
 	}
 	if err := query.Scan(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return NotificationPage{}, err
@@ -1111,7 +1090,7 @@ func (s *Service) List(ctx context.Context, userID, workspaceID, credentialWorks
 	if err != nil {
 		return NotificationPage{}, err
 	}
-	page.UnreadCount = count
+	page.UnreadCount = int(count)
 	return page, nil
 }
 
@@ -1125,6 +1104,36 @@ func parseCursor(cursor string) (time.Time, string, error) {
 		return time.Time{}, "", ErrInvalidCursor
 	}
 	return createdAt, parts[1], nil
+}
+
+// ResolveByDedupKeys retires stored notices for their original recipients.
+// Preserve read timestamps and payload facts, but remove obsolete actions.
+func (s *Service) ResolveByDedupKeys(ctx context.Context, db bun.IDB, userIDs, dedupKeys []string, title, body string) error {
+	if len(userIDs) == 0 || len(dedupKeys) == 0 {
+		return nil
+	}
+	rows := []models.UserNotification{}
+	if err := db.NewSelect().Model(&rows).Column("id", "payload_json").
+		Where("user_id IN (?)", bun.List(userIDs)).Where("dedup_key IN (?)", bun.List(dedupKeys)).Scan(ctx); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(row.PayloadJSON), &payload); err != nil {
+			return err
+		}
+		delete(payload, "actions")
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		if _, err := db.NewUpdate().Model((*models.UserNotification)(nil)).
+			Set("read_at = COALESCE(read_at, ?), title = ?, body = ?, payload_json = ?", s.now(), strings.TrimSpace(title), strings.TrimSpace(body), string(encoded)).
+			Where("id = ?", row.ID).Exec(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) MarkRead(ctx context.Context, userID, workspaceID string, ids []string, all bool) error {
@@ -1231,9 +1240,9 @@ func (s *Service) getPreferenceSettings(ctx context.Context, db bun.IDB, userID 
 }
 
 // lockPreferenceSettings establishes one per-user serialization point for
-// digest producers and preference updates. The no-op update takes a row lock
-// on PostgreSQL and a write lock on SQLite, including for users who had no
-// saved preference row before this transaction.
+// digest producers and preference updates, including for users who had no
+// saved preference row before this transaction: the seed insert waits for a
+// concurrent seed, and the row lock does not write a new row version.
 func (s *Service) lockPreferenceSettings(ctx context.Context, db bun.IDB, userID string) (PreferenceSettings, error) {
 	encoded, err := json.Marshal(DefaultPreferences())
 	if err != nil {
@@ -1246,8 +1255,9 @@ func (s *Service) lockPreferenceSettings(ctx context.Context, db bun.IDB, userID
 	if _, err := db.NewInsert().Model(seed).On("CONFLICT (user_id) DO NOTHING").Exec(ctx); err != nil {
 		return PreferenceSettings{}, fmt.Errorf("ensure notification preferences: %w", err)
 	}
-	if _, err := db.NewUpdate().Model((*models.UserNotificationPreference)(nil)).
-		Set("user_id = user_id").Where("user_id = ?", userID).Exec(ctx); err != nil {
+	var lockedUserID string
+	if err := db.NewSelect().Model((*models.UserNotificationPreference)(nil)).Column("user_id").
+		Where("user_id = ?", userID).For("NO KEY UPDATE").Scan(ctx, &lockedUserID); err != nil {
 		return PreferenceSettings{}, fmt.Errorf("lock notification preferences: %w", err)
 	}
 	return s.getPreferenceSettings(ctx, db, userID)

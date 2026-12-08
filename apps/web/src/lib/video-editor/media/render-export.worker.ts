@@ -1,4 +1,5 @@
-import { configureProfiling } from '$lib/performance/profiling';
+import { isAbortError } from '@openpost/editor-shared/abort';
+import { configureProfiling } from '#lib/performance/profiling.ts';
 import type { RenderExportProgress } from './render-export';
 import type {
 	RenderExportWorkerRequest,
@@ -47,10 +48,6 @@ function respond(message: RenderExportWorkerResponse): void {
 	self.postMessage(message);
 }
 
-function abortError(error: Error | string): boolean {
-	return error instanceof DOMException && error.name === 'AbortError';
-}
-
 function fallbackError(error: Error | string): string {
 	const message = error instanceof Error ? error.message : String(error);
 	if (
@@ -64,30 +61,32 @@ function fallbackError(error: Error | string): string {
 
 self.onmessage = async (event: MessageEvent<RenderExportWorkerRequest>) => {
 	const message = event.data;
+	// oxlint-disable-next-line anti-slop/no-runtime-typeof -- Worker messages cross a structured-clone boundary.
+	if (!message || typeof message.requestId !== 'string') return;
 	if (message.type === 'sequence-batch-ack') {
-		sequenceBatchAcks.get(sequenceBatchKey(message.requestId, message.batchId))?.();
+		if (!Number.isSafeInteger(message.batchId)) return;
+		const acknowledge = sequenceBatchAcks.get(sequenceBatchKey(message.requestId, message.batchId));
+		// oxlint-disable-next-line anti-slop/no-runtime-typeof -- Validate the callback selected by a worker message before calling it.
+		if (typeof acknowledge === 'function') acknowledge();
 		return;
 	}
 	if (message.type === 'cancel') {
 		activeRequests.get(message.requestId)?.abort();
 		return;
 	}
+	if (message.type !== 'start') return;
 
 	configureProfiling({ enabled: message.profiling === true });
 	const controller = new AbortController();
 	activeRequests.set(message.requestId, controller);
 	try {
-		const { setWorkspaceRoot } = await import('../workspace-fs/root');
+		const { setWorkspaceRoot } = await import('@openpost/editor-shared/workspace');
 		const { mediaPool } = await import('./pool.svelte');
 		setWorkspaceRoot(message.workspaceRoot);
 		mediaPool.loadAll(message.media);
 
 		const { planNestedMixdown } = await import('./render-plan');
-		const { assessSmartCopy } = await import('./smart-copy-plan');
 		const timeline = message.project.timeline;
-		const smartCopyEligible =
-			message.mode === 'video' &&
-			assessSmartCopy(message.project, message.options, message.media).eligible;
 		const mediaWithAudio = new Set(
 			message.media
 				.filter(
@@ -107,8 +106,7 @@ self.onmessage = async (event: MessageEvent<RenderExportWorkerRequest>) => {
 			timeline?.busAudioEq
 		);
 		const hasAudio =
-			!smartCopyEligible &&
-			(message.mode === 'audio' || plannedAudio.some((entry) => mediaWithAudio.has(entry.mediaId)));
+			message.mode === 'audio' || plannedAudio.some((entry) => mediaWithAudio.has(entry.mediaId));
 		if (hasAudio && !('OfflineAudioContext' in globalThis)) {
 			throw new Error('WORKER_REQUIRES_MAIN_THREAD:audio-context');
 		}
@@ -178,7 +176,7 @@ self.onmessage = async (event: MessageEvent<RenderExportWorkerRequest>) => {
 	} catch (cause) {
 		const error = cause instanceof Error ? cause : String(cause);
 		respond(
-			abortError(error)
+			isAbortError(error)
 				? { type: 'cancelled', requestId: message.requestId }
 				: { type: 'error', requestId: message.requestId, error: fallbackError(error) }
 		);
@@ -188,7 +186,7 @@ self.onmessage = async (event: MessageEvent<RenderExportWorkerRequest>) => {
 			if (key.startsWith(`${message.requestId}:`)) sequenceBatchAcks.delete(key);
 		}
 		try {
-			const { setWorkspaceRoot } = await import('../workspace-fs/root');
+			const { setWorkspaceRoot } = await import('@openpost/editor-shared/workspace');
 			const { mediaPool } = await import('./pool.svelte');
 			mediaPool.clear();
 			setWorkspaceRoot(null);

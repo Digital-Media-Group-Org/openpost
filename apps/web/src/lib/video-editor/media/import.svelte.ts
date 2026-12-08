@@ -9,18 +9,23 @@
  * Adapted from FreeCut (MIT) media-library import, trimmed to v1.
  */
 
-import { createLogger } from '../workspace-fs/logger';
-import { requireWorkspaceRoot } from '../workspace-fs/root';
-import { writeBlob, writeJsonAtomic } from '../workspace-fs/fs-primitives';
+import { CAPTION_FILE_EXTENSIONS, captionFileFormat } from '../transcript/srt';
+import { createLogger } from '@openpost/editor-shared/workspace';
+import { requireWorkspaceRoot } from '@openpost/editor-shared/workspace';
+import { writeBlob, writeJsonAtomic } from '@openpost/editor-shared/workspace';
 import {
 	mediaMetadataPath,
 	mediaSourceByFileName,
 	mediaThumbnailPath,
 	sanitizeWorkspaceFileName
-} from '../workspace-fs/paths';
+} from '@openpost/editor-shared/workspace';
 import { associateMediaWithProject, removeMediaFromProject } from '../workspace-fs/project-media';
 import { createMedia, deleteMedia } from '../workspace-fs/media';
-import type { MediaAttribution, MediaMetadata, ProjectAssetImporter } from './types';
+import type {
+	MediaAttribution,
+	MediaMetadata,
+	ProjectAssetImporter
+} from '@openpost/editor-shared/media';
 import { probeMediaFile } from './probe-client';
 import { mediaPool } from './pool.svelte';
 import { reconcileSystemAudioWithProbe } from './recording-capture-schema';
@@ -31,7 +36,7 @@ import {
 	prepareMediaImportFile
 } from './media-file-types';
 import { mediaTaskId, mediaTasks } from './media-tasks.svelte';
-import { m } from '$lib/paraglide/messages';
+import { m } from '#lib/paraglide/messages.js';
 
 const logger = createLogger('MediaImport');
 
@@ -53,6 +58,8 @@ export interface ImportOptions {
 	attribution?: MediaAttribution;
 	tags?: string[];
 	onUnsupportedAudio?: (request: UnsupportedAudioImportRequest) => Promise<'import' | 'cancel'>;
+	/** SRT and WebVTT files are captions, not media: the picker hands them here instead. */
+	onCaptionFile?: (file: File) => Promise<void>;
 }
 
 export interface UnsupportedAudioImportRequest {
@@ -80,14 +87,14 @@ export interface GeneratedAudioImportOptions {
 	projectId: string;
 	duration: number;
 	tags?: string[];
-	capture?: import('./types').RecordingCaptureMetadata;
+	capture?: import('@openpost/editor-shared/media').RecordingCaptureMetadata;
 	importAsset?: ProjectAssetImporter;
 }
 
 export interface GeneratedVideoImportOptions {
 	projectId: string;
 	tags?: string[];
-	capture?: import('./types').RecordingCaptureMetadata;
+	capture?: import('@openpost/editor-shared/media').RecordingCaptureMetadata;
 	importAsset?: ProjectAssetImporter;
 }
 
@@ -594,7 +601,8 @@ export async function importFromPicker(options: ImportOptions): Promise<string[]
 					'audio/*': ['.mp3', '.wav', '.m4a', '.aac', '.ogg'],
 					'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'],
 					'application/json': ['.json'],
-					'application/zip': ['.lottie']
+					'application/zip': ['.lottie'],
+					...(options.onCaptionFile && { 'text/plain': [...CAPTION_FILE_EXTENSIONS] })
 				}
 			}
 		]
@@ -602,6 +610,10 @@ export async function importFromPicker(options: ImportOptions): Promise<string[]
 	if (!handles || handles.length === 0) return [];
 	const ids: string[] = [];
 	for (const handle of handles) {
+		if (options.onCaptionFile && captionFileFormat(handle.name)) {
+			await options.onCaptionFile(await handle.getFile());
+			continue;
+		}
 		try {
 			ids.push(await importFile(handle, options));
 		} catch (error) {

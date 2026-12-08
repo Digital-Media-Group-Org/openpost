@@ -6,13 +6,13 @@ import {
 } from './zoom';
 
 export const DENSE_TIMELINE_TRACK_ITEM_THRESHOLD = 80;
-export const DENSE_TIMELINE_MAX_BUCKETS = 1024;
-export const DEFAULT_TIMELINE_CULL_BUFFER_PX = 2000;
-export const DENSE_TIMELINE_CULL_BUFFER_PX = 600;
-export const COMPACT_TIMELINE_ITEM_MAX_WIDTH_PX = 36;
-export const MAX_PROMOTED_DENSE_ITEMS = 128;
-export const MAX_DENSE_NATIVE_ITEMS = 256;
-export const TIMELINE_NAVIGATOR_MIN_THUMB_PX = 40;
+const DENSE_TIMELINE_MAX_BUCKETS = 1024;
+const DEFAULT_TIMELINE_CULL_BUFFER_PX = 2000;
+const DENSE_TIMELINE_CULL_BUFFER_PX = 600;
+const COMPACT_TIMELINE_ITEM_MAX_WIDTH_PX = 36;
+const MAX_PROMOTED_DENSE_ITEMS = 128;
+const MAX_DENSE_NATIVE_ITEMS = 256;
+const TIMELINE_NAVIGATOR_MIN_THUMB_PX = 40;
 
 export interface TimelineFrameRange {
 	start: number;
@@ -378,6 +378,7 @@ export function fitKeyframeSpanToViewport(args: FitKeyframeSpanArgs) {
 	const center = (first + last) / 2;
 	const start = Math.max(0, center - span / 2);
 	const level = clampTimelineZoom(args.availableWidth / (span * timelinePixelsPerFrame(1)));
+	// Leave a little room before the first key so its button is not cut by the lane edge.
 	const targetScrollLeft = Math.max(
 		0,
 		args.scrollBase + start * timelinePixelsPerFrame(level) - 24

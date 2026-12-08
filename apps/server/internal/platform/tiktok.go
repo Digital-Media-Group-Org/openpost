@@ -9,29 +9,34 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	"github.com/openpost/backend/internal/textutil"
+
+	"github.com/openpost/backend/internal/providerlimits"
 )
 
 const (
-	tiktokAuthURL           = "https://www.tiktok.com/v2/auth/authorize/"
-	tiktokTokenURL          = "https://open.tiktokapis.com/v2/oauth/token/"
-	tiktokUserInfoURL       = "https://open.tiktokapis.com/v2/user/info/?fields=open_id,union_id,avatar_url,display_name,username"
-	tiktokUserInfoBasicURL  = "https://open.tiktokapis.com/v2/user/info/?fields=open_id,union_id,avatar_url,display_name"
-	tiktokCreatorInfoURL    = "https://open.tiktokapis.com/v2/post/publish/creator_info/query/"
-	tiktokVideoInitURL      = "https://open.tiktokapis.com/v2/post/publish/video/init/"
-	tiktokVideoInboxInitURL = "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
-	tiktokContentInitURL    = "https://open.tiktokapis.com/v2/post/publish/content/init/"
-	tiktokPublishStatusURL  = "https://open.tiktokapis.com/v2/post/publish/status/fetch/"
-	tiktokTitleMaxUnits     = 2200
-	tiktokVideoListURL      = "https://open.tiktokapis.com/v2/video/list/?fields=id,create_time,title,video_description,share_url,like_count,comment_count,share_count,view_count"
-	tiktokReconcileListSize = 20
-	tiktokMaxChunkSize      = 64 * 1024 * 1024
-	tiktokReconcileWindow   = 2 * time.Hour
+	tiktokAuthURL                = "https://www.tiktok.com/v2/auth/authorize/"
+	tiktokTokenURL               = "https://open.tiktokapis.com/v2/oauth/token/"
+	tiktokUserInfoURL            = "https://open.tiktokapis.com/v2/user/info/?fields=open_id,union_id,avatar_url,display_name,username"
+	tiktokUserInfoBasicURL       = "https://open.tiktokapis.com/v2/user/info/?fields=open_id,union_id,avatar_url,display_name"
+	tiktokCreatorInfoURL         = "https://open.tiktokapis.com/v2/post/publish/creator_info/query/"
+	tiktokVideoInitURL           = "https://open.tiktokapis.com/v2/post/publish/video/init/"
+	tiktokVideoInboxInitURL      = "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
+	tiktokContentInitURL         = "https://open.tiktokapis.com/v2/post/publish/content/init/"
+	tiktokPublishStatusURL       = "https://open.tiktokapis.com/v2/post/publish/status/fetch/"
+	tiktokTitleMaxUnits          = 2200
+	tiktokVideoListURL           = "https://open.tiktokapis.com/v2/video/list/?fields=id,create_time,title,video_description,share_url,like_count,comment_count,share_count,view_count"
+	tiktokMaxChunkSize           = 64 * 1024 * 1024
+	tiktokChunkUploadMaxAttempts = 4
+	tiktokChunkMaxRetryAfter     = 30 * time.Second
 )
+
+var tiktokChunkRetryDelay = 2 * time.Second
 
 type TikTokAdapter struct {
 	clientKey    string
@@ -45,8 +50,11 @@ func NewTikTokAdapter(clientKey, clientSecret, redirectURI string) *TikTokAdapte
 	return NewTikTokAdapterWithCapabilities(clientKey, clientSecret, redirectURI, TikTokDefaultScopeCapabilities())
 }
 
+// NewTikTokAdapterWithCapabilities builds an adapter for the installation's
+// enabled capability families. Direct Post and inbox upload are independent;
+// a set with neither posting mode cannot publish, so it falls back to both.
 func NewTikTokAdapterWithCapabilities(clientKey, clientSecret, redirectURI string, capabilities TikTokScopeCapabilities) *TikTokAdapter {
-	if !capabilities.DirectPost || !capabilities.InboxUpload {
+	if !capabilities.DirectPost && !capabilities.InboxUpload {
 		capabilities.DirectPost = true
 		capabilities.InboxUpload = true
 	}
@@ -158,7 +166,7 @@ func (t *TikTokAdapter) exchangeToken(ctx context.Context, values map[string]str
 		return nil, fmt.Errorf("decoding %s: %w", label, err)
 	}
 	if tokenResp.Error != "" {
-		return nil, fmt.Errorf("%s: %s", label, firstNonEmptyString(tokenResp.Description, tokenResp.Error))
+		return nil, tiktokAPIError{Code: tokenResp.Error}.err(label)
 	}
 	if tokenResp.AccessToken == "" {
 		return nil, fmt.Errorf("%s: missing access token", label)
@@ -177,30 +185,30 @@ func (t *TikTokAdapter) exchangeToken(ctx context.Context, values map[string]str
 		RefreshToken:     tokenResp.RefreshToken,
 		ExpiresIn:        tokenResp.ExpiresIn,
 		RefreshExpiresIn: tokenResp.RefreshExpiresIn,
-		TokenType:        firstNonEmptyString(tokenResp.TokenType, tokenTypeBearer),
+		TokenType:        textutil.FirstNonEmpty(tokenResp.TokenType, tokenTypeBearer),
 		Extra:            extra,
 	}, nil
 }
 
 func (t *TikTokAdapter) GetProfile(ctx context.Context, accessToken string) (*UserProfile, error) {
-	profile, apiCode, err := t.fetchTikTokProfile(ctx, accessToken, tiktokUserInfoURL)
-	if err == nil {
-		return profile, nil
+	endpoint := tiktokUserInfoBasicURL
+	if t.capabilities.Profile {
+		endpoint = tiktokUserInfoURL
 	}
-	// The username field needs the Display API profile scope, which TikTok
-	// no longer offers to new apps. A scope-denied full lookup must not
-	// block connect: retry with the always-granted Login Kit identity
-	// fields and leave the username empty.
-	if isTikTokScopeDeniedCode(apiCode) {
-		if degraded, _, fallbackErr := t.fetchTikTokProfile(ctx, accessToken, tiktokUserInfoBasicURL); fallbackErr == nil {
-			if degraded.CapabilityState == nil {
-				degraded.CapabilityState = map[string]string{}
-			}
-			degraded.CapabilityState[tiktokCapabilityStateDisplayProfile] = "unavailable"
-			return degraded, nil
-		}
+	profile, apiCode, err := t.fetchTikTokProfile(ctx, accessToken, endpoint)
+	// Username enrichment is optional even when the installation requests it.
+	// Retry only scope denials, never expired tokens or other provider failures.
+	if err != nil && endpoint == tiktokUserInfoURL && isTikTokScopeDeniedCode(apiCode) {
+		endpoint = tiktokUserInfoBasicURL
+		profile, _, err = t.fetchTikTokProfile(ctx, accessToken, endpoint)
 	}
-	return nil, err
+	if err != nil {
+		return nil, err
+	}
+	if endpoint == tiktokUserInfoBasicURL {
+		profile.CapabilityState = map[string]string{tiktokCapabilityStateDisplayProfile: "unavailable"}
+	}
+	return profile, nil
 }
 
 func (t *TikTokAdapter) fetchTikTokProfile(ctx context.Context, accessToken, endpoint string) (*UserProfile, string, error) {
@@ -208,6 +216,10 @@ func (t *TikTokAdapter) fetchTikTokProfile(ctx context.Context, accessToken, end
 		headerAuthorization: bearerPrefix + accessToken,
 	})
 	if err != nil {
+		var providerErr *HTTPError
+		if errors.As(err, &providerErr) {
+			return nil, providerErr.Code, fmt.Errorf("tiktok profile: %w", err)
+		}
 		return nil, "", fmt.Errorf("tiktok profile: %w", err)
 	}
 
@@ -232,7 +244,7 @@ func (t *TikTokAdapter) fetchTikTokProfile(ctx context.Context, accessToken, end
 		return nil, "", fmt.Errorf("tiktok profile: missing open_id")
 	}
 
-	username := firstNonEmptyString(profileResp.Data.User.Username, profileResp.Data.User.DisplayName)
+	username := textutil.FirstNonEmpty(profileResp.Data.User.Username, profileResp.Data.User.DisplayName)
 	return &UserProfile{
 		ID:          profileResp.Data.User.OpenID,
 		Username:    username,
@@ -249,6 +261,9 @@ func (t *TikTokAdapter) UploadMediaWithMetadata(ctx context.Context, accessToken
 	if !isTikTokUploadMode(req.Settings) {
 		return "", fmt.Errorf("tiktok file upload is available for Upload/Inbox mode only")
 	}
+	if reason := t.postingModeUnavailableReason(req.Settings); reason != "" {
+		return "", fmt.Errorf("tiktok: %s", reason)
+	}
 	if !isVideoMime(req.MimeType) {
 		return "", fmt.Errorf("tiktok file upload supports video attachments only")
 	}
@@ -263,17 +278,27 @@ func (t *TikTokAdapter) UploadMediaWithMetadata(ctx context.Context, accessToken
 }
 
 func (t *TikTokAdapter) Publish(ctx context.Context, accessToken, _ string, req *PublishRequest) (PublishResult, error) {
-	return executePublishWrite(req, "submit_post", func() (string, error) {
+	result, err := executePublishWrite(req, "submit_post", func() (string, error) {
 		return t.publish(ctx, accessToken, req)
 	})
+	var pending *tiktokPendingError
+	if errors.As(err, &pending) {
+		return pending.result, nil
+	}
+	return result, err
 }
 
 func (t *TikTokAdapter) publish(ctx context.Context, accessToken string, req *PublishRequest) (string, error) {
 	if len(req.PlatformMediaIDs) == 0 || len(req.PlatformMediaIDs) != len(req.Media) {
 		return "", fmt.Errorf("tiktok publishing requires media URLs and metadata")
 	}
-	if err := validateTikTokPublicMediaURLs(req.PlatformMediaIDs); err != nil {
-		return "", err
+	if reason := t.postingModeUnavailableReason(req.Settings); reason != "" {
+		return "", fmt.Errorf("tiktok: %s", reason)
+	}
+	if !isTikTokUploadMode(req.Settings) || req.Profile == "carousel" || allTikTokMediaImages(req.Media) {
+		if err := validateTikTokPublicMediaURLs(req.PlatformMediaIDs); err != nil {
+			return "", err
+		}
 	}
 	if req.Profile == "carousel" || allTikTokMediaImages(req.Media) {
 		return t.publishPhotoPost(ctx, accessToken, req)
@@ -286,9 +311,32 @@ func (t *TikTokAdapter) publish(ctx context.Context, accessToken string, req *Pu
 		return "", err
 	}
 	if postingMethod == "UPLOAD" {
-		return t.publishInboxVideoFromURL(ctx, accessToken, req.PlatformMediaIDs[0], req)
+		return t.publishInboxVideo(ctx, accessToken, req)
 	}
 	return t.publishDirectVideoFromURL(ctx, accessToken, req)
+}
+
+func (t *TikTokAdapter) publishInboxVideo(ctx context.Context, accessToken string, req *PublishRequest) (string, error) {
+	mediaRef := strings.TrimSpace(req.PlatformMediaIDs[0])
+	if mediaRef == "" {
+		return "", fmt.Errorf("tiktok inbox upload requires a video URL or publish_id")
+	}
+	if strings.Contains(mediaRef, "://") {
+		if err := validateTikTokPublicMediaURLs([]string{mediaRef}); err != nil {
+			return "", err
+		}
+		return t.publishInboxVideoFromURL(ctx, accessToken, mediaRef, req)
+	}
+	if strings.ContainsAny(mediaRef, " \t\r\n") {
+		return "", fmt.Errorf("tiktok requires a publicly-accessible HTTPS media URL. Set OPENPOST_MEDIA_URL to your public media base URL")
+	}
+	// Video was already uploaded via FILE_UPLOAD in UploadMediaWithMetadata;
+	// mediaRef is the TikTok publish_id. Checkpoint and reconcile it directly
+	// instead of re-initializing or rejecting it as a missing public URL.
+	if err := checkpointTikTokSubmission(req, mediaRef); err != nil {
+		return "", err
+	}
+	return t.waitForPublishID(ctx, accessToken, mediaRef, req)
 }
 
 func (t *TikTokAdapter) publishDirectVideoFromURL(ctx context.Context, accessToken string, req *PublishRequest) (string, error) {
@@ -402,11 +450,77 @@ func (t *TikTokAdapter) uploadVideoFileToInbox(ctx context.Context, accessToken,
 			"Content-Length":  strconv.FormatInt(int64(len(chunk)), 10),
 			"Content-Range":   fmt.Sprintf("bytes %d-%d/%d", start, end-1, videoSize),
 		}
-		if _, err := DoRequest(ctx, http.MethodPut, uploadURL, bytes.NewReader(chunk), headers); err != nil {
+		if err := uploadTikTokChunk(ctx, uploadURL, chunk, headers); err != nil {
 			return "", fmt.Errorf("tiktok video chunk upload: %w", err)
 		}
 	}
-	return t.waitForPublishID(ctx, accessToken, publishID, nil)
+	if _, err := t.waitForPublishID(ctx, accessToken, publishID, nil); err != nil {
+		var providerErr *HTTPError
+		if errors.As(err, &providerErr) && strings.HasPrefix(providerErr.Code, "tiktok_publish_failed:") {
+			return "", err
+		}
+	}
+	// All chunks have already been delivered to TikTok for publishID. Always
+	// return the original publishID (never a resolved public post ID) so
+	// Publish checkpoints publishID and resolves the final outcome cleanly.
+	return publishID, nil
+}
+
+// uploadTikTokChunk uploads one video byte range and retries transient 429,
+// 5xx, and transport failures using a fresh reader and identical Content-Range.
+// It never retries non-429 4xx responses or re-initializes the upload.
+func uploadTikTokChunk(ctx context.Context, uploadURL string, chunk []byte, headers map[string]string) error {
+	var lastErr error
+	for attempt := range tiktokChunkUploadMaxAttempts {
+		_, err := DoRequest(ctx, http.MethodPut, uploadURL, bytes.NewReader(chunk), headers)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !isRetryableTikTokChunkError(ctx, err) || attempt == tiktokChunkUploadMaxAttempts-1 {
+			return err
+		}
+		delay := tiktokChunkRetryWait(err, attempt)
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	return lastErr
+}
+
+func isRetryableTikTokChunkError(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	var providerErr *HTTPError
+	if errors.As(err, &providerErr) {
+		return providerErr.StatusCode == http.StatusTooManyRequests || providerErr.StatusCode >= http.StatusInternalServerError
+	}
+	return !isResponseTooLarge(err)
+}
+
+func tiktokChunkRetryWait(err error, attempt int) time.Duration {
+	var providerErr *HTTPError
+	if errors.As(err, &providerErr) && providerErr.RetryAfter > 0 {
+		if providerErr.RetryAfter > tiktokChunkMaxRetryAfter {
+			return tiktokChunkMaxRetryAfter
+		}
+		return providerErr.RetryAfter
+	}
+	if tiktokChunkRetryDelay <= 0 {
+		return 0
+	}
+	delay := tiktokChunkRetryDelay * time.Duration(1<<attempt)
+	if delay > tiktokChunkMaxRetryAfter {
+		return tiktokChunkMaxRetryAfter
+	}
+	return delay
 }
 
 // tiktokUploadChunks splits a FILE_UPLOAD the way TikTok's Media Transfer
@@ -458,23 +572,9 @@ func (t *TikTokAdapter) initInboxVideoUpload(ctx context.Context, accessToken st
 }
 
 func (t *TikTokAdapter) publishPhotoPost(ctx context.Context, accessToken string, req *PublishRequest) (string, error) {
-	if len(req.PlatformMediaIDs) < 1 || len(req.PlatformMediaIDs) > 35 {
-		return "", fmt.Errorf("tiktok photo posts require 1-35 images")
-	}
-	if !allTikTokPhotoImages(req.Media) {
-		return "", fmt.Errorf("tiktok photo posts support JPEG or WebP images only")
-	}
-	postingMethod, err := tiktokPostingMethod(req.Settings)
+	postingMethod, title, description, err := validateTikTokPhotoPost(req)
 	if err != nil {
 		return "", err
-	}
-	title := settingString(req.Settings, "photo_title")
-	description := strings.TrimSpace(req.Content)
-	if utf16Length(title) > 90 {
-		return "", fmt.Errorf("tiktok photo titles support at most 90 UTF-16 code units")
-	}
-	if utf16Length(description) > 4000 {
-		return "", fmt.Errorf("tiktok photo descriptions support at most 4000 UTF-16 code units")
 	}
 	postInfo := map[string]any{
 		"title":       title,
@@ -532,6 +632,31 @@ func (t *TikTokAdapter) publishPhotoPost(ctx context.Context, accessToken string
 	return t.waitForPublishID(ctx, accessToken, initResp.Data.PublishID, req)
 }
 
+func validateTikTokPhotoPost(req *PublishRequest) (postingMethod, title, description string, err error) {
+	if len(req.PlatformMediaIDs) < 1 || len(req.PlatformMediaIDs) > 35 {
+		return "", "", "", fmt.Errorf("tiktok photo posts require 1-35 images")
+	}
+	if !allTikTokPhotoImages(req.Media) {
+		return "", "", "", fmt.Errorf("tiktok photo posts support JPEG or WebP images only")
+	}
+	if err := validateTikTokMedia(req.Media); err != nil {
+		return "", "", "", err
+	}
+	postingMethod, err = tiktokPostingMethod(req.Settings)
+	if err != nil {
+		return "", "", "", err
+	}
+	title = settingString(req.Settings, "photo_title")
+	description = strings.TrimSpace(req.Content)
+	if utf16Length(title) > 90 {
+		return "", "", "", fmt.Errorf("tiktok photo titles support at most 90 UTF-16 code units")
+	}
+	if utf16Length(description) > 4000 {
+		return "", "", "", fmt.Errorf("tiktok photo descriptions support at most 4000 UTF-16 code units")
+	}
+	return postingMethod, title, description, nil
+}
+
 func checkpointTikTokSubmission(req *PublishRequest, publishID string) error {
 	return req.Checkpoint(PublishResult{
 		SubmissionState: PublishSubmissionPending,
@@ -540,52 +665,54 @@ func checkpointTikTokSubmission(req *PublishRequest, publishID string) error {
 	})
 }
 
-func (t *TikTokAdapter) ReconcilePublish(ctx context.Context, accessToken, _ string, providerReference string) (PublishResult, error) {
-	providerReference = strings.TrimSpace(providerReference)
-	if providerReference == "" {
+func (t *TikTokAdapter) ReconcilePublish(ctx context.Context, accessToken, accountID, reference string) (PublishResult, error) {
+	return t.ReconcilePublishRequest(ctx, accessToken, accountID, nil, reference)
+}
+
+func (t *TikTokAdapter) ReconcilePublishRequest(ctx context.Context, accessToken, _ string, req *PublishRequest, reference string) (PublishResult, error) {
+	reference = strings.TrimSpace(reference)
+	if reference == "" {
 		return PublishResult{}, fmt.Errorf("tiktok publish reconciliation requires a publish id")
 	}
-	externalID, err := t.waitForPublishID(ctx, accessToken, providerReference, nil)
-	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "publish failed") {
-			return PublishResult{
-				SubmissionState: PublishSubmissionRejected,
-				ProviderState:   "failed", ProviderReference: providerReference,
-				RetrySafety: PublishRetryNever,
-			}, err
-		}
-		return PublishResult{
-			SubmissionState: PublishSubmissionPending,
-			ProviderState:   "processing", ProviderReference: providerReference,
-			RetrySafety: PublishRetryReconcileOnly, ReconcileAfter: time.Minute,
-		}, err
+	id, err := t.waitForPublishID(ctx, accessToken, reference, req)
+	var pending *tiktokPendingError
+	if errors.As(err, &pending) {
+		return pending.result, nil
 	}
-	result := AcceptedPublishResult(externalID)
+	if err != nil {
+		result := pendingTikTokResult(reference, "processing")
+		var providerErr *HTTPError
+		if errors.As(err, &providerErr) && strings.HasPrefix(providerErr.Code, "tiktok_publish_failed:") {
+			result.SubmissionState = PublishSubmissionRejected
+			result.RetrySafety = PublishRetryNever
+			result.ProviderState = "failed"
+		}
+		return result, err
+	}
+	result := AcceptedPublishResult(id)
 	result.ProviderState = "complete"
-	result.ProviderReference = providerReference
+	result.ProviderReference = reference
 	return result, nil
 }
 
-func (t *TikTokAdapter) ReconcilePublishRequest(ctx context.Context, accessToken, _ string, req *PublishRequest, providerReference string) (PublishResult, error) {
-	providerReference = strings.TrimSpace(providerReference)
-	if providerReference == "" {
-		return PublishResult{}, fmt.Errorf("tiktok publish reconciliation requires a publish id")
+type tiktokPendingError struct{ result PublishResult }
+
+func (e *tiktokPendingError) Error() string {
+	return "TikTok publication awaits " + e.result.ProviderState
+}
+func pendingTikTokResult(reference, state string) PublishResult {
+	delay := time.Minute
+	if state == "inbox_delivered" {
+		delay = 15 * time.Minute
 	}
-	externalID, err := t.waitForPublishID(ctx, accessToken, providerReference, req)
-	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "publish failed") {
-			return PublishResult{SubmissionState: PublishSubmissionRejected, ProviderState: "failed", ProviderReference: providerReference, RetrySafety: PublishRetryNever}, err
-		}
-		providerState := "processing"
-		if strings.Contains(strings.ToLower(err.Error()), "public id is unresolved") {
-			providerState = "published_unresolved"
-		}
-		return PublishResult{SubmissionState: PublishSubmissionPending, ProviderState: providerState, ProviderReference: providerReference, RetrySafety: PublishRetryReconcileOnly, ReconcileAfter: time.Minute}, err
+	return PublishResult{SubmissionState: PublishSubmissionPending, ProviderState: state, ProviderReference: reference, RetrySafety: PublishRetryReconcileOnly, ReconcileAfter: delay}
+}
+func pendingTikTokPublication(req *PublishRequest, reference, state string) (string, error) {
+	result := pendingTikTokResult(reference, state)
+	if err := req.Checkpoint(result); err != nil {
+		return "", err
 	}
-	result := AcceptedPublishResult(externalID)
-	result.ProviderState = "complete"
-	result.ProviderReference = providerReference
-	return result, nil
+	return "", &tiktokPendingError{result: result}
 }
 
 func (t *TikTokAdapter) privacyLevel(ctx context.Context, accessToken string, settings map[string]interface{}) (string, error) {
@@ -606,6 +733,7 @@ func (t *TikTokAdapter) privacyLevel(ctx context.Context, accessToken string, se
 }
 
 type tiktokCreatorInfo struct {
+	CreatorNickname     string   `json:"creator_nickname"`
 	PrivacyLevelOptions []string `json:"privacy_level_options"`
 	MaxVideoDurationSec int      `json:"max_video_post_duration_sec"`
 	DuetDisabled        bool     `json:"duet_disabled"`
@@ -634,22 +762,80 @@ func (t *TikTokAdapter) loadCreatorInfo(ctx context.Context, accessToken string)
 	return creatorResp.Data, nil
 }
 
+// tiktokPostingMethodSetting is the composer setting that selects Direct Post
+// or inbox upload.
+const tiktokPostingMethodSetting = "content_posting_method"
+
+// postingMethods lists the composer posting methods this installation's
+// TikTok scopes allow, in catalogue order.
+func (t *TikTokAdapter) postingMethods() []string {
+	methods := make([]string, 0, 2)
+	if t.capabilities.DirectPost {
+		methods = append(methods, "DIRECT_POST")
+	}
+	if t.capabilities.InboxUpload {
+		methods = append(methods, "UPLOAD")
+	}
+	return methods
+}
+
+// postingModeUnavailableReason explains why the selected posting method
+// cannot run on this installation, or returns "" when it can. A missing
+// method is left to the explicit posting method check.
+func (t *TikTokAdapter) postingModeUnavailableReason(settings map[string]interface{}) string {
+	method, err := tiktokPostingMethod(settings)
+	if err != nil {
+		return ""
+	}
+	switch {
+	case method == "UPLOAD" && !t.capabilities.InboxUpload:
+		return "Upload to TikTok inbox is turned off for this OpenPost installation. Choose Direct Post."
+	case method == "DIRECT_POST" && !t.capabilities.DirectPost:
+		return "Direct Post to TikTok is turned off for this OpenPost installation. Choose Upload to inbox."
+	default:
+		return ""
+	}
+}
+
+func (t *TikTokAdapter) AccountCapabilityKeyInput(input AccountCapabilityInput) string {
+	mode := "direct"
+	if isTikTokUploadMode(input.Settings) {
+		mode = "upload"
+	}
+	return mode + "|" + strings.Join(t.postingMethods(), ",")
+}
+
 func (t *TikTokAdapter) ResolveAccountPublishingCapabilities(ctx context.Context, accessToken string, input AccountCapabilityInput) (AccountCapabilityResult, error) {
+	settingOptions := map[string][]string{tiktokPostingMethodSetting: t.postingMethods()}
+	if reason := t.postingModeUnavailableReason(input.Settings); reason != "" {
+		return AccountCapabilityResult{
+			Revision:          "tiktok-posting-mode-v1",
+			UnavailableReason: reason,
+			SettingOptions:    settingOptions,
+		}, nil
+	}
 	if isTikTokUploadMode(input.Settings) {
 		return AccountCapabilityResult{
-			Revision: "tiktok-upload-v1",
+			Revision:       "tiktok-upload-v1",
+			SettingOptions: settingOptions,
 		}, nil
 	}
 	info, err := t.loadCreatorInfo(ctx, accessToken)
+	if reason := tiktokPostingPausedReason(err); reason != "" {
+		// TikTok's guidelines require stopping the attempt and asking the
+		// creator to try later, rather than reporting a generic failure.
+		return AccountCapabilityResult{Revision: "tiktok-creator-info-v2", UnavailableReason: reason, SettingOptions: settingOptions}, nil
+	}
 	if err != nil {
 		return AccountCapabilityResult{}, err
 	}
 	privacy := make([]DestinationOption, 0, len(info.PrivacyLevelOptions))
 	for _, option := range info.PrivacyLevelOptions {
-		privacy = append(privacy, DestinationOption{Value: option, Label: strings.ReplaceAll(strings.ToLower(option), "_", " ")})
+		privacy = append(privacy, DestinationOption{Value: option, Label: tiktokPrivacyLabel(option)})
 	}
 	return AccountCapabilityResult{
-		Revision: "tiktok-creator-info-v1",
+		Revision:  "tiktok-creator-info-v2",
+		PostingAs: strings.TrimSpace(info.CreatorNickname),
 		Options: map[string][]DestinationOption{
 			"tiktok_privacy_levels": privacy,
 		},
@@ -662,7 +848,46 @@ func (t *TikTokAdapter) ResolveAccountPublishingCapabilities(ctx context.Context
 			"stitch":  !info.StitchDisabled,
 			"comment": !info.CommentDisabled,
 		},
+		SettingOptions: settingOptions,
 	}, nil
+}
+
+// tiktokPostingPausedReason recognizes creator_info answers that mean this
+// creator cannot post through the API right now.
+func tiktokPostingPausedReason(err error) string {
+	var providerErr *HTTPError
+	if !errors.As(err, &providerErr) {
+		return ""
+	}
+	switch providerErr.Code {
+	case "spam_risk_too_many_posts", "reached_active_user_cap":
+		return "TikTok isn't accepting more posts from this account right now. Try again later."
+	case "spam_risk_user_banned_from_posting":
+		return "TikTok isn't letting this account post right now. Check the account in the TikTok app, then try again later."
+	default:
+		return ""
+	}
+}
+
+// tiktokPrivacyLabel uses the names TikTok shows creators for each
+// privacy_level_options value.
+func tiktokPrivacyLabel(option string) string {
+	switch option {
+	case "PUBLIC_TO_EVERYONE":
+		return "Everyone"
+	case "MUTUAL_FOLLOW_FRIENDS":
+		return "Friends"
+	case "FOLLOWER_OF_CREATOR":
+		return "Followers"
+	case "SELF_ONLY":
+		return "Only me"
+	default:
+		label := strings.ReplaceAll(strings.ToLower(option), "_", " ")
+		if label == "" {
+			return option
+		}
+		return strings.ToUpper(label[:1]) + label[1:]
+	}
 }
 
 func allTikTokMediaImages(media []MediaItem) bool {
@@ -678,44 +903,31 @@ func allTikTokMediaImages(media []MediaItem) bool {
 }
 
 func (t *TikTokAdapter) waitForPublishID(ctx context.Context, accessToken, publishID string, req *PublishRequest) (string, error) {
-	const maxAttempts = 6
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		respBody, err := DoJSON(ctx, "POST", tiktokPublishStatusURL, map[string]any{
-			"publish_id": publishID,
-		}, map[string]string{
-			headerAuthorization: bearerPrefix + accessToken,
-		})
-		if err != nil {
-			return "", fmt.Errorf("tiktok publish status: %w", err)
-		}
-
-		var statusResp tiktokPublishStatusResponse
-		if err := json.Unmarshal(respBody, &statusResp); err != nil {
-			return "", fmt.Errorf("decoding tiktok publish status: %w", err)
-		}
-		if err := statusResp.Error.err("tiktok publish status"); err != nil {
-			return "", err
-		}
-
-		switch statusResp.Data.Status {
-		case "PUBLISH_COMPLETE":
-			return t.completedPublishID(ctx, accessToken, publishID, req, statusResp)
-		case "SEND_TO_USER_INBOX":
-			return publishID, nil
-		case platformStatusFailed:
-			return "", fmt.Errorf("tiktok publish failed: %s", firstNonEmptyString(statusResp.Data.FailReason, "unknown reason"))
-		}
-
-		if attempt < maxAttempts {
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case <-time.After(10 * time.Second):
-			}
-		}
+	body, err := DoJSON(ctx, http.MethodPost, tiktokPublishStatusURL, map[string]any{"publish_id": publishID}, map[string]string{headerAuthorization: bearerPrefix + accessToken})
+	if err != nil {
+		return "", fmt.Errorf("tiktok publish status: %w", err)
 	}
-
-	return publishID, nil
+	var response tiktokPublishStatusResponse
+	if err := json.Unmarshal(body, &response); err != nil {
+		return "", fmt.Errorf("decoding tiktok publish status: %w", err)
+	}
+	if err := response.Error.err("tiktok publish status"); err != nil {
+		return "", err
+	}
+	switch response.Data.Status {
+	case "PUBLISH_COMPLETE":
+		return t.completedPublishID(publishID, req, response)
+	case "SEND_TO_USER_INBOX":
+		return pendingTikTokPublication(req, publishID, "inbox_delivered")
+	case platformStatusFailed:
+		code := firstSafeProviderCode([]any{response.Data.FailReason})
+		if code == "" {
+			code = "unknown"
+		}
+		return "", &HTTPError{StatusCode: http.StatusBadRequest, Code: "tiktok_publish_failed:" + code}
+	default:
+		return pendingTikTokPublication(req, publishID, "processing")
+	}
 }
 
 // TikTok documents numeric int64 IDs but also returns string IDs. Decode each
@@ -760,150 +972,46 @@ type tiktokPublishStatusResponse struct {
 	Error tiktokAPIError `json:"error"`
 }
 
-// completedPublishID maps a PUBLISH_COMPLETE status to the durable external
-// ID. A completed post without a public ID reconciles through video.list;
-// without that Display API grant the provider publish ID is the receipt.
-func (t *TikTokAdapter) completedPublishID(ctx context.Context, accessToken, publishID string, req *PublishRequest, statusResp tiktokPublishStatusResponse) (string, error) {
+// Public identities must come from TikTok's publish-status receipt. Captions
+// and nearby timestamps cannot prove which public post belongs to this upload.
+func (t *TikTokAdapter) completedPublishID(publishID string, req *PublishRequest, statusResp tiktokPublishStatusResponse) (string, error) {
 	if ids := firstNonEmptyStringSlice(statusResp.Data.PubliclyAvailablePostID, statusResp.Data.PublicalyAvailablePostID); len(ids) > 0 {
 		return ids[0], nil
 	}
-	if !tiktokCanResolvePublishedVideo(req) {
+	if req != nil && settingString(req.Settings, "privacy_level") == "SELF_ONLY" {
 		return publishID, nil
 	}
-	resolvedID, resolveErr := t.resolvePublishedVideoID(ctx, accessToken, req, time.Now().UTC())
-	if resolveErr == nil {
-		return resolvedID, nil
-	}
-	var scopeErr *TikTokScopeError
-	if errors.As(resolveErr, &scopeErr) {
-		return publishID, nil
-	}
-	if checkpointErr := req.Checkpoint(PublishResult{
-		SubmissionState: PublishSubmissionPending,
-		ProviderState:   "published_unresolved", ProviderReference: publishID,
-		RetrySafety: PublishRetryReconcileOnly, ReconcileAfter: time.Minute,
-	}); checkpointErr != nil {
-		return "", checkpointErr
-	}
-	return "", resolveErr
+	return pendingTikTokPublication(req, publishID, "published_unresolved")
 }
 
-func tiktokCanResolvePublishedVideo(req *PublishRequest) bool {
-	if req == nil || req.Profile == "carousel" || allTikTokMediaImages(req.Media) {
-		return false
-	}
-	postingMethod, err := tiktokPostingMethod(req.Settings)
-	return err == nil && postingMethod != "UPLOAD" && settingString(req.Settings, "privacy_level") == "PUBLIC_TO_EVERYONE"
-}
-
-type tiktokReconcileVideo struct {
-	ID               string `json:"id"`
-	CreateTime       int64  `json:"create_time"`
-	Title            string `json:"title"`
-	VideoDescription string `json:"video_description"`
-}
-
-var tiktokVideoIDPattern = regexp.MustCompile(`^[0-9]{1,32}$`)
-
-func (t *TikTokAdapter) resolvePublishedVideoID(ctx context.Context, accessToken string, req *PublishRequest, now time.Time) (string, error) {
-	body, err := DoJSON(ctx, http.MethodPost, tiktokVideoListURL, map[string]any{"max_count": tiktokReconcileListSize}, map[string]string{
-		headerAuthorization: bearerPrefix + accessToken,
-	})
-	if err != nil {
-		return "", fmt.Errorf("tiktok completed publish lookup: %w", err)
-	}
-	var response struct {
-		Data struct {
-			Videos []tiktokReconcileVideo `json:"videos"`
-		} `json:"data"`
-		Error tiktokAPIError `json:"error"`
-	}
-	if err := json.Unmarshal(body, &response); err != nil {
-		return "", fmt.Errorf("decoding tiktok completed publish lookup: %w", err)
-	}
-	if isTikTokScopeDeniedCode(response.Error.Code) {
-		return "", &TikTokScopeError{Code: strings.TrimSpace(response.Error.Code), Operation: "completed publish lookup"}
-	}
-	if err := response.Error.err("tiktok completed publish lookup"); err != nil {
-		return "", err
-	}
-	expectedCaption := normalizeTikTokReconcileText(tiktokTitle(req.Content))
-	windowStart := now.Add(-tiktokReconcileWindow)
-	windowEnd := now.Add(5 * time.Minute)
-	matches := make([]string, 0, 1)
-	for _, video := range response.Data.Videos {
-		publishedAt := time.Unix(video.CreateTime, 0).UTC()
-		if !tiktokVideoIDPattern.MatchString(strings.TrimSpace(video.ID)) || publishedAt.Before(windowStart) || publishedAt.After(windowEnd) {
-			continue
-		}
-		caption := normalizeTikTokReconcileText(firstNonEmptyString(video.VideoDescription, video.Title))
-		if caption == expectedCaption {
-			matches = append(matches, strings.TrimSpace(video.ID))
-		}
-	}
-	if len(matches) != 1 {
-		return "", fmt.Errorf("tiktok publish completed but public id is unresolved: expected one recent exact match, found %d", len(matches))
-	}
-	return matches[0], nil
-}
-
-func normalizeTikTokReconcileText(value string) string {
-	return strings.Join(strings.Fields(strings.TrimSpace(value)), " ")
-}
-
-func validateTikTokMedia(media []MediaItem) []MediaValidationIssue {
+func validateTikTokMedia(media []MediaItem) error {
 	if len(media) == 0 {
-		return []MediaValidationIssue{{
-			Provider: providerTikTok,
-			Severity: severityError,
-			Message:  "TikTok publishing requires media.",
-		}}
+		return errors.New("tiktok publishing requires media")
 	}
 	if len(media) == 1 && isVideoMime(media[0].MimeType) {
 		if isTikTokVideoMime(media[0].MimeType) {
 			return nil
 		}
-		return []MediaValidationIssue{{
-			Provider: providerTikTok,
-			MediaID:  media[0].ID,
-			Severity: severityError,
-			Message:  "TikTok video publishing supports MP4, MOV, or WebM video.",
-		}}
+		return errors.New("tiktok video publishing supports MP4, MOV, or WebM video")
 	}
 	if allTikTokMediaImages(media) {
 		if len(media) > 35 {
-			return []MediaValidationIssue{{
-				Provider: providerTikTok,
-				Severity: severityError,
-				Message:  "TikTok photo posts support 1-35 images.",
-			}}
+			return errors.New("tiktok photo posts support 1-35 images")
 		}
 		for _, item := range media {
-			if isTikTokPhotoMime(item.MimeType) {
-				continue
+			if !isTikTokPhotoMime(item.MimeType) {
+				return errors.New("tiktok photo posts support JPEG or WebP images only")
 			}
-			return []MediaValidationIssue{{
-				Provider: providerTikTok,
-				MediaID:  item.ID,
-				Severity: severityError,
-				Message:  "TikTok photo posts support JPEG or WebP images only.",
-			}}
+			if item.Width > 0 && item.Height > 0 && min(item.Width, item.Height) > providerlimits.TikTokPhotoMaxShortSidePixels {
+				return fmt.Errorf("tiktok photo posts support at most %d pixels on the shorter side; this image is %dx%d", providerlimits.TikTokPhotoMaxShortSidePixels, item.Width, item.Height)
+			}
 		}
 		return nil
 	}
 	if !isVideoMime(media[0].MimeType) {
-		return []MediaValidationIssue{{
-			Provider: providerTikTok,
-			MediaID:  media[0].ID,
-			Severity: severityError,
-			Message:  "TikTok publishing supports one video or an image photo post.",
-		}}
+		return errors.New("tiktok publishing supports one video or an image photo post")
 	}
-	return []MediaValidationIssue{{
-		Provider: providerTikTok,
-		Severity: severityError,
-		Message:  "TikTok publishing supports one MP4, MOV, or WebM video, or 1-35 JPEG or WebP images.",
-	}}
+	return errors.New("tiktok publishing supports one MP4, MOV, or WebM video, or 1-35 JPEG or WebP images")
 }
 
 func allTikTokPhotoImages(media []MediaItem) bool {
@@ -951,9 +1059,9 @@ const (
 // TikTokScopeCapabilities selects which TikTok capability families an
 // installation authorizes. Publishing needs the identity scope plus the
 // Content Posting scope of every enabled posting mode; the Display API
-// families (profile enrichment, analytics, discovery) are optional. TikTok
-// no longer offers Display API to new apps, so the minimal publishing set
-// must keep connect and publish working on its own.
+// families (profile enrichment, analytics, discovery) are optional. Apps
+// without Display API approval use the minimal publishing set to connect
+// and publish.
 type TikTokScopeCapabilities struct {
 	DirectPost  bool
 	InboxUpload bool
@@ -972,17 +1080,6 @@ func TikTokDefaultScopeCapabilities() TikTokScopeCapabilities {
 		Profile:     true,
 		Analytics:   true,
 		Discovery:   true,
-	}
-}
-
-// TikTokMinimalScopeCapabilities enables publishing only: the Login Kit
-// identity scope plus both Content Posting scopes. The posting method is
-// chosen per post at publish time, so the installation must authorize both
-// Direct Post and inbox upload up front.
-func TikTokMinimalScopeCapabilities() TikTokScopeCapabilities {
-	return TikTokScopeCapabilities{
-		DirectPost:  true,
-		InboxUpload: true,
 	}
 }
 
@@ -1016,23 +1113,6 @@ func (c TikTokScopeCapabilities) Scopes() []string {
 	return scopes
 }
 
-// TikTokRequiredPublishingScopes is the minimal scope set that keeps TikTok
-// connect and publish working without Display API approval.
-func TikTokRequiredPublishingScopes() []string {
-	return TikTokMinimalScopeCapabilities().Scopes()
-}
-
-// TikTokOptionalDisplayScopes lists the Display API scopes that enrich the
-// profile (username), account analytics, and video discovery/reconciliation.
-// Their absence degrades those features instead of blocking connect.
-func TikTokOptionalDisplayScopes() []string {
-	return []string{
-		tiktokScopeUserInfoProfile,
-		tiktokScopeUserInfoStats,
-		tiktokScopeVideoList,
-	}
-}
-
 type tiktokAPIError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -1043,29 +1123,28 @@ func (e tiktokAPIError) err(label string) error {
 	if e.Code == "" || e.Code == "ok" {
 		return nil
 	}
-	message := firstNonEmptyString(e.Message, e.Code)
-	if e.LogID != "" {
-		return fmt.Errorf("%s: %s (log_id=%s)", label, message, e.LogID)
+	status := http.StatusBadRequest
+	switch e.Code {
+	case "server_error", "temporarily_unavailable", "internal_error":
+		status = http.StatusServiceUnavailable
+	case "rate_limit_exceeded":
+		status = http.StatusTooManyRequests
+	case "invalid_grant", "access_token_invalid", "invalid_token":
+		status = http.StatusUnauthorized
+	case "scope_not_authorized", "scope_permission_missed", "invalid_client":
+		status = http.StatusForbidden
 	}
-	return fmt.Errorf("%s: %s", label, message)
+	code := firstSafeProviderCode([]any{e.Code})
+	if code == "" {
+		code = "tiktok_error"
+	}
+	return fmt.Errorf("%s: %w", label, &HTTPError{StatusCode: status, Code: code, TraceID: firstSafeProviderCode([]any{e.LogID})})
 }
 
 // tiktokCapabilityStateDisplayProfile marks a connected account whose TikTok
 // grant lacks the Display API profile scope. The username stays empty while
 // connect, publish, and preflight continue on the Login Kit identity scope.
 const tiktokCapabilityStateDisplayProfile = "tiktok_display_profile"
-
-// TikTokScopeError reports a TikTok request rejected for a missing grant,
-// such as the Display API video.list scope on an app without approval.
-// Callers degrade the dependent feature instead of failing the operation.
-type TikTokScopeError struct {
-	Code      string
-	Operation string
-}
-
-func (e *TikTokScopeError) Error() string {
-	return fmt.Sprintf("tiktok %s: missing authorized scope (%s)", e.Operation, e.Code)
-}
 
 // isTikTokScopeDeniedCode reports the TikTok Content Posting API codes for a
 // missing grant. A publish-time 401 with these codes is a scope gap, not a
@@ -1130,15 +1209,6 @@ func truncateRunes(value string, max int) string {
 		return value
 	}
 	return string(runes[:max])
-}
-
-func firstNonEmptyString(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 func firstNonEmptyStringSlice(values ...[]string) []string {

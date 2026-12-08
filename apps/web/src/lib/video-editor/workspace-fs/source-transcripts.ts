@@ -1,18 +1,25 @@
-import type { MediaMetadata } from '../media/types';
+import type { MediaMetadata } from '@openpost/editor-shared/media';
 import type { TranscriptWord } from '../transcript/cues';
+import type { SourceRange } from '../timeline/source-range';
+import { normalizeTranscriptWords } from '../transcript/source-transcript-model';
 import type {
 	TranscriptionModel,
 	TranscriptionQuantization,
 	TranscriptionSelection
-} from '../transcript/engine/types';
-import { readJson, removeEntry, WorkspaceFileCorruptError, writeJsonAtomic } from './fs-primitives';
-import { sourceTranscriptPath } from './paths';
-import { getWorkspaceRoot } from './root';
+} from '@openpost/editor-shared/transcript';
+import {
+	readJson,
+	removeEntry,
+	WorkspaceFileCorruptError,
+	writeJsonAtomic
+} from '@openpost/editor-shared/workspace';
+import { sourceTranscriptPath } from '@openpost/editor-shared/workspace';
+import { getWorkspaceRoot } from '@openpost/editor-shared/workspace';
 import {
 	captureQueryMutationSession,
 	queryMutationSessionIsCurrent,
 	type QueryMutationSession
-} from '$lib/query/authorization-boundary';
+} from '#lib/query/authorization-boundary.ts';
 
 export type SourceTranscriptStorage =
 	| { kind: 'local'; root: FileSystemDirectoryHandle | null }
@@ -26,7 +33,7 @@ export function captureSourceTranscriptStorage(workspaceId = ''): SourceTranscri
 	return { kind: 'cloud', workspaceId, actorId, session };
 }
 
-export async function sourceTranscriptRoot(
+async function sourceTranscriptRoot(
 	storage: SourceTranscriptStorage,
 	signal?: AbortSignal
 ): Promise<FileSystemDirectoryHandle> {
@@ -45,7 +52,7 @@ export async function sourceTranscriptRoot(
 	return workspace;
 }
 
-export function assertSourceTranscriptStorageCurrent(
+function assertSourceTranscriptStorageCurrent(
 	storage: SourceTranscriptStorage,
 	signal?: AbortSignal
 ): void {
@@ -66,6 +73,13 @@ export interface SourceTranscript {
 	language?: string;
 	quantization: TranscriptionQuantization;
 	words: TranscriptWord[];
+	/** Source windows that were transcribed. Absent in older files, which cover the whole media. */
+	coveredRanges?: SourceRange[];
+	/**
+	 * Speech the audio signal detected inside the covered windows. Coverage checks compare it
+	 * with the words. Absent when the signal could not be analyzed.
+	 */
+	speechRanges?: SourceRange[];
 	createdAt: number;
 	updatedAt: number;
 }
@@ -75,6 +89,8 @@ export interface SaveSourceTranscriptInput {
 	selection: TranscriptionSelection;
 	resolvedModel: TranscriptionModel;
 	words: TranscriptWord[];
+	coveredRanges?: SourceRange[];
+	speechRanges?: SourceRange[];
 	createdAt?: number;
 	storage?: SourceTranscriptStorage;
 	signal?: AbortSignal;
@@ -115,7 +131,9 @@ export async function getSourceTranscript(
 			sourceTranscriptPath(mediaId)
 		);
 		assertSourceTranscriptStorageCurrent(storage);
-		return transcript?.schemaVersion === 1 && transcript.mediaId === mediaId ? transcript : null;
+		return transcript?.schemaVersion === 1 && transcript.mediaId === mediaId
+			? { ...transcript, words: normalizeTranscriptWords(transcript.words) }
+			: null;
 	} catch (error) {
 		if (error instanceof WorkspaceFileCorruptError) return null;
 		throw error;
@@ -139,7 +157,9 @@ export async function saveSourceTranscript(
 		resolvedModel: input.resolvedModel,
 		language: input.selection.language,
 		quantization: input.selection.quantization,
-		words: input.words.map((word) => ({ ...word })),
+		words: normalizeTranscriptWords(input.words),
+		...(input.coveredRanges && { coveredRanges: input.coveredRanges }),
+		...(input.speechRanges && { speechRanges: input.speechRanges }),
 		createdAt: input.createdAt ?? previous?.createdAt ?? now,
 		updatedAt: now
 	};

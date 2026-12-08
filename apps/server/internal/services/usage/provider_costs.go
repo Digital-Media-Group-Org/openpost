@@ -17,6 +17,8 @@ import (
 
 const (
 	ProviderX                      = "x"
+	XOperationPostRead             = "post_read"
+	XOperationUserRead             = "user_read"
 	XOperationPostCreate           = "post_create"
 	XOperationPostCreateWithURL    = "post_create_with_url"
 	XPricingSourceURL              = "https://docs.x.com/x-api/getting-started/pricing"
@@ -111,6 +113,8 @@ func NewXProviderCostPolicy(monthlyBudgetMicrousd, postCreateMicrousd, postCreat
 			MonthlyBudgetMicrousd: monthlyBudgetMicrousd,
 			PricingSourceURL:      XPricingSourceURL,
 			OperationCostMicrousd: map[string]int64{
+				XOperationPostRead:          5_000,
+				XOperationUserRead:          10_000,
 				XOperationPostCreate:        postCreateMicrousd,
 				XOperationPostCreateWithURL: postCreateWithURLMicrousd,
 			},
@@ -593,7 +597,7 @@ func (s *Service) pruneProviderUsageRows(
 		Column(keyColumn).
 		Where("occurred_at < ?", before.UTC()).
 		Order("occurred_at ASC", keyColumn+" ASC").
-		Limit(limit).
+		Limit(int64(limit)).
 		Scan(ctx, &keys); err != nil {
 		return 0, err
 	}
@@ -632,7 +636,7 @@ func (s *Service) SnapshotOrganizationProviderCosts(ctx context.Context, organiz
 	if err != nil {
 		return nil, err
 	}
-	return s.snapshotProviderCosts(ctx, at, int64(workspaceCount), func(query *bun.SelectQuery) *bun.SelectQuery {
+	return s.snapshotProviderCosts(ctx, at, workspaceCount, func(query *bun.SelectQuery) *bun.SelectQuery {
 		return query.Join("JOIN workspaces AS w ON w.id = provider_usage_period_counter.workspace_id").
 			Where("w.organization_id = ?", organizationID)
 	})

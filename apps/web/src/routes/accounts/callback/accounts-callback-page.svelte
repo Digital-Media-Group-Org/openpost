@@ -1,25 +1,26 @@
 <script lang="ts">
+	import { appBranding } from '#lib/app-branding.svelte.ts';
 	import { goto } from '$app/navigation';
-	import { ProtectedIcon } from '$lib/themes/icons';
+	import { ProtectedIcon } from '#lib/themes/icons/index.ts';
 	import { onMount } from 'svelte';
-	import { client } from '$lib/api/client';
-	import type { components } from '$lib/api/types';
-	import StandaloneShell from '$lib/components/standalone-shell.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import SocialAccountIdentity from '$lib/components/social-account-identity.svelte';
-	import { formatSocialAccountName } from '$lib/utils';
-	import { Button } from '$lib/components/ui/button';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import * as RadioGroup from '$lib/components/ui/radio-group';
-	import { getPlatformName } from '$lib/utils';
-	import { getLocaleTag } from '$lib/i18n';
-	import { m } from '$lib/paraglide/messages';
+	import { client } from '#lib/api/client.ts';
+	import type { components } from '#lib/api/types.js';
+	import StandaloneShell from '#lib/components/standalone-shell.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import SocialAccountIdentity from '#lib/components/social-account-identity.svelte';
+	import { formatSocialAccountName } from '#lib/utils.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import * as RadioGroup from '#lib/components/ui/radio-group/index.ts';
+	import { getPlatformName } from '#lib/utils.ts';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	import {
 		accountManagementReturnHref,
 		clearAccountManagementContinuation,
 		continuationHrefForNormalizedConnection
-	} from '$lib/account-management-route';
-	import { resolveAppPath } from '$lib/app-path';
+	} from '#lib/account-management-route.ts';
+	import { resolveAppPath } from '#lib/app-path.ts';
 
 	type Selection = components['schemas']['AccountSelectionResponse'];
 	type SelectionOption = components['schemas']['AccountSelectionOption'];
@@ -218,7 +219,7 @@
 </script>
 
 <svelte:head>
-	<title>{m.accounts_callback_title()}</title>
+	<title>{appBranding.title(m.accounts_callback_title())}</title>
 </svelte:head>
 
 <StandaloneShell
@@ -270,12 +271,12 @@
 							size="lg"
 						/>
 						{#if option.description}
-							<span class="block pl-[3.25rem] text-sm text-muted-foreground"
+							<span class="block ps-[3.25rem] text-sm text-muted-foreground"
 								>{option.description}</span
 							>
 						{/if}
 						{#if metadataEntries(option).length}
-							<span class="flex flex-wrap gap-2 pt-1 pl-[3.25rem]">
+							<span class="flex flex-wrap gap-2 ps-[3.25rem] pt-1">
 								{#each metadataEntries(option) as [key, value] (key)}
 									<span class="rounded-sm bg-muted px-2 py-1 text-xs text-muted-foreground">
 										{key.replaceAll('_', ' ')}: {value}
@@ -327,7 +328,7 @@
 	{:else}
 		<div class="flex flex-col items-center gap-4 text-center">
 			<ProtectedIcon icon="warning" class="size-10 text-destructive" />
-			<InlineNotice tone="error" message={error} class="w-full text-left" />
+			<InlineNotice tone="error" message={error} class="w-full text-start" />
 			<Button onclick={goToAccounts}>{m.accounts_callback_back()}</Button>
 		</div>
 	{/if}

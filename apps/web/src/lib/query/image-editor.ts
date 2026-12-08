@@ -1,3 +1,4 @@
+import { m } from '#lib/paraglide/messages.js';
 import type {
 	ImageEditorConfig,
 	ImageEditorDesignPage,
@@ -12,8 +13,6 @@ import {
 	imageEditorBrandKitQueryOptions,
 	imageEditorConfigQueryOptions,
 	imageEditorDesignQueryOptions,
-	imageEditorDesignsQueryOptions,
-	imageEditorPublicTemplatesQueryOptions,
 	imageEditorQueryKeys,
 	imageEditorRevisionQueryOptions,
 	imageEditorRevisionsQueryOptions,
@@ -21,8 +20,8 @@ import {
 	mediaListQueryOptions,
 	runWithCallerAbort
 } from '@openpost/query-catalog';
-import { client } from '$lib/api/client';
-import type { components } from '$lib/api/types';
+import { client } from '#lib/api/client.ts';
+import type { components } from '#lib/api/types.js';
 import type {
 	ImageEditorBrandKit,
 	ImageEditorDesignSummary,
@@ -31,7 +30,7 @@ import type {
 	ImageEditorRevisionResponse,
 	ImageEditorRevisionSummary,
 	ImageEditorTemplate
-} from '$lib/image-editor/types';
+} from '#lib/image-editor/types.ts';
 import { mediaQueryAPI } from './media';
 import { queryClient } from './client';
 import { queryGET } from './transport';
@@ -73,7 +72,8 @@ function imageEditorBrandKit(data: ApiImageEditorBrandKit): ImageEditorBrandKit 
 		effect_presets: data.effect_presets ?? [],
 		text_styles: data.text_styles ?? [],
 		backgrounds: data.backgrounds ?? [],
-		fonts: (data.fonts ?? []).map((font) => ({ ...font, id: font.id ?? font.media_id }))
+		fonts: (data.fonts ?? []).map((font) => ({ ...font, id: font.id ?? font.media_id })),
+		logos: data.logos ?? []
 	};
 }
 
@@ -106,14 +106,14 @@ function requireImageEditorWorkspace<T extends { workspace_id: string }>(
 	return data;
 }
 
-export function createImageEditorQueryAPI(
+function createImageEditorQueryAPI(
 	transport: QueryTransport
 ): ImageEditorQueryAPI<WebImageEditorQueryData> {
 	return {
 		async getConfig(signal): Promise<ImageEditorConfig> {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Could not load the Gestión de RRSS Image Editor setup.',
+				fallback: m.load_failed_image_editor(),
 				request: (requestSignal) =>
 					transport.GET('/image-editor/presets', { signal: requestSignal })
 			});
@@ -130,7 +130,7 @@ export function createImageEditorQueryAPI(
 		async getDesign(workspaceId, designId, signal): Promise<ImageEditorDocumentResponse> {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Could not load the design.',
+				fallback: m.load_failed_image_editor(),
 				request: (requestSignal) =>
 					transport.GET('/image-editor/designs/{id}', {
 						params: { path: { id: designId } },
@@ -146,7 +146,7 @@ export function createImageEditorQueryAPI(
 		): Promise<ImageEditorDesignPage<ImageEditorDesignSummary>> {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Could not load designs.',
+				fallback: m.load_failed_image_editor(),
 				request: (requestSignal) =>
 					transport.GET('/image-editor/designs', {
 						params: { query: designListQuery(workspaceId, filters) },
@@ -162,7 +162,7 @@ export function createImageEditorQueryAPI(
 		async listTemplates(workspaceId, signal): Promise<ImageEditorTemplate[]> {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Could not load templates.',
+				fallback: m.templates_load_failed(),
 				request: (requestSignal) =>
 					transport.GET('/image-editor/templates', {
 						params: { query: { workspace_id: workspaceId } },
@@ -186,7 +186,7 @@ export function createImageEditorQueryAPI(
 		async listPublicTemplates(signal): Promise<ImageEditorTemplate[]> {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Could not load Gestión de RRSS Image Editor starter templates.',
+				fallback: m.load_failed_image_editor(),
 				request: (requestSignal) =>
 					transport.GET('/image-editor/public-templates', { signal: requestSignal })
 			});
@@ -195,7 +195,7 @@ export function createImageEditorQueryAPI(
 		async getBrandKit(workspaceId, signal): Promise<ImageEditorBrandKit> {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Could not load the brand kit.',
+				fallback: m.load_failed_image_editor(),
 				request: (requestSignal) =>
 					transport.GET('/image-editor/brand-kit', {
 						params: { query: { workspace_id: workspaceId } },
@@ -212,7 +212,7 @@ export function createImageEditorQueryAPI(
 		): Promise<ImageEditorRevisionPageResult<ImageEditorRevisionSummary>> {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Could not load design history.',
+				fallback: m.image_editor_history_load_failed(),
 				request: (requestSignal) =>
 					transport.GET('/image-editor/designs/{id}/revisions', {
 						params: {
@@ -235,7 +235,7 @@ export function createImageEditorQueryAPI(
 		): Promise<ImageEditorRevisionResponse> {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Could not inspect this version.',
+				fallback: m.load_failed_image_editor(),
 				request: (requestSignal) =>
 					transport.GET('/image-editor/designs/{id}/revisions/{revision_id}', {
 						params: { path: { id: designId, revision_id: revisionId } },
@@ -289,28 +289,9 @@ export async function refreshImageEditorDesign(workspaceId: string, designId: st
 	return queryImageEditorDesign(workspaceId, designId);
 }
 
-export function queryImageEditorDesigns(
-	workspaceId: string,
-	filters: Parameters<typeof imageEditorDesignsQueryOptions>[2] = {}
-) {
-	return queryClient.query(
-		imageEditorDesignsQueryOptions<WebImageEditorQueryData>(
-			imageEditorQueryAPI,
-			workspaceId,
-			filters
-		)
-	);
-}
-
 export function queryImageEditorTemplates(workspaceId: string) {
 	return queryClient.query(
 		imageEditorTemplatesQueryOptions<WebImageEditorQueryData>(imageEditorQueryAPI, workspaceId)
-	);
-}
-
-export function queryPublicImageEditorTemplates() {
-	return queryClient.query(
-		imageEditorPublicTemplatesQueryOptions<WebImageEditorQueryData>(imageEditorQueryAPI)
 	);
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/openpost/backend/internal/legalpolicy"
+	"github.com/openpost/backend/internal/netguard"
 	"github.com/openpost/backend/internal/platform"
 )
 
@@ -35,9 +37,16 @@ type Config struct {
 	AppE2EHostedSignup       bool
 	AppE2EDeliveryProjection bool
 	Port                     string
-	DatabaseDriver           string
-	DatabasePath             string
-	DatabaseURL              string
+	// DatabaseURL is the PostgreSQL database, from OPENPOST_DATABASE_URL or
+	// DATABASE_URL. Without it, self-hosted processes run the bundled
+	// PostgreSQL when its programs are installed (BundledPostgres).
+	DatabaseURL string
+	// BundledPostgres is set by the process when DatabaseURL is empty and the
+	// image's PostgreSQL programs are available; startup then fills DatabaseURL.
+	BundledPostgres bool
+	// V7SQLiteImportPath is where a v7 SQLite database may still live
+	// (OPENPOST_DATABASE_PATH). v8 only reads it to import that file.
+	V7SQLiteImportPath       string
 	JWTSecret                string
 	EncryptionKey            string
 	EncryptionKeyID          string
@@ -53,6 +62,10 @@ type Config struct {
 	FrontendURL              string
 	PublicURL                string
 	CORSOrigins              []string
+	TrustedProxyCIDRs        []string
+	AllowedPrivateCIDRs      []string
+	WorkflowsAIEnabled       bool
+	WorkflowsAIMonthlyCalls  int64
 	WebAuthnRPID             string
 	LegalAcceptanceRequired  bool
 	TermsURL                 string
@@ -60,7 +73,9 @@ type Config struct {
 	TermsVersion             string
 	PrivacyVersion           string
 	SupportEmail             string
-	OpenRouterAPIKey         string
+	AIAPIKey                 string
+	AIBaseURL                string
+	FalAPIKey                string
 	ContentAIProvider        string
 	ContentAIRequireZDR      bool
 	ImageCaptionModel        string
@@ -130,6 +145,8 @@ type Config struct {
 	TwitterClientID                string
 	TwitterClientSecret            string
 	TwitterRedirectURI             string
+	XOAuth2ClientID                string
+	XOAuth2ClientSecret            string
 	XMonthlyBudgetMicrousd         int64
 	XPostCreateCostMicrousd        int64
 	XPostCreateWithURLCostMicrousd int64
@@ -140,18 +157,22 @@ type Config struct {
 	MastodonServers     []MastodonServerConfig
 	PixelfedServers     []MastodonServerConfig
 
-	LinkedInClientID             string
-	LinkedInClientSecret         string
-	LinkedInRedirectURI          string
-	DisableLinkedInThreadReplies bool
-	EnableLinkedInOrganizations  bool
-	EnableLinkedInMemberReads    bool
+	LinkedInClientID              string
+	LinkedInClientSecret          string
+	LinkedInRedirectURI           string
+	LinkedInAuthMode              string
+	DisableLinkedInThreadReplies  bool
+	EnableLinkedInOrganizations   bool
+	EnableLinkedInMemberReads     bool
+	EnableLinkedInMemberAnalytics bool
 
 	ThreadsClientID     string
 	ThreadsClientSecret string
 	ThreadsRedirectURI  string
 
-	DisableTikTokDisplayAPI bool
+	DisableTikTokDisplayAPI  bool
+	DisableTikTokDirectPost  bool
+	DisableTikTokInboxUpload bool
 
 	ProviderApps                  []platform.AppConfig
 	ConnectorsFile                string
@@ -184,6 +205,10 @@ type Config struct {
 	PaddleAgencyAnnualPriceID   string
 
 	encryptionKeyringLoadErr error
+
+	// registrationsClosedByDefault is true when DisableRegistrations comes
+	// from the self-hosted default rather than the environment or Settings.
+	registrationsClosedByDefault bool
 }
 
 const (
@@ -196,8 +221,8 @@ const (
 	EditionSelfHost = "selfhost"
 	EditionCloud    = "cloud"
 
-	DatabaseDriverSQLite   = "sqlite"
-	DatabaseDriverPostgres = "postgres"
+	// DefaultV7SQLiteImportPath is the v7 container image's SQLite location.
+	DefaultV7SQLiteImportPath = "/data/db/openpost.db"
 
 	StorageDriverLocal = "local"
 	StorageDriverS3    = "s3"
@@ -236,30 +261,33 @@ func Load() *Config {
 	}
 
 	cfg := &Config{
-		Edition:                 edition,
-		Port:                    getEnvWithFallbacks("OPENPOST_PORT", "8080"),
-		DatabaseDriver:          getEnvEnum("OPENPOST_DATABASE_DRIVER", DatabaseDriverSQLite, DatabaseDriverSQLite, DatabaseDriverPostgres),
-		DatabasePath:            getEnvWithFallbacks("OPENPOST_DATABASE_PATH", "file:openpost.db?cache=shared&mode=rwc", "OPENPOST_DB_PATH"),
-		DatabaseURL:             getEnvWithFallbacks("OPENPOST_DATABASE_URL", "", "DATABASE_URL"),
-		JWTSecret:               getEnvWithFallbacks("OPENPOST_JWT_SECRET", "", "JWT_SECRET"),
-		EncryptionKey:           getEnvWithFallbacks("OPENPOST_ENCRYPTION_KEY", "", "ENCRYPTION_KEY"),
-		EncryptionKeyID:         strings.TrimSpace(encryptionKeyID),
-		ProxyAuthSecret:         getEnvDefault("OPENPOST_PROXY_AUTH_SECRET", ""),
-		ProxyAuthWorkspaceName:  strings.TrimSpace(getEnvDefault("OPENPOST_PROXY_AUTH_WORKSPACE_NAME", "My Workspace")),
-		DisableRegistrations:    getEnvBoolWithAliases(false, "OPENPOST_DISABLE_REGISTRATIONS"),
+		Edition:                edition,
+		Port:                   getEnvWithFallbacks("OPENPOST_PORT", "8080"),
+		V7SQLiteImportPath:     getEnvWithFallbacks("OPENPOST_DATABASE_PATH", DefaultV7SQLiteImportPath, "OPENPOST_DB_PATH"),
+		DatabaseURL:            getEnvWithFallbacks("OPENPOST_DATABASE_URL", "", "DATABASE_URL"),
+		JWTSecret:              getEnvWithFallbacks("OPENPOST_JWT_SECRET", "", "JWT_SECRET"),
+		EncryptionKey:          getEnvWithFallbacks("OPENPOST_ENCRYPTION_KEY", "", "ENCRYPTION_KEY"),
+		EncryptionKeyID:        strings.TrimSpace(encryptionKeyID),
+		ProxyAuthSecret:        getEnvDefault("OPENPOST_PROXY_AUTH_SECRET", ""),
+		ProxyAuthWorkspaceName: strings.TrimSpace(getEnvDefault("OPENPOST_PROXY_AUTH_WORKSPACE_NAME", "My Workspace")),
+		// Self-hosted registration closes after the first account unless the
+		// operator sets false; Hosted admission is governed by the waitlist.
+		DisableRegistrations:    getEnvBoolWithAliases(edition != EditionCloud, "OPENPOST_DISABLE_REGISTRATIONS"),
 		HostedWaitlistEnabled:   edition == EditionCloud && getEnvBoolWithAliases(true, "OPENPOST_HOSTED_WAITLIST_ENABLED"),
 		OAuthDCR:                getEnvBoolWithAliases(false, "OPENPOST_OAUTH_DYNAMIC_REGISTRATION_ENABLED"),
 		MCPMode:                 getEnvEnum("OPENPOST_MCP_MODE", MCPModeDirect, MCPModeDirect, MCPModeSearch, MCPModeBoth),
 		PublicProfilesEnabled:   getEnvBoolWithAliases(true, "OPENPOST_PUBLIC_PROFILES_ENABLED"),
 		FrontendURL:             frontendURL,
-		PublicURL:               getEnvWithFallbacks("OPENPOST_PUBLIC_URL", "", "OPENPOST_APP_URL", "OPENPOST_FRONTEND_URL"),
+		PublicURL:               strings.TrimRight(strings.TrimSpace(getEnvDefault("OPENPOST_PUBLIC_URL", "")), "/"),
 		LegalAcceptanceRequired: getEnvBoolWithAliases(legalRequired, "OPENPOST_LEGAL_ACCEPTANCE_REQUIRED"),
 		TermsURL:                strings.TrimRight(getEnvDefault("OPENPOST_TERMS_URL", defaultTermsURL), "/"),
 		PrivacyURL:              strings.TrimRight(getEnvDefault("OPENPOST_PRIVACY_URL", defaultPrivacyURL), "/"),
 		TermsVersion:            getEnvDefault("OPENPOST_TERMS_VERSION", defaultTermsVersion),
 		PrivacyVersion:          getEnvDefault("OPENPOST_PRIVACY_VERSION", defaultPrivacyVersion),
 		SupportEmail:            getEnvDefault("OPENPOST_SUPPORT_EMAIL", defaultSupportEmail),
-		OpenRouterAPIKey:        strings.TrimSpace(getEnvDefault("OPENROUTER_API_KEY", "")),
+		AIAPIKey:                strings.TrimSpace(getEnvWithFallbacks("OPENPOST_AI_API_KEY", "", "OPENROUTER_API_KEY")),
+		AIBaseURL:               strings.TrimSpace(getEnvDefault("OPENPOST_AI_BASE_URL", "")),
+		FalAPIKey:               strings.TrimSpace(getEnvDefault("FAL_KEY", "")),
 		ContentAIProvider:       strings.TrimSpace(getEnvWithFallbacks("OPENPOST_CONTENT_AI_PROVIDER", "", "OPENPOST_IMAGE_CAPTION_PROVIDER")),
 		ContentAIRequireZDR:     getEnvBoolWithAliases(false, "OPENPOST_CONTENT_AI_REQUIRE_ZDR", "OPENPOST_IMAGE_CAPTION_REQUIRE_ZDR"),
 		ImageCaptionModel:       strings.TrimSpace(getEnvDefault("OPENPOST_IMAGE_CAPTION_MODEL", "openai/gpt-6-luna")),
@@ -338,6 +366,8 @@ func Load() *Config {
 		TwitterClientID:                getEnvWithFallbacks("X_CLIENT_ID", "", "TWITTER_CLIENT_ID"),
 		TwitterClientSecret:            getEnvWithFallbacks("X_CLIENT_SECRET", "", "TWITTER_CLIENT_SECRET"),
 		TwitterRedirectURI:             oauthRedirectFromFrontend("X_REDIRECT_URI", "TWITTER_REDIRECT_URI", frontendURL, "/api/v1/accounts/x/callback"),
+		XOAuth2ClientID:                getEnvDefault("X_OAUTH2_CLIENT_ID", ""),
+		XOAuth2ClientSecret:            getEnvDefault("X_OAUTH2_CLIENT_SECRET", ""),
 		XMonthlyBudgetMicrousd:         getEnvInt64("OPENPOST_X_MONTHLY_BUDGET_MICROUSD", 5_000_000),
 		XPostCreateCostMicrousd:        getEnvInt64("OPENPOST_X_POST_CREATE_COST_MICROUSD", 15_000),
 		XPostCreateWithURLCostMicrousd: getEnvInt64("OPENPOST_X_POST_CREATE_WITH_URL_COST_MICROUSD", 200_000),
@@ -349,17 +379,21 @@ func Load() *Config {
 		// Operators who need a real URL can still override via env.
 		MastodonRedirectURI: getEnvDefault("MASTODON_REDIRECT_URI", "urn:ietf:wg:oauth:2.0:oob"),
 
-		LinkedInClientID:             getEnvWithFallbacks("LINKEDIN_CLIENT_ID", ""),
-		LinkedInClientSecret:         getEnvWithFallbacks("LINKEDIN_CLIENT_SECRET", ""),
-		LinkedInRedirectURI:          oauthRedirectFromFrontend("LINKEDIN_REDIRECT_URI", "", frontendURL, "/api/v1/accounts/linkedin/callback"),
-		DisableLinkedInThreadReplies: getEnvBoolWithAliases(false, "OPENPOST_DISABLE_LINKEDIN_THREAD_REPLIES", "LINKEDIN_DISABLE_THREAD_REPLIES"),
-		EnableLinkedInOrganizations:  getEnvBoolWithAliases(false, "OPENPOST_LINKEDIN_ORGANIZATIONS_ENABLED"),
-		EnableLinkedInMemberReads:    getEnvBoolWithAliases(false, "OPENPOST_LINKEDIN_MEMBER_READS_ENABLED"),
+		LinkedInClientID:              getEnvWithFallbacks("LINKEDIN_CLIENT_ID", ""),
+		LinkedInClientSecret:          getEnvWithFallbacks("LINKEDIN_CLIENT_SECRET", ""),
+		LinkedInRedirectURI:           oauthRedirectFromFrontend("LINKEDIN_REDIRECT_URI", "", frontendURL, "/api/v1/accounts/linkedin/callback"),
+		DisableLinkedInThreadReplies:  getEnvBoolWithAliases(false, "OPENPOST_DISABLE_LINKEDIN_THREAD_REPLIES", "LINKEDIN_DISABLE_THREAD_REPLIES"),
+		LinkedInAuthMode:              getEnvDefault("OPENPOST_LINKEDIN_AUTH_MODE", "openid"),
+		EnableLinkedInOrganizations:   getEnvBoolWithAliases(false, "OPENPOST_LINKEDIN_ORGANIZATIONS_ENABLED"),
+		EnableLinkedInMemberReads:     getEnvBoolWithAliases(false, "OPENPOST_LINKEDIN_MEMBER_READS_ENABLED"),
+		EnableLinkedInMemberAnalytics: getEnvBoolWithAliases(false, "OPENPOST_LINKEDIN_MEMBER_ANALYTICS_ENABLED"),
 
 		ThreadsClientID:               getEnvWithFallbacks("THREADS_CLIENT_ID", ""),
 		ThreadsClientSecret:           getEnvWithFallbacks("THREADS_CLIENT_SECRET", ""),
 		ThreadsRedirectURI:            oauthRedirectFromFrontend("THREADS_REDIRECT_URI", "", frontendURL, "/api/v1/accounts/threads/callback"),
 		DisableTikTokDisplayAPI:       getEnvBoolWithAliases(false, "OPENPOST_DISABLE_TIKTOK_DISPLAY_API"),
+		DisableTikTokDirectPost:       getEnvBoolWithAliases(false, "OPENPOST_DISABLE_TIKTOK_DIRECT_POST"),
+		DisableTikTokInboxUpload:      getEnvBoolWithAliases(false, "OPENPOST_DISABLE_TIKTOK_INBOX_UPLOAD"),
 		DisabledProviders:             parseStringList(getEnvDefault("OPENPOST_DISABLED_PROVIDERS", "")),
 		ProviderCertificationEnforced: getEnvBoolWithAliases(false, "OPENPOST_PROVIDER_CERTIFICATION_ENFORCED"),
 
@@ -390,8 +424,16 @@ func Load() *Config {
 		PaddleAgencyMonthlyPriceID:  getEnvDefault("OPENPOST_PADDLE_AGENCY_MONTHLY_PRICE_ID", ""),
 		PaddleAgencyAnnualPriceID:   getEnvDefault("OPENPOST_PADDLE_AGENCY_ANNUAL_PRICE_ID", ""),
 	}
+	cfg.registrationsClosedByDefault = edition != EditionCloud && !envValueSet("OPENPOST_DISABLE_REGISTRATIONS")
 	finalizeLoadedConfig(cfg, encryptionKeyIDErr)
 	return cfg
+}
+
+// RegistrationsClosedByDefault reports whether registration is closed only by
+// the self-hosted default. Accounts that single sign-on providers create on
+// first sign-in stay allowed then; an explicit true closes those too.
+func (c *Config) RegistrationsClosedByDefault() bool {
+	return c.DisableRegistrations && c.registrationsClosedByDefault
 }
 
 func finalizeLoadedConfig(cfg *Config, encryptionKeyIDErr error) {
@@ -417,10 +459,25 @@ func finalizeLoadedConfig(cfg *Config, encryptionKeyIDErr error) {
 			cfg.ProviderApps = mergeProviderApps(cfg.ProviderApps, defaultProviderAppConfig(cfg, apps)...)
 		}
 	}
+	warnOnXOAuth1Only(cfg.ProviderApps)
 	loadPreviousEncryptionKeys(cfg)
 	mediaSigningKey, mediaSigningKeyErr := getEncryptionKeyringEnvDefault("OPENPOST_MEDIA_SIGNING_KEY", cfg.EncryptionKey)
 	cfg.MediaSigningKey = mediaSigningKey
 	cfg.setEncryptionKeyringLoadError(mediaSigningKeyErr)
+	cfg.TrustedProxyCIDRs = nil
+	for _, cidr := range strings.Split(getEnvDefault("OPENPOST_TRUSTED_PROXY_CIDRS", ""), ",") {
+		if cidr = strings.TrimSpace(cidr); cidr != "" {
+			cfg.TrustedProxyCIDRs = append(cfg.TrustedProxyCIDRs, cidr)
+		}
+	}
+	cfg.AllowedPrivateCIDRs = nil
+	for _, cidr := range strings.Split(getEnvDefault("OPENPOST_ALLOWED_PRIVATE_CIDRS", ""), ",") {
+		if cidr = strings.TrimSpace(cidr); cidr != "" {
+			cfg.AllowedPrivateCIDRs = append(cfg.AllowedPrivateCIDRs, cidr)
+		}
+	}
+	cfg.WorkflowsAIEnabled = getEnvBoolWithAliases(true, "OPENPOST_WORKFLOWS_AI_ENABLED")
+	cfg.WorkflowsAIMonthlyCalls = getEnvInt64("OPENPOST_WORKFLOWS_AI_MONTHLY_CALL_LIMIT", 1000)
 	cfg.CORSOrigins = buildCORSOrigins(
 		cfg.Edition,
 		cfg.FrontendURL,
@@ -491,13 +548,15 @@ func resolveMediaURL(mediaURL, publicURL string) string {
 }
 
 func providerAppsFromLegacyConfig(cfg *Config) []platform.AppConfig {
-	apps := []platform.AppConfig{{Provider: "bluesky"}, {Provider: "discord"}, {Provider: "peertube"}, {Provider: "lemmy"}, {Provider: "piefed"}}
-	if cfg.TwitterClientID != "" {
+	apps := []platform.AppConfig{{Provider: "bluesky"}, {Provider: "devnull"}, {Provider: "discord"}, {Provider: "peertube"}, {Provider: "lemmy"}, {Provider: "piefed"}}
+	if cfg.TwitterClientID != "" || cfg.XOAuth2ClientID != "" {
 		apps = append(apps, platform.AppConfig{
-			Provider:     "x",
-			ClientID:     cfg.TwitterClientID,
-			ClientSecret: cfg.TwitterClientSecret,
-			RedirectURI:  cfg.TwitterRedirectURI,
+			Provider:           "x",
+			ClientID:           cfg.TwitterClientID,
+			ClientSecret:       cfg.TwitterClientSecret,
+			RedirectURI:        cfg.TwitterRedirectURI,
+			OAuth2ClientID:     cfg.XOAuth2ClientID,
+			OAuth2ClientSecret: cfg.XOAuth2ClientSecret,
 		})
 	}
 	for _, server := range cfg.MastodonServers {
@@ -673,13 +732,6 @@ func getEncryptionKeyringEnvDefault(key, fallback string) (string, error) {
 	return value, nil
 }
 
-func (c *Config) DatabaseDSN() string {
-	if c.DatabaseDriver == DatabaseDriverPostgres && c.DatabaseURL != "" {
-		return c.DatabaseURL
-	}
-	return c.DatabasePath
-}
-
 func (c *Config) ValidateRuntime() error {
 	if err := c.ValidateEncryptionKeyring(); err != nil {
 		return err
@@ -696,7 +748,14 @@ func (c *Config) ValidateRuntime() error {
 	if _, err := platform.NormalizeDiscordPresenceStreamURL(c.DiscordPresenceStreamURL); err != nil {
 		return fmt.Errorf("OPENPOST_DISCORD_PRESENCE_STREAM_URL: %w", err)
 	}
+	if err := c.validateSecurityRuntime(); err != nil {
+		return err
+	}
+
 	if c.Edition != EditionCloud {
+		if strings.TrimSpace(c.DatabaseURL) == "" && !c.BundledPostgres {
+			return errors.New("OPENPOST_DATABASE_URL is required: set it to a PostgreSQL 17 database URL, or run the official container image, which bundles PostgreSQL")
+		}
 		return nil
 	}
 
@@ -706,25 +765,32 @@ func (c *Config) ValidateRuntime() error {
 	missing = append(missing, c.invalidCloudContentAIConfig()...)
 	missing = append(missing, c.invalidCloudCORSConfig()...)
 	missing = append(missing, c.missingCloudTelemetryConfig()...)
-	if c.XMonthlyBudgetMicrousd < 0 {
-		missing = append(missing, "OPENPOST_X_MONTHLY_BUDGET_MICROUSD >= 0")
-	}
-	if c.XPostCreateCostMicrousd < 0 {
-		missing = append(missing, "OPENPOST_X_POST_CREATE_COST_MICROUSD >= 0")
-	}
-	if c.XPostCreateWithURLCostMicrousd < 0 {
-		missing = append(missing, "OPENPOST_X_POST_CREATE_WITH_URL_COST_MICROUSD >= 0")
-	}
-	if c.XEngagementDailyReadBudget < 0 {
-		missing = append(missing, "OPENPOST_X_ENGAGEMENT_DAILY_READ_BUDGET >= 0")
-	}
-	if c.ProviderUsageRetentionDays < 0 {
-		missing = append(missing, "OPENPOST_PROVIDER_USAGE_RETENTION_DAYS >= 0")
-	}
+	missing = append(missing, c.invalidCloudUsageBudgetConfig()...)
 	if len(missing) > 0 {
 		return fmt.Errorf("OPENPOST_EDITION=cloud requires: %s", strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+// invalidCloudUsageBudgetConfig lists the provider budget and retention
+// settings that must not be negative.
+func (c *Config) invalidCloudUsageBudgetConfig() []string {
+	var invalid []string
+	for _, setting := range []struct {
+		name  string
+		value int64
+	}{
+		{"OPENPOST_X_MONTHLY_BUDGET_MICROUSD", c.XMonthlyBudgetMicrousd},
+		{"OPENPOST_X_POST_CREATE_COST_MICROUSD", c.XPostCreateCostMicrousd},
+		{"OPENPOST_X_POST_CREATE_WITH_URL_COST_MICROUSD", c.XPostCreateWithURLCostMicrousd},
+		{"OPENPOST_X_ENGAGEMENT_DAILY_READ_BUDGET", int64(c.XEngagementDailyReadBudget)},
+		{"OPENPOST_PROVIDER_USAGE_RETENTION_DAYS", int64(c.ProviderUsageRetentionDays)},
+	} {
+		if setting.value < 0 {
+			invalid = append(invalid, setting.name+" >= 0")
+		}
+	}
+	return invalid
 }
 
 func validateBillingDiscordWebhookURL(rawURL string) error {
@@ -750,8 +816,8 @@ func (c *Config) validateProxyAuthentication() error {
 	if c.ProxyAuthSecret == "" {
 		return nil
 	}
-	if len(c.ProxyAuthSecret) < minSecretLength {
-		return fmt.Errorf("OPENPOST_PROXY_AUTH_SECRET must be at least %d characters", minSecretLength)
+	if err := secretError("OPENPOST_PROXY_AUTH_SECRET", c.ProxyAuthSecret); err != nil {
+		return err
 	}
 	if c.Edition == EditionCloud {
 		return errors.New("OPENPOST_PROXY_AUTH_SECRET is only supported with OPENPOST_EDITION=selfhost")
@@ -785,12 +851,8 @@ func (c *Config) ValidateEncryptionKeyring() error {
 		if keyID == c.EncryptionKeyID {
 			return fmt.Errorf("OPENPOST_ENCRYPTION_PREVIOUS_KEYS must not contain the current primary key ID")
 		}
-		key := c.EncryptionPreviousKeys[keyID]
-		if len(key) < minSecretLength {
-			return fmt.Errorf("OPENPOST_ENCRYPTION_PREVIOUS_KEYS key %q must be at least %d characters", keyID, minSecretLength)
-		}
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(key)), "change-this-") {
-			return fmt.Errorf("OPENPOST_ENCRYPTION_PREVIOUS_KEYS key %q must not use a public example placeholder", keyID)
+		if err := secretError(fmt.Sprintf("OPENPOST_ENCRYPTION_PREVIOUS_KEYS key %q", keyID), c.EncryptionPreviousKeys[keyID]); err != nil {
+			return err
 		}
 	}
 	return validateMediaSigningKey(c.MediaSigningKey, c.EncryptionKey)
@@ -800,13 +862,7 @@ func validateMediaSigningKey(key, encryptionKey string) error {
 	if key == "" || key == encryptionKey {
 		return nil
 	}
-	if len(key) < minSecretLength {
-		return fmt.Errorf("OPENPOST_MEDIA_SIGNING_KEY must be at least %d characters", minSecretLength)
-	}
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(key)), "change-this-") {
-		return fmt.Errorf("OPENPOST_MEDIA_SIGNING_KEY must not use a public example placeholder")
-	}
-	return nil
+	return secretError("OPENPOST_MEDIA_SIGNING_KEY", key)
 }
 
 func validateEncryptionKeyID(keyID string) error {
@@ -848,7 +904,7 @@ func (c *Config) missingCloudTelemetryConfig() []string {
 }
 
 func (c *Config) invalidCloudImageCaptionConfig() []string {
-	if strings.TrimSpace(c.OpenRouterAPIKey) == "" {
+	if strings.TrimSpace(c.AIAPIKey) == "" {
 		return nil
 	}
 	var invalid []string
@@ -862,7 +918,10 @@ func (c *Config) invalidCloudImageCaptionConfig() []string {
 }
 
 func (c *Config) invalidCloudContentAIConfig() []string {
-	if strings.TrimSpace(c.OpenRouterAPIKey) == "" {
+	if strings.TrimSpace(c.AIBaseURL) != "" {
+		return []string{"OPENPOST_AI_BASE_URL must be empty for Hosted OpenRouter routing"}
+	}
+	if strings.TrimSpace(c.AIAPIKey) == "" {
 		return nil
 	}
 	var invalid []string
@@ -879,8 +938,14 @@ func (c *Config) ValidateManagedSettings() error {
 	if c.Edition == EditionCloud && strings.TrimSpace(c.ConnectorsFile) != "" {
 		return fmt.Errorf("operator-installed connectors are limited to self-hosted deployments")
 	}
+	if c.Edition == EditionCloud && len(c.AllowedPrivateCIDRs) > 0 {
+		return fmt.Errorf("allowed private networks are limited to self-hosted deployments")
+	}
 	if invalid := c.invalidAuthenticationConfig(); len(invalid) > 0 {
 		return fmt.Errorf("invalid authentication configuration: %s", strings.Join(invalid, ", "))
+	}
+	if c.DisableTikTokDirectPost && c.DisableTikTokInboxUpload {
+		return fmt.Errorf("OPENPOST_DISABLE_TIKTOK_DIRECT_POST and OPENPOST_DISABLE_TIKTOK_INBOX_UPLOAD cannot both be true; TikTok needs at least one posting mode")
 	}
 	return nil
 }
@@ -974,9 +1039,6 @@ func (c *Config) invalidEmailProviderConfig() []string {
 
 func (c *Config) missingCloudDataPlaneConfig() []string {
 	missing := make([]string, 0, 8)
-	if c.DatabaseDriver != DatabaseDriverPostgres {
-		missing = append(missing, "OPENPOST_DATABASE_DRIVER=postgres")
-	}
 	if strings.TrimSpace(c.DatabaseURL) == "" {
 		missing = append(missing, "OPENPOST_DATABASE_URL")
 	}
@@ -1108,6 +1170,16 @@ func ignoredBarePaddleVars() []string {
 // production. The check only fires when neither env var was set
 // explicitly, so `devenv shell` and any operator who has set a real URL
 // are not affected.
+// warnOnXOAuth1Only flags an X app configured without OAuth 2.0 credentials.
+// It keeps working with OAuth 1.0a until X retires it, so it does not block.
+func warnOnXOAuth1Only(apps []platform.AppConfig) {
+	for _, app := range apps {
+		if app.Provider == "x" && app.ClientID != "" && app.OAuth2ClientID == "" {
+			log.Printf("WARNING: X is configured with OAuth 1.0a only. X retires OAuth 1.0a on January 31, 2027, and new X apps cannot enable it. Set X_OAUTH2_CLIENT_ID and X_OAUTH2_CLIENT_SECRET (or oauth2_client_id and oauth2_client_secret in OPENPOST_PROVIDER_APPS) to migrate connected X accounts to OAuth 2.0.")
+		}
+	}
+}
+
 func warnOnPlaceholderURL(cfg *Config) {
 	if envValueSet("OPENPOST_APP_URL") {
 		return
@@ -1262,17 +1334,21 @@ func oauthRedirectFromFrontend(primary, alias, frontend, path string) string {
 	return strings.TrimRight(frontend, "/") + path
 }
 
-func Init() {
-	jwtSecret := getEnvWithFallbacks("OPENPOST_JWT_SECRET", "", "JWT_SECRET")
-	encryptionKey := getEnvWithFallbacks("OPENPOST_ENCRYPTION_KEY", "", "ENCRYPTION_KEY")
-	if err := validateBootstrapSecrets(jwtSecret, encryptionKey); err != nil {
-		log.Fatal(err)
+// ValidateConfiguredSecrets checks the bootstrap secrets as configured, before
+// ResolveInstanceSecrets runs. Self-hosted instances may leave them unset
+// because they are generated on first start.
+func (c *Config) ValidateConfiguredSecrets() error {
+	if c.Edition == EditionCloud {
+		return validateBootstrapSecrets(c.JWTSecret, c.EncryptionKey)
 	}
+	return validateSecrets(c.JWTSecret, c.EncryptionKey, true)
 }
 
 func validateBootstrapSecrets(jwtSecret, encryptionKey string) error {
-	const documentedRandomSecretPlaceholder = "replace-with-a-random-secret-at-least-32-characters-long"
+	return validateSecrets(jwtSecret, encryptionKey, false)
+}
 
+func validateSecrets(jwtSecret, encryptionKey string, allowUnset bool) error {
 	for _, secret := range []struct {
 		name  string
 		value string
@@ -1280,16 +1356,92 @@ func validateBootstrapSecrets(jwtSecret, encryptionKey string) error {
 		{name: "OPENPOST_JWT_SECRET", value: jwtSecret},
 		{name: "OPENPOST_ENCRYPTION_KEY", value: encryptionKey},
 	} {
-		if secret.value == "" {
-			return fmt.Errorf("FATAL: %s is required", secret.name)
+		if secret.value == "" && allowUnset {
+			continue
 		}
-		if len(secret.value) < minSecretLength {
-			return fmt.Errorf("FATAL: %s must be at least %d characters (got %d)", secret.name, minSecretLength, len(secret.value))
-		}
-		normalized := strings.ToLower(strings.TrimSpace(secret.value))
-		if strings.HasPrefix(normalized, "change-this-") || normalized == documentedRandomSecretPlaceholder {
-			return fmt.Errorf("FATAL: %s must not use a public example placeholder", secret.name)
+		if err := secretError(secret.name, secret.value); err != nil {
+			return fmt.Errorf("FATAL: %w", err)
 		}
 	}
 	return nil
+}
+
+// publicExampleSecrets are values published in OpenPost templates, guides and
+// third-party install walkthroughs. Anyone can read them, so an instance that
+// uses one has no secret at all.
+var publicExampleSecrets = map[string]bool{
+	"replace-with-a-random-secret-at-least-32-characters-long": true,
+	// mariushosting.com's Synology guide published these two values.
+	strings.ToLower("qJpqQkoqvIGMg+54N8mTBGAMkkmzf6RIiX14/ehY9b8="): true,
+	strings.ToLower("Zq3+HHO6+8hYt4mFhvO7TYgq1UIaGASgqoj0pouz268="): true,
+}
+
+var publicExampleSecretPrefixes = []string{"change-this-", "replace-with-", "your_generated_", "your-generated-"}
+
+// WeakSecretReason says why a secret cannot protect an instance: it is unset,
+// a published example value, or shorter than 32 characters. It returns ""
+// for an acceptable secret.
+func WeakSecretReason(value string) string {
+	if value == "" {
+		return "is not set"
+	}
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	if publicExampleSecrets[normalized] {
+		return "is a published example value"
+	}
+	for _, prefix := range publicExampleSecretPrefixes {
+		if strings.HasPrefix(normalized, prefix) {
+			return "is a published example value"
+		}
+	}
+	if len(value) < minSecretLength {
+		return fmt.Sprintf("is shorter than %d characters", minSecretLength)
+	}
+	return ""
+}
+
+func secretError(name, value string) error {
+	if reason := WeakSecretReason(value); reason != "" {
+		return fmt.Errorf("%s %s", name, reason)
+	}
+	return nil
+}
+
+func (c *Config) validateSecurityRuntime() error {
+	for _, cidr := range c.TrustedProxyCIDRs {
+		if _, err := netguard.ParseTrustedProxyPrefix(cidr); err != nil {
+			return fmt.Errorf("OPENPOST_TRUSTED_PROXY_CIDRS contains an invalid CIDR")
+		}
+	}
+	if _, err := c.AllowedPrivateNetworks(); err != nil {
+		return err
+	}
+	if c.WorkflowsAIMonthlyCalls < 0 {
+		return fmt.Errorf("OPENPOST_WORKFLOWS_AI_MONTHLY_CALL_LIMIT must be >= 0")
+	}
+	if invalid := c.invalidCloudCORSConfig(); len(invalid) > 0 {
+		return fmt.Errorf("%s", strings.Join(invalid, ", "))
+	}
+	return nil
+}
+
+// AllowedPrivateNetworks parses OPENPOST_ALLOWED_PRIVATE_CIDRS for
+// netguard.AllowPrivateNetworks.
+func (c *Config) AllowedPrivateNetworks() ([]netip.Prefix, error) {
+	prefixes := make([]netip.Prefix, 0, len(c.AllowedPrivateCIDRs))
+	for _, cidr := range c.AllowedPrivateCIDRs {
+		prefix, err := netguard.ParsePrivateNetworkPrefix(cidr)
+		if err != nil {
+			return nil, fmt.Errorf("OPENPOST_ALLOWED_PRIVATE_CIDRS contains an invalid CIDR")
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
+}
+
+// ClientReviewsEnabled is a rollout gate, not a permission. Enable only after
+// every web and worker process enforces publication reviews. Existing reviews
+// remain enforced even when admission is disabled.
+func ClientReviewsEnabled() bool {
+	return getEnvBoolWithAliases(false, "OPENPOST_CLIENT_REVIEWS_ENABLED")
 }

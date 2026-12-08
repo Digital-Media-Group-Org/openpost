@@ -1,14 +1,15 @@
 <script lang="ts">
-	import { recorderErrorMessage } from '$lib/video-editor/recorder/error-message';
+	import { toUserMessage } from '#lib/errors.ts';
+	import { recorderErrorMessage } from '#lib/video-editor/recorder/error-message.ts';
 	import { onMount, untrack } from 'svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { Button } from '$lib/components/ui/button';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { showToast } from '$lib/toast';
+	import { m } from '#lib/paraglide/messages.js';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { showToast } from '#lib/toast.ts';
 	import { recordingExtension } from '../recorder/record-mime';
 	import {
 		recorder as defaultRecorder,
@@ -20,17 +21,17 @@
 		type RecorderKind,
 		type RecorderSelection,
 		type ScreenCaptureTruth
-	} from '$lib/video-editor/recorder/recorder.svelte';
+	} from '#lib/video-editor/recorder/recorder.svelte.ts';
 	import {
 		insertRecordingArtifacts,
 		type RecordingImportRuntime
-	} from '$lib/video-editor/recorder/insert-recording';
+	} from '#lib/video-editor/recorder/insert-recording.ts';
 	import {
 		recorderPreferences as defaultPreferences,
 		type RecorderPreferencesStore
-	} from '$lib/video-editor/recorder/recorder-preferences.svelte';
-	import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
-	import { editorSession } from '$lib/video-editor/editor.svelte';
+	} from '#lib/video-editor/recorder/recorder-preferences.svelte.ts';
+	import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
+	import { editorSession } from '#lib/video-editor/editor.svelte.ts';
 
 	let {
 		open = false,
@@ -397,7 +398,7 @@
 			if (destination.isCurrent()) onopenchange(false);
 		} catch (error) {
 			if (destination.isCurrent()) {
-				importError = error instanceof Error ? error.message : m.video_editor_recording_failed();
+				importError = toUserMessage(error, m.video_editor_recording_failed());
 				showToast(m.video_editor_recording_failed(), 'error');
 			}
 		} finally {
@@ -442,7 +443,7 @@
 			}
 			showToast(m.video_editor_recording_inserted(), 'success');
 		} catch (error) {
-			importError = error instanceof Error ? error.message : m.video_editor_recording_failed();
+			importError = toUserMessage(error, m.video_editor_recording_failed());
 			showToast(m.video_editor_recording_failed(), 'error');
 		} finally {
 			for (const recovery of recoveryUrls) {
@@ -575,7 +576,6 @@
 								/>
 								<span>{m.record_system_audio()}</span>
 							</label>
-							<p class="text-xs text-muted-foreground">{m.video_editor_system_audio_caveat()}</p>
 							{#if !hasDisplayMedia}
 								<p
 									role="alert"
@@ -591,9 +591,10 @@
 						<summary
 							class="flex min-h-8 cursor-pointer items-center justify-between gap-2 rounded-sm py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring [@media(pointer:coarse)]:min-h-11"
 							><span class="flex items-center gap-2"
-								><ThemeIcon role="chevron-right" class="size-3.5 group-open:rotate-90" /><span
-									>{m.video_editor_advanced()}</span
-								></span
+								><ThemeIcon
+									role="chevron-right"
+									class="size-3.5 group-open:rotate-90 rtl:group-open:-rotate-90"
+								/><span>{m.video_editor_advanced()}</span></span
 							><span class="text-xs font-normal text-muted-foreground"
 								>{includeScreen || includeCamera
 									? `${videoResolution} · ${videoFrameRate} fps`
@@ -669,10 +670,6 @@
 											class="h-8 w-full min-w-0 [@media(pointer:coarse)]:h-11"
 										/>
 									</div>
-								{:else}
-									<p class="rounded-md bg-muted p-2 text-xs text-muted-foreground">
-										{m.video_editor_record_cursor_unsupported_hint()}
-									</p>
 								{/if}
 							</div>
 						{/if}

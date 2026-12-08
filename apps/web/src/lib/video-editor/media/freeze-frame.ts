@@ -2,7 +2,7 @@ import { ALL_FORMATS, BlobSource, CanvasSink, Input } from 'mediabunny';
 import { ensureProResDecoderForCodec } from './prores-decoder';
 import type { TimelineItem } from '../project/types';
 import { frameToSourceSeconds } from './render-plan';
-import type { MediaMetadata } from './types';
+import type { MediaMetadata } from '@openpost/editor-shared/media';
 import { resolveMediaBlob } from './import.svelte';
 
 export interface ExtractedFreezeFrame {
@@ -23,7 +23,7 @@ async function canvasToPng(canvas: OffscreenCanvas | HTMLCanvasElement): Promise
 }
 
 /** Decode the exact source frame shown by a clip, at the source's display resolution. */
-export async function extractFreezeFrameFromBlob(
+async function extractFreezeFrameFromBlob(
 	blob: Blob,
 	item: TimelineItem,
 	playheadFrame: number,

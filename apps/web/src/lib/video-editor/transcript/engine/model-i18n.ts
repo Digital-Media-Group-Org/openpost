@@ -1,20 +1,14 @@
-import { m } from '$lib/paraglide/messages';
-import type { TranscriptionModel, TranscriptionQuantization } from './types';
+import { m } from '#lib/paraglide/messages.js';
+import type {
+	TranscriptionModel,
+	TranscriptionQuantization
+} from '@openpost/editor-shared/transcript';
 
 export function transcriptionModelUiLabel(model: TranscriptionModel): string {
 	if (model === 'parakeet-tdt-v3') return m.video_editor_transcribe_model_parakeet();
 	if (model === 'whisper-base') return m.video_editor_transcribe_model_whisper_base();
 	if (model === 'whisper-small') return m.video_editor_transcribe_model_whisper_small();
-	if (model === 'whisper-large') return m.video_editor_transcribe_model_whisper_large();
-	return m.video_editor_transcribe_model_whisper_tiny();
-}
-
-export function transcriptionModelUiDescription(model: TranscriptionModel): string {
-	if (model === 'parakeet-tdt-v3') return m.video_editor_transcribe_model_parakeet_description();
-	if (model === 'whisper-base') return m.video_editor_transcribe_model_whisper_base_description();
-	if (model === 'whisper-small') return m.video_editor_transcribe_model_whisper_small_description();
-	if (model === 'whisper-large') return m.video_editor_transcribe_model_whisper_large_description();
-	return m.video_editor_transcribe_model_whisper_tiny_description();
+	return m.video_editor_transcribe_model_whisper_large();
 }
 
 export function transcriptionQuantizationUiLabel(value: TranscriptionQuantization): string {

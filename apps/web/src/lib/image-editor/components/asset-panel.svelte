@@ -1,29 +1,42 @@
 <script lang="ts">
-	import { ContextMenu } from 'bits-ui';
+	import { onDestroy } from 'svelte';
+	import { inspectImageEditorMediaAnimation } from '../media-ingestion';
+	import { imageEditorErrorMessage } from '#lib/image-editor/animation-error-message.ts';
+	import * as ContextMenu from '#lib/components/ui/context-menu/index.ts';
 	import { useImageEditor } from '../editor.svelte';
-	import { queryImageEditorBrandKit, queryImageEditorMedia } from '$lib/query/image-editor';
+	import { queryImageEditorBrandKit, queryImageEditorMedia } from '#lib/query/image-editor.ts';
 	import { mediaQueryKeys } from '@openpost/query-catalog';
-	import { queryClient } from '$lib/query/client';
+	import { queryClient } from '#lib/query/client.ts';
+	import { queryMediaMetadata } from '#lib/query/media.ts';
+	import {
+		captureQueryMutationSession,
+		queryMutationSessionIsCurrent
+	} from '#lib/query/authorization-boundary.ts';
 	import { loadImageEditorBrandFonts } from '../fonts';
 	import { listGuestImageEditorMedia, storeGuestImageEditorMedia } from '../local-persistence';
 	import type { ImageEditorMediaItem } from '../types';
-	import { getAuthenticatedMediaURL } from '$lib/media-url';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import MediaTagFilter from '$lib/components/media-tag-filter.svelte';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import MediaPicker from '$lib/components/media-picker.svelte';
-	import MediaPreviewImage from '$lib/components/media-preview-image.svelte';
-	import CameraCapture from '$lib/components/camera-capture.svelte';
-	import StockMediaBrowser from '$lib/components/stock-media-browser.svelte';
-	import { uploadMediaFile } from '$lib/media-upload-client';
-	import { listMediaTags, type MediaTag } from '$lib/media-tags';
-	import type { StockAsset } from '$lib/stock-media';
-	import type { StockMediaProvenance } from '$lib/stock-media';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { m } from '$lib/paraglide/messages';
+	import { getAuthenticatedMediaURL } from '#lib/media-url.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import MediaTagFilter from '#lib/components/media-tag-filter.svelte';
+	import MediaPicker from '#lib/components/media-picker.svelte';
+	import EmptyState from '#lib/components/empty-state.svelte';
+	import MediaPreviewImage from '#lib/components/media-preview-image.svelte';
+	import PageLoading from '#lib/components/page-loading.svelte';
+	import MediaThumbnail from '#lib/components/media-thumbnail.svelte';
+	import CameraCapture from '#lib/components/camera-capture.svelte';
+	import StockMediaBrowser from '#lib/components/stock-media-browser.svelte';
+	import { uploadMediaFile } from '#lib/media-upload-client.ts';
+	import { listMediaTags, type MediaTag } from '#lib/media-tags.ts';
+	import type { StockAsset } from '#lib/stock-media.ts';
+	import type { StockMediaProvenance } from '#lib/stock-media.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import IconTooltip from './icon-tooltip.svelte';
+	import { m } from '#lib/paraglide/messages.js';
 	import { writeImageEditorMediaDrag, type ImageEditorMediaDragPayload } from '../media-drag';
+	import BrandAssetsSection from './brand-assets-section.svelte';
 
 	let {
 		guestMode = false,
@@ -36,6 +49,14 @@
 		| { mode: 'overlay'; onclose: () => void }
 	) = $props();
 	const editor = useImageEditor();
+	const SEARCH_DEBOUNCE_MS = 250;
+	const ingestionAbort = new AbortController();
+	let searchTimer: ReturnType<typeof setTimeout> | undefined;
+	let searchSequence = 0;
+	onDestroy(() => {
+		clearTimeout(searchTimer);
+		ingestionAbort.abort();
+	});
 	let media = $state<ImageEditorMediaItem[]>([]);
 	let loading = $state(false);
 	let error = $state('');
@@ -43,6 +64,7 @@
 	let pickerOpen = $state(false);
 	let pickerInitialMode = $state<'library' | 'upload' | 'camera' | 'stock'>('upload');
 	let guestSource = $state<'library' | 'stock' | 'camera'>('library');
+	let stockMediaTarget: ReturnType<typeof captureMediaTarget> | undefined;
 	let replaceMode = $state(false);
 	let addedMessage = $state('');
 	let loadedWorkspaceID = '';
@@ -103,24 +125,33 @@
 			editor.setBrandKit(nextBrand);
 			await loadImageEditorBrandFonts(nextBrand);
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.image_editor_load_assets_failed();
+			error = imageEditorErrorMessage(cause) ?? m.image_editor_load_assets_failed();
 		} finally {
 			loading = false;
 		}
 	}
 
 	async function searchMedia(): Promise<void> {
+		clearTimeout(searchTimer);
+		const sequence = ++searchSequence;
 		loading = true;
 		error = '';
 		try {
-			media = guestMode
+			const next = guestMode
 				? await listGuestImageEditorMedia(editor.id, search)
 				: await queryImageEditorMedia(editor.workspaceID, search, 'image', mediaListOptions());
+			if (sequence === searchSequence) media = next;
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.image_editor_search_failed();
+			if (sequence === searchSequence)
+				error = imageEditorErrorMessage(cause) ?? m.image_editor_search_failed();
 		} finally {
-			loading = false;
+			if (sequence === searchSequence) loading = false;
 		}
+	}
+
+	function scheduleSearch(): void {
+		clearTimeout(searchTimer);
+		searchTimer = setTimeout(() => void searchMedia(), SEARCH_DEBOUNCE_MS);
 	}
 
 	function mediaListOptions() {
@@ -142,20 +173,71 @@
 		return undefined;
 	}
 
-	function addMedia(item: ImageEditorMediaItem, replace = replaceMode): void {
-		if (editor.backgroundImagePickerActive) {
-			editor.setPageBackgroundImage(item.id);
-			editor.backgroundImagePickerActive = false;
-			addedMessage = m.image_editor_media_added({ name: item.original_filename });
+	function captureMediaTarget(replace = replaceMode) {
+		return {
+			session: captureQueryMutationSession(),
+			workspaceID: editor.workspaceID,
+			designID: editor.id,
+			pageID: editor.activePageID,
+			selectedID: editor.selectedLayers[0]?.id,
+			selectedMediaID: editor.selectedLayers[0]?.image?.media_id,
+			background: editor.backgroundImagePickerActive,
+			backgroundRevision: editor.backgroundImagePickerRevision,
+			replace
+		};
+	}
+
+	function mediaTargetIsCurrent(target: ReturnType<typeof captureMediaTarget>): boolean {
+		return (
+			!ingestionAbort.signal.aborted &&
+			editor.workspaceID === target.workspaceID &&
+			editor.id === target.designID &&
+			editor.activePageID === target.pageID &&
+			(guestMode || queryMutationSessionIsCurrent(target.session))
+		);
+	}
+
+	function setBackgroundMedia(id: string, name: string): void {
+		editor.setPageBackgroundImage(id);
+		editor.backgroundImagePickerActive = false;
+		addedMessage = m.image_editor_media_added({ name });
+	}
+
+	async function addMedia(
+		item: Pick<ImageEditorMediaItem, 'id' | 'mime_type' | 'original_filename' | 'width' | 'height'>,
+		replace = replaceMode,
+		target = captureMediaTarget(replace)
+	): Promise<void> {
+		if (!mediaTargetIsCurrent(target)) return;
+		if (target.background) {
+			if (
+				editor.backgroundImagePickerActive &&
+				editor.backgroundImagePickerRevision === target.backgroundRevision
+			)
+				setBackgroundMedia(item.id, item.original_filename);
 			return;
 		}
-		const selected = editor.selectedLayers[0];
-		if (replace && selected?.image) {
+		let animation: import('../types').ImageEditorAnimation | undefined;
+		try {
+			animation = await inspectImageEditorMediaAnimation(
+				{ id: item.id, mime_type: item.mime_type, name: item.original_filename },
+				ingestionAbort.signal
+			);
+		} catch (cause) {
+			if (!ingestionAbort.signal.aborted && mediaTargetIsCurrent(target))
+				error = imageEditorErrorMessage(cause) ?? m.image_editor_animation_failed();
+			return;
+		}
+		if (!mediaTargetIsCurrent(target)) return;
+		const selected = editor.activePage?.layers.find((layer) => layer.id === target.selectedID);
+		if (target.replace && selected?.image?.media_id !== target.selectedMediaID) return;
+		if (target.replace && selected?.image) {
 			editor.updateLayer(selected.id, {
 				name: item.original_filename || selected.name,
 				image: {
 					...selected.image,
 					media_id: item.id,
+					animation,
 					source_width: item.width || selected.image.source_width,
 					source_height: item.height || selected.image.source_height
 				}
@@ -166,6 +248,7 @@
 		}
 		editor.addImage({
 			id: item.id,
+			animation,
 			width: item.width,
 			height: item.height,
 			name: item.original_filename
@@ -211,16 +294,20 @@
 		if (!(input instanceof HTMLInputElement)) return;
 		const files = Array.from(input.files ?? []);
 		if (files.length === 0) return;
+		const target = captureMediaTarget();
 		loading = true;
 		error = '';
 		try {
 			for (const file of files) {
-				const item = await storeGuestImageEditorMedia(editor.id, file);
+				const item = await storeGuestImageEditorMedia(target.designID, file, {
+					signal: ingestionAbort.signal
+				});
+				if (!mediaTargetIsCurrent(target)) return;
 				media = [item, ...media];
 			}
-			if (files.length === 1) addMedia(media[0]);
+			if (files.length === 1) await addMedia(media[0], target.replace, target);
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.image_editor_search_failed();
+			error = imageEditorErrorMessage(cause) ?? m.image_editor_search_failed();
 		} finally {
 			loading = false;
 			input.value = '';
@@ -228,15 +315,19 @@
 	}
 
 	async function captureGuestPhoto(file: File): Promise<void> {
+		const target = captureMediaTarget();
 		loading = true;
 		error = '';
 		try {
-			const item = await storeGuestImageEditorMedia(editor.id, file);
+			const item = await storeGuestImageEditorMedia(target.designID, file, {
+				signal: ingestionAbort.signal
+			});
+			if (!mediaTargetIsCurrent(target)) return;
 			media = [item, ...media];
-			addMedia(item);
+			await addMedia(item, target.replace, target);
 			guestSource = 'library';
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.image_editor_search_failed();
+			error = imageEditorErrorMessage(cause) ?? m.image_editor_search_failed();
 		} finally {
 			loading = false;
 		}
@@ -256,17 +347,24 @@
 	}
 
 	async function addStockMedia(file: File, asset: StockAsset): Promise<void> {
+		const target = stockMediaTarget;
+		stockMediaTarget = undefined;
+		if (!target || !mediaTargetIsCurrent(target)) return;
 		loading = true;
 		error = '';
 		try {
 			const provenance = stockProvenance(asset);
 			if (guestMode) {
-				const item = await storeGuestImageEditorMedia(editor.id, file, { provenance });
+				const item = await storeGuestImageEditorMedia(target.designID, file, {
+					provenance,
+					signal: ingestionAbort.signal
+				});
+				if (!mediaTargetIsCurrent(target)) return;
 				media = [item, ...media];
-				addMedia(item);
+				await addMedia(item, target.replace, target);
 			} else {
 				const uploaded = await uploadMediaFile({
-					workspaceId: editor.workspaceID,
+					workspaceId: target.workspaceID,
 					file,
 					source: 'stock_import',
 					retentionClass: 'library',
@@ -274,18 +372,30 @@
 					tagId: uploadTagID(),
 					prepareVideo: false
 				});
+				if (!mediaTargetIsCurrent(target)) return;
 				await queryClient.invalidateQueries({
-					queryKey: mediaQueryKeys.lists(editor.workspaceID)
+					queryKey: mediaQueryKeys.lists(target.workspaceID)
 				});
 				editor.refreshMediaLibrary();
 				await loadAll();
 				const item = media.find((entry) => entry.id === uploaded.id);
-				if (item) addMedia(item);
-				else editor.addImage({ id: uploaded.id, name: uploaded.original_filename });
+				if (item) await addMedia(item, target.replace, target);
+				else
+					await addMedia(
+						{
+							id: uploaded.id,
+							original_filename: uploaded.original_filename,
+							mime_type: file.type,
+							width: 0,
+							height: 0
+						},
+						target.replace,
+						target
+					);
 			}
 			guestSource = 'library';
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.stock_media_download_failed();
+			error = imageEditorErrorMessage(cause) ?? m.stock_media_download_failed();
 		} finally {
 			loading = false;
 		}
@@ -298,25 +408,28 @@
 		: 'flex h-full min-h-0 min-w-0 flex-col overflow-hidden'}
 	role={mode === 'overlay' ? 'dialog' : undefined}
 	aria-modal={mode === 'overlay' ? true : undefined}
-	aria-label={mode === 'overlay' ? m.image_editor_media() : undefined}
+	aria-label={mode === 'overlay' ? m.image_editor_add() : undefined}
 	onkeydown={handleOverlayKeydown}
 >
 	<div class="flex min-h-8 items-center border-b px-3">
 		<h2 class="min-w-0 flex-1 text-sm font-medium text-foreground">
-			{m.image_editor_media()}
+			{m.image_editor_add()}
 		</h2>
-		{#if onclose}
-			<Button variant="ghost" size="xs" onclick={() => onclose?.()}>
-				{m.common_done()}
-			</Button>
-			<Button
-				variant="ghost"
-				size="icon-xs"
-				aria-label={m.common_close()}
-				onclick={() => onclose?.()}
-			>
-				<ThemeIcon role="close" class="size-3.5" />
-			</Button>
+		<!-- The dock presentation lives in a sheet that owns its own close control. -->
+		{#if mode === 'overlay'}
+			<Tip label={m.common_close()}>
+				{#snippet trigger(props)}
+					<Button
+						{...props}
+						variant="ghost"
+						size="icon-xs"
+						aria-label={m.common_close()}
+						onclick={() => onclose?.()}
+					>
+						<ThemeIcon role="close" class="size-3.5" />
+					</Button>
+				{/snippet}
+			</Tip>
 		{/if}
 	</div>
 	{#if error}
@@ -326,77 +439,84 @@
 	{/if}
 	<div class="min-h-0 flex-1 overflow-y-auto p-2">
 		<section class="mb-3">
-			<h3 class="mb-1.5 text-xs font-semibold">{m.image_editor_add()}</h3>
 			<div class="flex gap-1" role="toolbar" aria-label={m.image_editor_add()}>
-				<Button
-					variant="outline"
-					size="icon-sm"
-					aria-label={m.image_editor_text()}
-					title={m.image_editor_text()}
-					onclick={() => editor.addText()}
-				>
-					<ProtectedIcon icon="editor-text" />
-				</Button>
-				<Button
-					variant="outline"
-					size="icon-sm"
-					aria-label={m.image_editor_rectangle()}
-					title={m.image_editor_rectangle()}
-					onclick={() => editor.addShape('rectangle')}
-				>
-					<ProtectedIcon icon="editor-shape-rectangle" />
-				</Button>
-				<Button
-					variant="outline"
-					size="icon-sm"
-					aria-label={m.image_editor_rounded_rectangle()}
-					title={m.image_editor_rounded_rectangle()}
-					onclick={() => editor.addShape('rounded_rectangle')}
-				>
-					<ProtectedIcon icon="editor-shape-rounded-rectangle" />
-				</Button>
-				<Button
-					variant="outline"
-					size="icon-sm"
-					aria-label={m.image_editor_ellipse()}
-					title={m.image_editor_ellipse()}
-					onclick={() => editor.addShape('ellipse')}
-				>
-					<ProtectedIcon icon="editor-shape-ellipse" />
-				</Button>
-				<Button
-					variant="outline"
-					size="icon-sm"
-					aria-label={m.image_editor_line()}
-					title={m.image_editor_line()}
-					onclick={() => editor.addShape('line')}
-				>
-					<ThemeIcon role="remove" />
-				</Button>
+				<IconTooltip label={m.image_editor_text()}>
+					{#snippet trigger(props)}
+						<Button
+							{...props}
+							variant="outline"
+							size="icon-sm"
+							aria-label={m.image_editor_text()}
+							onclick={() => editor.addText(undefined, { edit: true })}
+						>
+							<ProtectedIcon icon="editor-text" />
+						</Button>
+					{/snippet}
+				</IconTooltip>
+				<IconTooltip label={m.image_editor_rectangle()}>
+					{#snippet trigger(props)}
+						<Button
+							{...props}
+							variant="outline"
+							size="icon-sm"
+							aria-label={m.image_editor_rectangle()}
+							onclick={() => editor.addShape('rectangle')}
+						>
+							<ProtectedIcon icon="editor-shape-rectangle" />
+						</Button>
+					{/snippet}
+				</IconTooltip>
+				<IconTooltip label={m.image_editor_rounded_rectangle()}>
+					{#snippet trigger(props)}
+						<Button
+							{...props}
+							variant="outline"
+							size="icon-sm"
+							aria-label={m.image_editor_rounded_rectangle()}
+							onclick={() => editor.addShape('rounded_rectangle')}
+						>
+							<ProtectedIcon icon="editor-shape-rounded-rectangle" />
+						</Button>
+					{/snippet}
+				</IconTooltip>
+				<IconTooltip label={m.image_editor_ellipse()}>
+					{#snippet trigger(props)}
+						<Button
+							{...props}
+							variant="outline"
+							size="icon-sm"
+							aria-label={m.image_editor_ellipse()}
+							onclick={() => editor.addShape('ellipse')}
+						>
+							<ProtectedIcon icon="editor-shape-ellipse" />
+						</Button>
+					{/snippet}
+				</IconTooltip>
+				<IconTooltip label={m.image_editor_line()}>
+					{#snippet trigger(props)}
+						<Button
+							{...props}
+							variant="outline"
+							size="icon-sm"
+							aria-label={m.image_editor_line()}
+							onclick={() => editor.addShape('line')}
+						>
+							<ThemeIcon role="remove" />
+						</Button>
+					{/snippet}
+				</IconTooltip>
 			</div>
 		</section>
+		{#if !guestMode}
+			<BrandAssetsSection />
+		{/if}
 		<section class="mb-3 space-y-1.5">
-			<h3 class="text-xs font-semibold">{m.media_source()}</h3>
-			<div
-				class={guestMode ? 'grid grid-cols-3 gap-1' : 'grid grid-cols-4 gap-1'}
-				role="toolbar"
-				aria-label={m.media_source()}
-			>
-				{#if !guestMode}
-					<Button
-						variant="secondary"
-						size="xs"
-						class="min-w-0 px-1"
-						onclick={() => searchInput?.focus()}
-					>
-						<ThemeIcon role="media" />
-						<span class="truncate">{m.image_editor_workspace_category()}</span>
-					</Button>
-				{/if}
+			<div class="grid grid-cols-3 gap-1" role="group" aria-label={m.media_source()}>
 				<Button
 					variant={guestMode && guestSource === 'library' ? 'secondary' : 'outline'}
 					size="xs"
 					class="min-w-0 px-1"
+					aria-pressed={guestMode ? guestSource === 'library' : undefined}
 					onclick={() => {
 						if (guestMode) {
 							guestSource = 'library';
@@ -405,21 +525,23 @@
 					}}
 				>
 					<ThemeIcon role="upload" />
-					<span class="truncate">{m.media_upload_device()}</span>
+					<span class="truncate">{m.media_picker_upload()}</span>
 				</Button>
 				<Button
 					variant={guestMode && guestSource === 'stock' ? 'secondary' : 'outline'}
 					size="xs"
 					class="min-w-0 px-1"
+					aria-pressed={guestMode ? guestSource === 'stock' : undefined}
 					onclick={() => (guestMode ? (guestSource = 'stock') : openPicker('stock'))}
 				>
 					<ThemeIcon role="image" />
-					<span class="truncate">{m.stock_media()}</span>
+					<span class="truncate">{m.video_editor_stock_assets()}</span>
 				</Button>
 				<Button
 					variant={guestMode && guestSource === 'camera' ? 'secondary' : 'outline'}
 					size="xs"
 					class="min-w-0 px-1"
+					aria-pressed={guestMode ? guestSource === 'camera' : undefined}
 					onclick={() => (guestMode ? (guestSource = 'camera') : openPicker('camera'))}
 				>
 					<ThemeIcon role="camera" />
@@ -435,30 +557,43 @@
 			>
 				<ThemeIcon role="check" class="size-3.5 text-success-foreground" />
 				<span class="min-w-0 flex-1 truncate">{addedMessage}</span>
-				{#if onclose}
-					<Button variant="ghost" size="xs" onclick={() => onclose?.()}>{m.common_done()}</Button>
-				{/if}
 			</div>
 		{/if}
-		<Input
-			bind:ref={guestFileInput}
-			type="file"
-			accept="image/png,image/jpeg,image/webp"
-			multiple
-			class="sr-only !size-px !p-0"
-			onchange={uploadGuestMedia}
-		/>
+		<!-- Device-only storage: a cloud design uploads through the MediaPicker so layers get workspace media IDs. -->
+		{#if guestMode}
+			<Input
+				bind:ref={guestFileInput}
+				type="file"
+				accept="image/png,image/jpeg,image/webp,image/gif"
+				multiple
+				class="sr-only !size-px !p-0"
+				tabindex={-1}
+				onchange={uploadGuestMedia}
+			/>
+		{/if}
 		{#if !guestMode || guestSource === 'library'}
-			{#if !guestMode}
-				<div class="mb-2 space-y-2">
-					<div class="overflow-x-auto pb-1">
-						<MediaTagFilter
-							{tags}
-							selectedIds={selectedTagIDs}
-							untagged={showUntagged}
-							onChange={changeTagFilters}
-						/>
-					</div>
+			<form
+				class="mb-2 flex gap-1"
+				onsubmit={(event) => {
+					event.preventDefault();
+					void searchMedia();
+				}}
+			>
+				<div class="relative min-w-0 flex-1">
+					<ThemeIcon
+						role="search"
+						class="pointer-events-none absolute start-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+					/>
+					<Input
+						bind:ref={searchInput}
+						bind:value={search}
+						class="h-7 ps-7 text-xs"
+						placeholder={m.image_editor_search_media()}
+						aria-label={m.image_editor_search_media()}
+						oninput={scheduleSearch}
+					/>
+				</div>
+				{#if !guestMode}
 					<AppSelect
 						value={sort}
 						onValueChange={(value) => {
@@ -472,51 +607,31 @@
 							{ value: 'size', label: m.media_sort_size() },
 							{ value: 'recently_used', label: m.media_recently_used() }
 						]}
-						class="h-7 w-full min-w-0 text-xs"
+						class="h-7 w-28 min-w-0 shrink-0 text-xs"
+					/>
+				{/if}
+			</form>
+			{#if !guestMode && tags.length > 0}
+				<div class="mb-2 [&_button]:text-xs">
+					<MediaTagFilter
+						{tags}
+						selectedIds={selectedTagIDs}
+						untagged={showUntagged}
+						onChange={changeTagFilters}
 					/>
 				</div>
 			{/if}
-			<form
-				class="mb-2 flex gap-1"
-				onsubmit={(event) => {
-					event.preventDefault();
-					void searchMedia();
-				}}
-			>
-				<div class="relative min-w-0 flex-1">
-					<ThemeIcon
-						role="search"
-						class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
-					/>
-					<Input
-						bind:ref={searchInput}
-						bind:value={search}
-						class="h-7 pl-7 text-xs"
-						placeholder={m.image_editor_search_media()}
-						aria-label={m.image_editor_search_media()}
-					/>
-				</div>
-				<Tooltip.Root>
-					<Tooltip.Trigger>
-						{#snippet child({ props })}
-							<Button
-								{...props}
-								variant="outline"
-								size="icon-sm"
-								type="submit"
-								aria-label={m.image_editor_search_media()}
-							>
-								<ThemeIcon role="search" />
-							</Button>
-						{/snippet}
-					</Tooltip.Trigger>
-					<Tooltip.Content>{m.image_editor_search_media()}</Tooltip.Content>
-				</Tooltip.Root>
-			</form>
 		{/if}
 		{#if guestMode && guestSource === 'stock'}
 			<div class="mb-4 rounded-lg border bg-card p-2">
-				<StockMediaBrowser accept="photo" compact onSelect={addStockMedia} />
+				<StockMediaBrowser
+					accept="photo"
+					compact
+					onSelectStart={() => {
+						stockMediaTarget = captureMediaTarget();
+					}}
+					onSelect={addStockMedia}
+				/>
 			</div>
 		{:else if guestMode && guestSource === 'camera'}
 			<div class="mb-4">
@@ -539,21 +654,22 @@
 			</div>
 		{/if}
 		{#if editor.selectedLayers[0]?.image}
-			<Button
-				variant={replaceMode ? 'secondary' : 'ghost'}
-				size="sm"
-				class="mb-3 w-full"
-				onclick={() => (replaceMode = !replaceMode)}
-			>
-				{replaceMode ? m.image_editor_choose_replacement() : m.image_editor_replace_image()}
-			</Button>
+			<div class="mb-3 space-y-1">
+				<Button
+					variant={replaceMode ? 'secondary' : 'outline'}
+					size="xs"
+					class="w-full justify-start"
+					aria-pressed={replaceMode}
+					onclick={() => (replaceMode = !replaceMode)}
+				>
+					<ThemeIcon role={replaceMode ? 'check' : 'refresh'} />
+					<span class="truncate">{m.image_editor_replace_image()}</span>
+				</Button>
+			</div>
 		{/if}
 
-		{#if (!guestMode || guestSource === 'library') && loading}
-			<div class="flex min-h-40 items-center justify-center text-sm text-muted-foreground">
-				<ProtectedIcon icon="loading" class="mr-2 size-4 animate-spin" />
-				{m.common_loading()}
-			</div>
+		{#if (!guestMode || guestSource === 'library') && loading && media.length === 0}
+			<PageLoading layout="gallery" label={m.common_loading()} items={6} />
 		{:else if !guestMode || guestSource === 'library'}
 			<section>
 				<h3 class="mb-2 text-xs font-semibold">{m.image_editor_all_media()}</h3>
@@ -566,7 +682,7 @@
 										<button
 											{...props}
 											type="button"
-											class="group overflow-hidden rounded-md border bg-muted text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+											class="group overflow-hidden rounded-md border bg-muted text-start focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 											onclick={() => addMedia(item)}
 											draggable={editor.canEdit}
 											ondragstart={(event) =>
@@ -575,6 +691,7 @@
 													{
 														id: item.id,
 														name: item.original_filename,
+														mime_type: item.mime_type,
 														width: item.width,
 														height: item.height
 													},
@@ -583,11 +700,10 @@
 											ondragend={finishMediaDrag}
 											disabled={!editor.canEdit}
 										>
-											<img
-												src={getAuthenticatedMediaURL(item.thumbnail_url || item.url)}
-												alt={item.alt_text || item.original_filename}
+											<MediaThumbnail
+												{item}
+												fallbackAlt={item.original_filename}
 												class="aspect-square w-full object-cover transition-transform group-hover:scale-[1.02]"
-												loading="lazy"
 											/>
 											<span class="block truncate border-t px-1.5 py-1 text-xs"
 												>{item.original_filename}</span
@@ -596,28 +712,19 @@
 									{/snippet}
 								</ContextMenu.Trigger>
 								<ContextMenu.Portal>
-									<ContextMenu.Content
-										class="z-50 min-w-44 rounded-lg bg-popover/95 p-1 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 backdrop-blur outline-none"
-									>
-										<ContextMenu.Item
-											class="flex min-h-9 cursor-default items-center gap-2 rounded-md px-2 outline-none data-highlighted:bg-muted"
-											onclick={() => addMedia(item, false)}
-										>
+									<ContextMenu.Content class="min-w-44">
+										<ContextMenu.Item onclick={() => addMedia(item, false)}>
 											<ThemeIcon role="add" class="size-4" />
 											{m.image_editor_add_to_canvas()}
 										</ContextMenu.Item>
 										<ContextMenu.Item
-											class="flex min-h-9 cursor-default items-center gap-2 rounded-md px-2 outline-none data-highlighted:bg-muted data-disabled:opacity-50"
 											disabled={!editor.selectedLayers[0]?.image}
 											onclick={() => addMedia(item, true)}
 										>
 											<ThemeIcon role="refresh" class="size-4" />
 											{m.image_editor_replace_selected()}
 										</ContextMenu.Item>
-										<ContextMenu.Item
-											class="flex min-h-9 cursor-default items-center gap-2 rounded-md px-2 outline-none data-highlighted:bg-muted"
-											onclick={() => editor.setPageBackgroundImage(item.id)}
-										>
+										<ContextMenu.Item onclick={() => editor.setPageBackgroundImage(item.id)}>
 											<ProtectedIcon icon="editor-backgrounds" class="size-4" />
 											{m.image_editor_set_page_background()}
 										</ContextMenu.Item>
@@ -627,9 +734,13 @@
 						{/each}
 					</div>
 				{:else}
-					<p class="rounded-md border border-dashed p-4 text-center text-xs text-muted-foreground">
-						{emptyMediaMessage}
-					</p>
+					<EmptyState
+						themeIconRole="media"
+						title={emptyMediaMessage}
+						variant="muted"
+						size="sm"
+						headingLevel={4}
+					/>
 				{/if}
 			</section>
 		{/if}
@@ -654,29 +765,37 @@
 		onConfirm={async (ids) => {
 			const id = ids[0];
 			if (!id) return;
-			if (editor.backgroundImagePickerActive) {
-				editor.setPageBackgroundImage(id);
-				editor.backgroundImagePickerActive = false;
-				addedMessage = m.image_editor_media_added({ name: m.image_editor_image() });
-				editor.refreshMediaLibrary();
-				await loadAll();
-				return;
+			const target = captureMediaTarget();
+			if (target.background) {
+				setBackgroundMedia(id, m.image_editor_image());
+			} else {
+				try {
+					const listed = media.find((entry) => entry.id === id);
+					const item =
+						listed ??
+						(await queryMediaMetadata(target.workspaceID, [id])).media.find(
+							(entry) => entry.id === id
+						);
+					if (!item) throw new Error(m.image_editor_export_missing_media());
+					await addMedia(
+						{
+							id: item.id,
+							mime_type: item.mime_type ?? '',
+							original_filename: item.original_filename ?? m.image_editor_image(),
+							width: item.width ?? 0,
+							height: item.height ?? 0
+						},
+						target.replace,
+						target
+					);
+				} catch (cause) {
+					if (mediaTargetIsCurrent(target))
+						error = imageEditorErrorMessage(cause) ?? m.image_editor_animation_failed();
+				}
 			}
+			if (!mediaTargetIsCurrent(target)) return;
 			editor.refreshMediaLibrary();
 			await loadAll();
-			const item = media.find((entry) => entry.id === id);
-			if (item) addMedia(item);
-			else if (replaceMode && editor.selectedLayers[0]?.image) {
-				const selected = editor.selectedLayers[0];
-				editor.updateLayer(selected.id, {
-					image: {
-						...selected.image!,
-						media_id: id
-					}
-				});
-				replaceMode = false;
-			} else editor.addImage({ id });
-			if (!item) addedMessage = m.image_editor_media_added({ name: m.image_editor_image() });
 		}}
 	/>
 {/if}

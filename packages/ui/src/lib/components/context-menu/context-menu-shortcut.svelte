@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { menuShortcutClass } from '../menu-styles.js';
 	import { cn, type WithElementRef } from '../../utils.js';
 	import type { HTMLAttributes } from 'svelte/elements';
 
@@ -12,11 +13,9 @@
 
 <span
 	bind:this={ref}
+	dir="ltr"
 	data-slot="context-menu-shortcut"
-	class={cn(
-		'ml-auto text-[0.625rem] tracking-widest text-muted-foreground group-focus/context-menu-item:text-accent-foreground',
-		className
-	)}
+	class={cn(menuShortcutClass, 'group-focus/context-menu-item:text-accent-foreground', className)}
 	{...restProps}
 >
 	{@render children?.()}

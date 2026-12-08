@@ -4,15 +4,20 @@
 	import SidebarLeft from './sidebar-left.svelte';
 	import MobileBottomNav from './mobile-bottom-nav.svelte';
 	import NotificationBell from './notification-bell.svelte';
+	import MobileWorkspaceSwitcher from './mobile-workspace-switcher.svelte';
 	import BillingRecoveryNotice from './billing-recovery-notice.svelte';
 	import DayPostsModal from './day-posts-modal.svelte';
 	import FeedbackDialog from './feedback-dialog.svelte';
 	import PersonalPreferencesDialog from './personal-preferences-dialog.svelte';
-	import { notificationInbox } from '$lib/stores/notifications.svelte';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { m } from '$lib/paraglide/messages';
+	import IdeateHost from './post-builder/ideate-host.svelte';
+	import { notificationInbox } from '#lib/stores/notifications.svelte.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { trackOnScreenKeyboard } from '#lib/on-screen-keyboard.ts';
+	import { m } from '#lib/paraglide/messages.js';
 
 	let { children }: { children: Snippet } = $props();
+
+	$effect(() => trackOnScreenKeyboard());
 
 	$effect(() => {
 		const workspaceId = workspaceCtx.currentWorkspace?.id ?? '';
@@ -24,30 +29,38 @@
 
 <a
 	href="#main-content"
-	class="fixed top-2 left-2 z-[100] -translate-y-16 rounded-md bg-background px-3 py-2 text-sm font-medium shadow-lg transition-transform focus:translate-y-0 focus:ring-2 focus:ring-ring focus:outline-none"
+	class="fixed start-2 top-2 z-[100] -translate-y-24 rounded-md bg-background px-3 py-2 text-sm font-medium shadow-lg transition-transform focus:translate-y-0 focus:ring-2 focus:ring-ring focus:outline-none"
 >
 	{m.common_skip_to_content()}
 </a>
-<Sidebar.Provider style="padding-top: env(safe-area-inset-top);">
+<!-- Phones scroll the document so pull to refresh, tap to top and collapsing browser bars work;
+	from md up the shell keeps a fixed frame and the content scrolls inside it. -->
+<Sidebar.Provider
+	data-document-scroll
+	class="max-md:h-auto max-md:min-h-svh md:pt-[env(safe-area-inset-top)]"
+	style="--mobile-bottom-nav-height: 3.5rem; --mobile-bottom-nav-clearance: calc(var(--mobile-bottom-nav-height) + env(safe-area-inset-bottom));"
+>
 	<SidebarLeft />
 	<Sidebar.Inset
 		id="main-content"
 		tabindex={-1}
-		class="pb-[var(--mobile-bottom-nav-clearance)] md:pb-0"
+		class="pb-[var(--mobile-bottom-nav-clearance)] md:overflow-hidden md:pb-0"
 	>
-		<div class="flex min-h-12 shrink-0 items-center justify-between gap-3 border-b px-4 md:hidden">
-			<span class="min-w-0 truncate text-sm font-medium"
-				>{workspaceCtx.currentWorkspace?.name ?? ''}</span
-			>
+		<div
+			data-keyboard-collapse
+			class="sticky top-0 z-30 flex min-h-12 shrink-0 items-center justify-between gap-3 border-b bg-background/96 px-4 pt-[env(safe-area-inset-top)] backdrop-blur-md md:hidden"
+		>
+			<MobileWorkspaceSwitcher />
 			<NotificationBell compact />
 		</div>
 		<BillingRecoveryNotice workspaceID={workspaceCtx.currentWorkspace?.id ?? ''} />
-		<div class="flex min-h-0 flex-1 flex-col overflow-auto">
+		<div class="flex min-h-0 flex-1 flex-col md:overflow-auto">
 			{@render children()}
 		</div>
 		<MobileBottomNav />
 		<DayPostsModal />
 		<FeedbackDialog />
 		<PersonalPreferencesDialog />
+		<IdeateHost />
 	</Sidebar.Inset>
 </Sidebar.Provider>

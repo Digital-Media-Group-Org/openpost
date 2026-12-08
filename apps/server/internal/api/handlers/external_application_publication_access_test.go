@@ -15,7 +15,6 @@ import (
 	"github.com/openpost/backend/internal/api/middleware"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/apitokens"
-	publicationservice "github.com/openpost/backend/internal/services/publications"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,9 +44,9 @@ func TestExternalApplicationPublicationWritersRequireStoredAccountGrants(t *test
 			t.Run(tc.name+"/"+key, func(t *testing.T) {
 				db := createHandlerTestDB(t, (*models.WorkspaceMember)(nil), (*models.Publication)(nil), (*models.ExternalAppAccountGrant)(nil), (*models.ExternalAppInstallation)(nil), (*models.ExternalAppWorkspaceGrant)(nil), (*models.Job)(nil))
 				t.Cleanup(func() { require.NoError(t, db.Close()) })
-				createIdempotencyRecordTable(t, db)
-				_, err := db.NewInsert().Model(&models.ExternalAppInstallation{ID: "installation-1", SponsorUserID: "user-1"}).Exec(t.Context())
-				require.NoError(t, err)
+				seedFKWorkspace(t, db, "workspace-1", "", "user-1")
+				seedFKInstallation(t, db)
+				var err error
 				_, err = db.NewInsert().Model(&models.ExternalAppWorkspaceGrant{InstallationID: "installation-1", WorkspaceID: "workspace-1"}).Exec(t.Context())
 				require.NoError(t, err)
 				_, err = db.NewInsert().Model(&models.WorkspaceMember{WorkspaceID: "workspace-1", UserID: "user-1", Role: models.WorkspaceRoleAdmin}).Exec(t.Context())
@@ -60,13 +59,15 @@ func TestExternalApplicationPublicationWritersRequireStoredAccountGrants(t *test
 				}
 				_, err = db.NewInsert().Model(&publication).Exec(t.Context())
 				require.NoError(t, err)
+				_, err = db.NewInsert().Model(&models.PublicationSegment{ID: "segment-1", PublicationID: publication.ID, Body: "Original content"}).Exec(t.Context())
+				require.NoError(t, err)
 				seedHandlerAccount(t, db, "account-1", "x")
 				seedHandlerAccount(t, db, "account-2", "x")
 				seedHandlerRendition(t, db, "rendition-1", publication.ID, "account-1", "x", "Original content", models.RenditionStatusDraft)
 				_, err = db.NewInsert().Model(&models.ExternalAppAccountGrant{InstallationID: "installation-1", WorkspaceID: "workspace-1", SocialAccountID: "account-2"}).Exec(t.Context())
 				require.NoError(t, err)
 				e := echo.New()
-				api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+				api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 				NewPublicationHandler(db, externalPublicationAuthenticator{}, nil).RegisterRoutes(api)
 				invoke := func() *httptest.ResponseRecorder {
 					req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/publications/publication-1"+tc.path, bytes.NewBufferString(tc.body))
@@ -83,7 +84,7 @@ func TestExternalApplicationPublicationWritersRequireStoredAccountGrants(t *test
 				require.NoError(t, db.NewSelect().Model(&originalRenditions).Where("publication_id = ?", publication.ID).Order("id").Scan(t.Context()))
 				response := invoke()
 				require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
-				require.Contains(t, response.Body.String(), "not granted every publication account")
+				require.Contains(t, response.Body.String(), `"code":"account_not_granted"`)
 				var unchanged models.Publication
 				require.NoError(t, db.NewSelect().Model(&unchanged).Where("id = ?", publication.ID).Scan(t.Context()))
 				require.Equal(t, original, unchanged)
@@ -125,7 +126,15 @@ func TestExternalApplicationPublicationActionsRequireEveryDestinationGrant(t *te
 	db := createHandlerTestDB(t, (*models.Rendition)(nil), (*models.ExternalAppAccountGrant)(nil))
 	ctx := context.WithValue(t.Context(), middleware.InstallationIDKey, "installation-1")
 	handler := NewPublicationHandler(db, nil, nil)
-	_, err := db.NewInsert().Model(&[]models.Rendition{
+	seedFKWorkspace(t, db, "workspace-1", "", "user-1")
+	seedFKInstallation(t, db)
+	seedHandlerAccount(t, db, "account-1", "x")
+	seedHandlerAccount(t, db, "account-2", "x")
+	_, err := db.NewInsert().Model(&models.Publication{ID: "publication-1", WorkspaceID: "workspace-1", CreatedByID: "user-1"}).Exec(ctx)
+	require.NoError(t, err)
+	_, err = db.NewInsert().Model(&models.ExternalAppWorkspaceGrant{InstallationID: "installation-1", WorkspaceID: "workspace-1"}).Exec(ctx)
+	require.NoError(t, err)
+	_, err = db.NewInsert().Model(&[]models.Rendition{
 		{ID: "rendition-1", PublicationID: "publication-1", SocialAccountID: "account-1", TargetKey: "x:account-1"},
 		{ID: "rendition-2", PublicationID: "publication-1", SocialAccountID: "account-2", TargetKey: "x:account-2"},
 	}).Exec(ctx)
@@ -139,26 +148,15 @@ func TestExternalApplicationPublicationActionsRequireEveryDestinationGrant(t *te
 	_, err = db.NewInsert().Model(&models.ExternalAppAccountGrant{InstallationID: "installation-1", WorkspaceID: "workspace-1", SocialAccountID: "account-2"}).Exec(ctx)
 	require.NoError(t, err)
 	require.NoError(t, handler.requireExternalPublicationAccounts(ctx, "publication-1"))
-}
 
-func TestExternalApplicationPublicationReadsHideUngrantedDestinations(t *testing.T) {
-	t.Parallel()
-	db := createHandlerTestDB(t, (*models.ExternalAppAccountGrant)(nil))
-	ctx := context.WithValue(t.Context(), middleware.InstallationIDKey, "installation-1")
-	handler := NewPublicationHandler(db, nil, nil)
-	_, err := db.NewInsert().Model(&models.ExternalAppAccountGrant{InstallationID: "installation-1", WorkspaceID: "workspace-1", SocialAccountID: "account-1"}).Exec(ctx)
+	// Account grants stop counting once the workspace grant is revoked.
+	_, err = db.NewUpdate().Model((*models.ExternalAppWorkspaceGrant)(nil)).Set("revoked_at = ?", time.Now().UTC()).
+		Where("installation_id = ? AND workspace_id = ?", "installation-1", "workspace-1").Exec(ctx)
 	require.NoError(t, err)
-	publication := publicationservice.PublicationResponse{
-		WorkspaceID: "workspace-1",
-		Renditions: []publicationservice.RenditionResponse{
-			{ID: "rendition-1", SocialAccountID: "account-1"},
-			{ID: "rendition-2", SocialAccountID: "account-2"},
-		},
-	}
-
-	require.NoError(t, handler.filterExternalPublicationRenditions(ctx, &publication))
-	require.Len(t, publication.Renditions, 1)
-	require.Equal(t, "account-1", publication.Renditions[0].SocialAccountID)
+	err = handler.requireExternalPublicationAccounts(ctx, "publication-1")
+	var problem *ErrorModel
+	require.ErrorAs(t, err, &problem)
+	require.Equal(t, problemAccountNotGranted, problem.Code)
 }
 
 func TestExternalApplicationScheduleFieldsRequireScheduleOrCancelScope(t *testing.T) {

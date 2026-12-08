@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/openpost/backend/internal/database"
 	"github.com/uptrace/bun"
 )
 
@@ -24,7 +25,7 @@ type profileRow struct {
 	IsDefault      bool      `bun:"is_default,notnull"`
 	Revision       int       `bun:"revision,notnull"`
 	SchemaVersion  int       `bun:"schema_version,notnull"`
-	DefinitionJSON string    `bun:"definition_json,notnull"`
+	DefinitionJSON string    `bun:"definition_json,notnull,default:'{}'"`
 	CreatedByID    string    `bun:"created_by_id,notnull"`
 	CreatedAt      time.Time `bun:"created_at,notnull"`
 	UpdatedAt      time.Time `bun:"updated_at,notnull"`
@@ -701,11 +702,5 @@ func writeError(err error, action string) error {
 }
 
 func isUniqueViolation(err error) bool {
-	if err == nil {
-		return false
-	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "unique constraint") ||
-		strings.Contains(message, "duplicate key") ||
-		strings.Contains(message, "sqlstate 23505")
+	return database.IsUniqueViolation(err)
 }

@@ -11,10 +11,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openpost/backend/internal/textutil"
+
 	"github.com/google/uuid"
 	"github.com/openpost/backend/internal/jobregistry"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/platform"
+	"github.com/openpost/backend/internal/services/dataretention"
 	"github.com/uptrace/bun"
 )
 
@@ -106,6 +109,9 @@ func (s *Service) reader(account models.SocialAccount) (platform.NativePostReade
 	if configured {
 		return nil, false
 	}
+	if key == "instagram:"+platform.ConnectionModeInstagramLogin {
+		return platform.NewInstagramLoginAdapter("", "", ""), true
+	}
 	return platform.NewNativePostReader(account.Platform, account.InstanceURL)
 }
 
@@ -130,18 +136,6 @@ func (s *Service) support(account models.SocialAccount) platform.NativePostSuppo
 		support.UnavailableReason = "Reconnect this account with permission to read posts. Required permissions: " + strings.Join(missing, ", ") + "."
 	}
 	return support
-}
-
-func (s *Service) SetPolicy(provider string, policy Policy) {
-	provider = strings.ToLower(strings.TrimSpace(provider))
-	if provider == "" {
-		return
-	}
-	policy.ReadRequestsPerDay = max(0, policy.ReadRequestsPerDay)
-	policy.PageSize = min(max(1, policy.PageSize), platform.NativePostMaxPageSize)
-	s.policiesMu.Lock()
-	s.policies[provider] = policy
-	s.policiesMu.Unlock()
 }
 
 func (s *Service) policy(provider string) Policy {
@@ -253,7 +247,7 @@ func (s *Service) Status(ctx context.Context, workspaceID, accountID string) (*m
 }
 
 // ListImported serves the imported library from stored rows only. It makes
-// no provider calls and never touches analytics tables.
+// no provider calls. Expired YouTube API caches are cleared before reading.
 func (s *Service) ListImported(ctx context.Context, workspaceID, accountID string, limit int) ([]models.ImportedPost, error) {
 	posts, _, err := s.ListImportedPage(ctx, workspaceID, accountID, "", limit)
 	return posts, err
@@ -265,6 +259,9 @@ type importedPostCursor struct {
 }
 
 func (s *Service) ListImportedPage(ctx context.Context, workspaceID, accountID, cursor string, limit int) ([]models.ImportedPost, string, error) {
+	if err := dataretention.PurgeYouTube(ctx, s.db, s.now(), workspaceID, ""); err != nil {
+		return nil, "", err
+	}
 	limit = min(max(1, limit), 100)
 	var posts []models.ImportedPost
 	query := s.db.NewSelect().Model(&posts).
@@ -279,9 +276,9 @@ func (s *Service) ListImportedPage(ctx context.Context, workspaceID, accountID, 
 		if json.Unmarshal(payload, &after) != nil || after.PublishedAt.IsZero() || after.ID == "" {
 			return nil, "", ErrInvalidCursor
 		}
-		query = query.Where("(published_at < ? OR (published_at = ? AND id < ?))", after.PublishedAt, after.PublishedAt, after.ID)
+		query = query.Where("(published_at, id) < (?, ?)", after.PublishedAt, after.ID)
 	}
-	err := query.Order("published_at DESC", "id DESC").Limit(limit + 1).Scan(ctx)
+	err := query.Order("published_at DESC", "id DESC").Limit(int64(limit + 1)).Scan(ctx)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, "", fmt.Errorf("list imported posts: %w", err)
 	}
@@ -336,7 +333,7 @@ func (s *Service) EnqueueDue(ctx context.Context) (int, error) {
 		Where("social_account_id IN (SELECT id FROM social_accounts WHERE is_active = ?)", true).
 		Where("social_account_id NOT IN (SELECT dedupe_key FROM jobs WHERE type = ? AND status IN (?, ?))", JobTypeSync, jobregistry.StatusPending, jobregistry.StatusProcessing).
 		Order("next_eligible_at ASC").
-		Limit(dueSweepLimit).
+		Limit(int64(dueSweepLimit)).
 		Scan(ctx); err != nil {
 		return 0, fmt.Errorf("list due post imports: %w", err)
 	}
@@ -437,10 +434,14 @@ func (s *Service) SyncAccount(ctx context.Context, workspaceID, accountID string
 		})
 		if err != nil {
 			// The reserved budget stays spent: the provider was called.
-			if persistErr := s.persistBudget(ctx, prepared.state, now); persistErr != nil {
-				return persistErr
-			}
 			return s.recordReadFailure(ctx, prepared.state, err, now)
+		}
+		unresolved, identityErr := s.unresolvedPublicationOverlap(ctx, prepared.account, page.Items, now)
+		if identityErr != nil {
+			return identityErr
+		}
+		if unresolved {
+			return s.recordOutcome(ctx, prepared.state, platform.NativePostPartial, "published_identity_pending", "An OpenPost publication is still resolving its provider identity. Import will retry without guessing authorship.", now.Add(15*time.Minute), now)
 		}
 		committed, err := s.commitPage(ctx, prepared.account, prepared.state, filterOwnPosts(page.Items, prepared.ownPostIDs), page.NextCursor, now)
 		if err != nil {
@@ -588,7 +589,14 @@ func filterOwnPosts(items []platform.NativePostItem, own map[string]struct{}) []
 	}
 	kept := items[:0]
 	for _, item := range items {
-		if _, isOwn := own[strings.TrimSpace(item.ProviderPostID)]; isOwn {
+		isOwn := false
+		for _, identity := range append([]string{strings.TrimSpace(item.ProviderPostID)}, item.IdentityAliases...) {
+			if _, exists := own[strings.TrimSpace(identity)]; exists {
+				isOwn = true
+				break
+			}
+		}
+		if isOwn {
 			continue
 		}
 		kept = append(kept, item)
@@ -731,7 +739,7 @@ func (s *Service) recordOutcome(ctx context.Context, state *models.PostImportSta
 	state.LastAttemptedAt = now
 	state.NextEligibleAt = eligibleAt
 	state.UpdatedAt = now
-	if status == platform.NativePostComplete || status == platform.NativePostPartial {
+	if status == platform.NativePostComplete || (status == platform.NativePostPartial && code == "") {
 		state.FailureCode = ""
 		state.FailureMessage = ""
 	}
@@ -757,20 +765,20 @@ func (s *Service) recordReadFailure(ctx context.Context, state *models.PostImpor
 	if errors.As(err, &nativeErr) {
 		switch nativeErr.Status {
 		case platform.NativePostPermissionRequired:
-			return s.recordOutcome(ctx, state, nativeErr.Status, firstNonEmpty(nativeErr.Code, "permission_required"),
+			return s.recordOutcome(ctx, state, nativeErr.Status, textutil.FirstNonEmpty(nativeErr.Code, "permission_required"),
 				"Reconnect this account to continue importing native posts.", now.Add(permissionRetry), now)
 		case platform.NativePostRateLimited:
 			retryAfter := max(nativeErr.RetryAfter, time.Minute)
-			return s.recordOutcome(ctx, state, nativeErr.Status, firstNonEmpty(nativeErr.Code, "rate_limited"),
+			return s.recordOutcome(ctx, state, nativeErr.Status, textutil.FirstNonEmpty(nativeErr.Code, "rate_limited"),
 				"The provider is rate limiting. OpenPost will retry.", now.Add(retryAfter), now)
 		case platform.NativePostCostLimited:
-			return s.recordOutcome(ctx, state, nativeErr.Status, firstNonEmpty(nativeErr.Code, "cost_limited"),
+			return s.recordOutcome(ctx, state, nativeErr.Status, textutil.FirstNonEmpty(nativeErr.Code, "cost_limited"),
 				"Native reads are disabled by the provider read-cost policy.", nextUTCDay(now), now)
 		case platform.NativePostUnsupported:
-			return s.recordOutcome(ctx, state, nativeErr.Status, firstNonEmpty(nativeErr.Code, "native_read_not_supported"),
+			return s.recordOutcome(ctx, state, nativeErr.Status, textutil.FirstNonEmpty(nativeErr.Code, "native_read_not_supported"),
 				"This provider does not expose native post reads in OpenPost.", now.Add(routineCadence), now)
 		default:
-			return s.recordOutcome(ctx, state, platform.NativePostFailed, firstNonEmpty(nativeErr.Code, "provider_error"),
+			return s.recordOutcome(ctx, state, platform.NativePostFailed, textutil.FirstNonEmpty(nativeErr.Code, "provider_error"),
 				"The provider is temporarily unavailable. OpenPost will retry.", now.Add(failureBackoff), now)
 		}
 	}
@@ -780,21 +788,11 @@ func (s *Service) recordReadFailure(ctx context.Context, state *models.PostImpor
 
 func (s *Service) enqueueSync(ctx context.Context, workspaceID, accountID string, now time.Time) (bool, error) {
 	payload := fmt.Sprintf(`{"workspace_id":%q,"social_account_id":%q}`, workspaceID, accountID)
-	job, err := jobregistry.NewJob(JobTypeSync, payload, now)
-	if err != nil {
-		return false, err
-	}
-	job.ScopeID = workspaceID
-	job.DedupeKey = accountID
-	result, err := s.db.NewInsert().Model(job).On("CONFLICT DO NOTHING").Exec(ctx)
-	if err != nil {
-		return false, fmt.Errorf("enqueue post import sync: %w", err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return rows > 0, nil
+	_, created, err := jobregistry.Enqueue(ctx, s.db, jobregistry.Spec{
+		Type: JobTypeSync, Payload: payload, RunAt: now,
+		Identity: jobregistry.Identity{ScopeID: workspaceID, DedupeKey: accountID}, Coalesce: true,
+	})
+	return created, err
 }
 
 func utcDay(t time.Time) time.Time {
@@ -827,18 +825,53 @@ func boundedOutcomeMessage(message string) string {
 	return string(runes[:limit])
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if trimmed := strings.TrimSpace(value); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
-
 func coalesceTime(primary, fallback time.Time) time.Time {
 	if !primary.IsZero() {
 		return primary
 	}
 	return fallback
+}
+
+// Hold the page when a provider could expose a public object whose durable
+// OpenPost receipt has not resolved its identity. Never infer authorship from text.
+func (s *Service) unresolvedPublicationOverlap(ctx context.Context, account models.SocialAccount, items []platform.NativePostItem, now time.Time) (bool, error) {
+	if len(items) == 0 || (account.Platform != "instagram" && account.Platform != "tiktok") {
+		return false, nil
+	}
+	var receipts []models.ProviderDelivery
+	err := s.db.NewSelect().Model(&receipts).Where("social_account_id = ?", account.ID).Where("external_id = '' OR provider = ?", "tiktok").Where("state IN (?)", bun.List([]string{"processing", "ambiguous", "manual_resolution", "awaiting_user", "live"})).Where("current_attempt_created_at >= ?", now.AddDate(0, 0, -30)).Scan(ctx)
+	if err != nil {
+		return false, fmt.Errorf("load unresolved publication identities: %w", err)
+	}
+	for _, receipt := range receipts {
+		if receipt.ExternalID != "" && isTikTokPublicPostID(receipt.ExternalID) {
+			continue
+		}
+		start := receipt.CurrentAttemptCreatedAt
+		if start.IsZero() {
+			start = receipt.CreatedAt
+		}
+		end := receipt.UpdatedAt
+		if receipt.State == "processing" || receipt.State == "awaiting_user" {
+			end = now
+		}
+		for _, item := range items {
+			if !item.PublishedAt.IsZero() && !item.PublishedAt.Before(start.Add(-time.Minute)) && !item.PublishedAt.After(end.Add(time.Minute)) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func isTikTokPublicPostID(value string) bool {
+	if len(value) == 0 || len(value) > 32 {
+		return false
+	}
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return true
 }

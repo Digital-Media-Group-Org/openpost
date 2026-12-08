@@ -1,6 +1,7 @@
 "use client";
 
 import { docsPath } from "@openpost/social-images";
+import { captureTelemetryEvent } from "@openpost/telemetry";
 import { CodeBlock, Pre } from "fumadocs-ui/components/codeblock";
 import { buttonVariants } from "fumadocs-ui/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "fumadocs-ui/components/ui/popover";
@@ -12,15 +13,24 @@ type CopyProps = {
   label: string;
   children?: ReactNode;
   className?: string;
+  onCopied?: () => void;
   icon?: ReactNode;
 };
 
-function DocumentationCopyButton({ getText, label, children, className, icon }: CopyProps) {
+function DocumentationCopyButton({
+  getText,
+  label,
+  children,
+  className,
+  icon,
+  onCopied,
+}: CopyProps) {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [text, setText] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const descriptionId = useId();
   useEffect(
     () => () => {
@@ -48,6 +58,7 @@ function DocumentationCopyButton({ getText, label, children, className, icon }: 
           ? navigator.clipboard.write([new ClipboardItem({ "text/plain": source })])
           : source.then((content) => navigator.clipboard.writeText(content));
       await Promise.all([source, write]);
+      onCopied?.();
       setCopied(true);
       timer.current = setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -61,13 +72,14 @@ function DocumentationCopyButton({ getText, label, children, className, icon }: 
     <Popover open={failed} onOpenChange={setFailed}>
       <PopoverTrigger asChild>
         <button
+          ref={trigger}
           type="button"
           onClick={(event) => {
             event.preventDefault();
             void copy();
           }}
           aria-disabled={busy}
-          aria-label={copied ? "Copied Text" : label}
+          aria-label={copied ? "Copied" : label}
           aria-describedby={failed ? descriptionId : undefined}
           className={`${className ?? buttonVariants({ size: "icon-xs" })} [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11`}
         >
@@ -78,6 +90,12 @@ function DocumentationCopyButton({ getText, label, children, className, icon }: 
       <PopoverContent
         className="w-[min(320px,calc(100vw-32px))] space-y-3"
         onOpenAutoFocus={(event) => event.preventDefault()}
+        // React replays a focus queued before hydration onto the trigger after the
+        // popover opens. Radix counts any focus outside, the trigger included, as
+        // leaving and then skips returning focus on Escape; the trigger is ours.
+        onInteractOutside={(event) => {
+          if (trigger.current?.contains(event.target as Node)) event.preventDefault();
+        }}
       >
         <p id={descriptionId} role="alert" className="text-sm">
           Could not copy. Select the text and copy it manually, or retry.
@@ -123,6 +141,7 @@ export function DocumentationPre({
           {allowCopy !== false && allowCopy !== "false" && (
             <DocumentationCopyButton
               label="Copy Text"
+              onCopied={() => captureTelemetryEvent("docs code copied", {})}
               getText={() => {
                 const pre = ref.current?.querySelector("pre");
                 if (!pre) throw new Error("Code is unavailable");
@@ -140,7 +159,9 @@ export function DocumentationPre({
   );
 }
 
-type HeadingProps = ComponentProps<"h1"> & { as: "h1" | "h2" | "h3" | "h4" | "h5" | "h6" };
+type HeadingProps = ComponentProps<"h1"> & {
+  as: "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
+};
 export function DocumentationHeading({ as: Heading, children, className, ...props }: HeadingProps) {
   if (!props.id)
     return (

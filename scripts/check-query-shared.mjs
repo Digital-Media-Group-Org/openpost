@@ -6,6 +6,8 @@ export const webQueryAdapterPrefix = "apps/web/src/lib/query/";
 export const mobileQueryAdapters = new Set([
   "apps/mobile/src/lib/app-bootstrap.ts",
   "apps/mobile/src/lib/query-api.ts",
+  "apps/mobile/src/lib/inbox/api.ts",
+  "apps/mobile/src/lib/mention-lookup.ts",
 ]);
 
 export function sourceFiles(directory, options = {}) {
@@ -30,8 +32,5 @@ export function lineAt(source, index) {
 }
 
 export function isQueryAdapter(repoPath) {
-  const isTest = /\.test\.[jt]sx?$/u.test(repoPath);
-  return (
-    !isTest && (repoPath.startsWith(webQueryAdapterPrefix) || mobileQueryAdapters.has(repoPath))
-  );
+  return repoPath.startsWith(webQueryAdapterPrefix) || mobileQueryAdapters.has(repoPath);
 }

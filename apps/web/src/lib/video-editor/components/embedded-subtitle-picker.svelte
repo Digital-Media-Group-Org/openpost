@@ -1,13 +1,15 @@
 <script lang="ts">
+	import { toUserMessage } from '#lib/errors.ts';
 	import { onDestroy } from 'svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { Badge } from '$lib/components/ui/badge';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import * as RadioGroup from '$lib/components/ui/radio-group';
-	import { m } from '$lib/paraglide/messages';
-	import type { MediaMetadata } from '$lib/video-editor/media/types';
-	import { resolveMediaBlob } from '$lib/video-editor/media/import.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import * as RadioGroup from '#lib/components/ui/radio-group/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { formatBytes as formatByteSize } from '#lib/byte-size.ts';
+	import type { MediaMetadata } from '@openpost/editor-shared/media';
+	import { resolveMediaBlob } from '#lib/video-editor/media/import.svelte.ts';
 	import {
 		chooseEmbeddedSubtitleTrack,
 		formatEmbeddedSubtitleTrackLabel,
@@ -15,8 +17,8 @@
 		scanEmbeddedSubtitleTracks,
 		type EmbeddedSubtitleInsertResult,
 		type EmbeddedSubtitleScanResult
-	} from '$lib/video-editor/media/embedded-subtitle-service';
-	import type { EmbeddedSubtitleTrack } from '$lib/video-editor/media/embedded-subtitles';
+	} from '#lib/video-editor/media/embedded-subtitle-service.ts';
+	import type { EmbeddedSubtitleTrack } from '#lib/video-editor/media/embedded-subtitles.ts';
 
 	let {
 		media,
@@ -58,10 +60,7 @@
 	);
 
 	function formatBytes(value: number): string {
-		if (value < 1024) return `${value} B`;
-		if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-		if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
-		return `${(value / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+		return formatByteSize(value, { base: 'iec' }) ?? '—';
 	}
 
 	function resetScan(): void {
@@ -102,7 +101,7 @@
 			pickerState = next.tracks.length > 0 ? 'ready' : 'empty';
 		} catch (error) {
 			if (version !== scanVersion || controller.signal.aborted) return;
-			errorMessage = error instanceof Error ? error.message : m.video_editor_subtitle_scan_failed();
+			errorMessage = toUserMessage(error, m.video_editor_subtitle_scan_failed());
 			pickerState = 'error';
 		} finally {
 			if (version === scanVersion) scanController = null;
@@ -150,7 +149,7 @@
 				<ProtectedIcon icon="editor-captions" class="size-4 text-[var(--video-editor-focus)]" />
 				{m.video_editor_embedded_subtitles_title()}
 			</Dialog.Title>
-			<Dialog.Description class="text-[var(--video-editor-muted)]">
+			<Dialog.Description class="sr-only">
 				{m.video_editor_embedded_subtitles_description({ name: media?.fileName ?? '' })}
 			</Dialog.Description>
 		</Dialog.Header>
@@ -193,7 +192,7 @@
 				<RadioGroup.Root
 					value={selectedTrackNumber}
 					onValueChange={(value) => (selectedTrackNumber = value)}
-					class="max-h-72 space-y-1 overflow-y-auto pr-1"
+					class="max-h-72 space-y-1 overflow-y-auto pe-1"
 					aria-label={m.video_editor_subtitle_choose_track()}
 				>
 					{#each result.tracks as track (track.trackNumber)}
@@ -237,9 +236,6 @@
 					class="mx-auto mb-2 size-5 text-[var(--video-editor-muted)]"
 				/>
 				<p class="font-medium">{m.video_editor_subtitle_no_tracks()}</p>
-				<p class="mt-1 text-[11px] text-[var(--video-editor-muted)]">
-					{m.video_editor_subtitle_no_tracks_hint()}
-				</p>
 			</div>
 		{:else if pickerState === 'error'}
 			<div class="rounded-lg border border-red-400/40 bg-red-500/10 p-3" role="alert">

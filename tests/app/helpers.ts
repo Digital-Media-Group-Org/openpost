@@ -1,5 +1,27 @@
-import type { APIRequestContext, Page } from "@playwright/test";
+import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import { expect } from "@playwright/test";
+
+export async function expectPostText(
+  editor: Locator,
+  text: string,
+  options: { timeout?: number } = {},
+) {
+  await expect
+    .poll(
+      () =>
+        editor.evaluate((element) => {
+          function read(node: Node): string {
+            if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
+            if (node instanceof HTMLBRElement)
+              return node.classList.contains("ProseMirror-trailingBreak") ? "" : "\n";
+            return Array.from(node.childNodes, read).join("");
+          }
+          return Array.from(element.children, read).join("\n");
+        }),
+      options,
+    )
+    .toBe(text);
+}
 
 export const password = "password-1234";
 
@@ -126,6 +148,13 @@ export async function authenticatePage(page: Page, token: string) {
       sameSite: "Lax",
     },
   ]);
+  // Most suites exercise the composer at `/`. Posts entry has its own coverage.
+  await page.addInitScript(() => localStorage.setItem("openpost-landing", "compose"));
+}
+
+/** The composer destination row is a labelled region of destination tabs. */
+export function composerDestinations(page: Page) {
+  return page.getByRole("region", { name: "Destinations", exact: true });
 }
 
 export async function clickComposerDeliveryAction(page: Page, name: string) {
@@ -142,21 +171,28 @@ export async function clickComposerDeliveryAction(page: Page, name: string) {
   await action.click();
 }
 
-export async function routeBrowserRegistration(page: Page, seed: string) {
-  await page.route("**/api/v1/auth/register", async (route) => {
-    await route.continue({
-      headers: {
-        ...route.request().headers(),
-        "X-Forwarded-For": registrationClientIP(seed),
-      },
-    });
-  });
+export async function openComposerPlatformSettings(page: Page): Promise<void> {
+  const toolbar = page.getByTestId("composer-variant-toolbar");
+  // With nothing else to offer, the toolbar shows Platform settings as a plain button.
+  const menu = toolbar.getByRole("button", { name: "Variant options", exact: true });
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.getByRole("menuitem", { name: "Platform settings", exact: true }).click();
+  } else {
+    await toolbar.getByRole("button", { name: "Platform settings", exact: true }).click();
+  }
 }
 
-export async function openComposerPlatformSettings(page: Page): Promise<void> {
-  await page
-    .getByTestId("composer-variant-toolbar")
-    .getByRole("button", { name: "More", exact: true })
-    .click();
-  await page.getByRole("menuitem", { name: "Platform settings", exact: true }).click();
+/** The open design's or project's name: the first menu of the editor menubar. */
+export function editorDocumentMenu(page: Page): Locator {
+  return page.getByRole("banner").locator("[data-document-menu]");
+}
+
+/** Renames the open design or project the way a person does: double-click its name, type, Enter. */
+export async function renameDocument(page: Page, name: string): Promise<void> {
+  await editorDocumentMenu(page).dblclick();
+  const field = page.getByRole("banner").getByRole("textbox");
+  await field.fill(name);
+  await field.press("Enter");
+  await expect(editorDocumentMenu(page)).toContainText(name);
 }

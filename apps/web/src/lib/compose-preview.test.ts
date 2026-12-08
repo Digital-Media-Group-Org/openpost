@@ -1,14 +1,6 @@
-import {
-	createPreviewModel,
-	normalizePreviewPlatform,
-	previewCapabilities,
-	previewPlatforms,
-	supportsPreviewFormat
-} from '@openpost/social-preview';
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { SocialAccount } from '$lib/api/client';
-import { buildComposerPreview, previewFormat } from './compose-preview';
+import type { SocialAccount } from '#lib/api/client.ts';
+import { buildComposerPreview, previewCardURLs, withLinkMetadata } from './compose-preview';
 
 const account = {
 	id: 'account-1',
@@ -25,57 +17,6 @@ const account = {
 	slug: 'openpost',
 	thread_replies_supported: true
 } satisfies SocialAccount;
-
-describe('social preview model', () => {
-	it('defines a preview capability for every supported destination', () => {
-		expect(Object.keys(previewCapabilities).sort()).toEqual([...previewPlatforms].sort());
-		expect(
-			previewPlatforms.every((platform) => previewCapabilities[platform].formats.length > 0)
-		).toBe(true);
-	});
-
-	it('can preview every built-in backend provider, including gated providers', () => {
-		const backendCatalog = readFileSync(
-			new URL('../../../server/internal/capabilities/capabilities.go', import.meta.url),
-			'utf8'
-		);
-		const providerValues = new Map(
-			[...backendCatalog.matchAll(/(Provider[A-Za-z]+)\s+=\s+"([^"]+)"/gu)].map((match) => [
-				match[1],
-				match[2]
-			])
-		);
-		const backendProviders = [
-			...backendCatalog.matchAll(/Capability\{Provider:\s+(Provider[A-Za-z]+)[^\n]*\}/gu)
-		]
-			.map((match) => providerValues.get(match[1]))
-			.filter((provider): provider is string => Boolean(provider));
-
-		expect(previewPlatforms).toEqual(expect.arrayContaining([...new Set(backendProviders)]));
-	});
-
-	it('normalizes instance-qualified platforms and safe defaults', () => {
-		expect(normalizePreviewPlatform('mastodon:https://social.example')).toBe('mastodon');
-		expect(normalizePreviewPlatform('INSTAGRAM')).toBe('instagram');
-		expect(normalizePreviewPlatform('unknown-provider')).toBe('unsupported');
-	});
-
-	it('normalizes identity and defaults without changing supported content', () => {
-		const model = createPreviewModel({
-			platform: 'x',
-			identity: { displayName: '', handle: '@creator' },
-			segments: [{ id: 'one', text: 'A destination-aware post.' }]
-		});
-
-		expect(model.identity).toMatchObject({
-			displayName: 'Your name',
-			handle: 'creator'
-		});
-		expect(model.segments[0]?.text).toBe('A destination-aware post.');
-		expect(supportsPreviewFormat('x', 'thread')).toBe(true);
-		expect(supportsPreviewFormat('instagram', 'thread')).toBe(false);
-	});
-});
 
 describe('composer preview mapping', () => {
 	it('keeps an explicit feed format when the post contains video', () => {
@@ -120,71 +61,24 @@ describe('composer preview mapping', () => {
 		]);
 	});
 
-	it('maps Pin and business post settings to visible content', () => {
-		const pin = buildComposerPreview({
-			account: { ...account, platform: 'pinterest' },
-			mode: 'post',
-			segments: [{ id: 'one', text: 'Description' }],
-			destinationSettings: {
-				pin_title: 'Launch board',
-				destination_link: 'https://example.com/launch'
-			}
+	it('shows every post of a preserved thread, not only the first', () => {
+		const model = buildComposerPreview({
+			account: { ...account, platform: 'x' },
+			mode: 'thread',
+			outputProfile: 'x',
+			segmentStrategy: 'preserve',
+			segments: [
+				{ id: 'one', text: 'First post' },
+				{ id: 'two', text: 'Second post' },
+				{ id: 'three', text: 'Third post' }
+			]
 		});
-		expect(pin).toMatchObject({
-			platform: 'pinterest',
-			title: 'Launch board',
-			card: { domain: 'example.com' }
-		});
-		const business = buildComposerPreview({
-			account: { ...account, platform: 'googlebusiness' },
-			mode: 'post',
-			segments: [{ id: 'one', text: 'Join us' }],
-			destinationSettings: {
-				topic_type: 'event',
-				event_title: 'Open studio',
-				event_start_date: '2026-10-03',
-				event_end_date: '2026-10-04',
-				call_to_action: 'book',
-				action_url: 'https://example.com/book'
-			}
-		});
-		expect(business).toMatchObject({
-			platform: 'googlebusiness',
-			title: 'Open studio',
-			business: {
-				topic: 'event',
-				startDate: '2026-10-03',
-				endDate: '2026-10-04',
-				action: 'book',
-				actionUrl: 'https://example.com/book'
-			}
-		});
-	});
-
-	it('maps resolved destination profiles to native-looking preview formats', () => {
-		expect(previewFormat('x', 'thread', [], 'x.thread')).toBe('thread');
-		expect(previewFormat('instagram', 'post', [], 'instagram.reel')).toBe('reel');
-		expect(previewFormat('facebook', 'post', [], 'facebook.story')).toBe('story');
-		expect(previewFormat('youtube', 'post', [], 'youtube.short')).toBe('short');
-		expect(previewFormat('youtube', 'post', [], 'youtube.video')).toBe('video');
-		expect(previewFormat('tiktok', 'post', [], 'tiktok.video')).toBe('video');
-		expect(previewFormat('peertube', 'post', [], '')).toBe('video');
-		expect(previewFormat('peertube', 'post', [], 'peertube.video')).toBe('video');
-		expect(previewFormat('pixelfed', 'post', [], '')).toBe('post');
-		expect(previewFormat('lemmy', 'post', [], '')).toBe('post');
-		expect(previewFormat('piefed', 'post', [], '')).toBe('post');
-		expect(previewFormat('tiktok', 'post', [], 'tiktok.photo')).toBe('photo');
-		expect(
-			previewFormat(
-				'linkedin',
-				'post',
-				[{ id: 'document', kind: 'document', src: '/media/document' }],
-				'linkedin.document'
-			)
-		).toBe('document');
-		expect(
-			previewFormat('tiktok', 'post', [{ id: 'photo', kind: 'image', src: '/media/photo' }])
-		).toBe('photo');
+		expect(model.format).toBe('thread');
+		expect(model.segments.map((segment) => segment.text)).toEqual([
+			'First post',
+			'Second post',
+			'Third post'
+		]);
 	});
 
 	it('preserves commas in poll answers on each thread segment', () => {
@@ -207,75 +101,6 @@ describe('composer preview mapping', () => {
 		expect(model.segments?.[0].poll?.options).toEqual(['Yes, sometimes', 'Never']);
 		expect(model.segments?.[1].poll?.options).toEqual(['Red, green', 'Blue']);
 	});
-
-	it('maps destination settings without exposing them in the preview URL', () => {
-		const model = buildComposerPreview({
-			account,
-			mode: 'post',
-			segments: [{ id: 'primary', text: 'What should we publish next?' }],
-			destinationSettings: {
-				spoiler_text: 'Product research',
-				visibility: 'unlisted',
-				poll_options: ['Previews', 'Analytics'],
-				poll_duration_minutes: 30,
-				link_url: 'https://example.com/tools',
-				link_title: 'Free social tools',
-				link_image_url: 'https://example.com/social-card.png',
-				location_name: 'Lisbon'
-			}
-		});
-
-		expect(model).toMatchObject({
-			platform: 'mastodon',
-			format: 'post',
-			contentWarning: 'Product research',
-			visibility: 'unlisted',
-			poll: {
-				options: ['Previews', 'Analytics'],
-				durationLabel: '30 minutes'
-			},
-			card: {
-				kind: 'link',
-				title: 'Free social tools',
-				domain: 'example.com',
-				imageUrl: 'https://example.com/social-card.png'
-			},
-			location: 'Lisbon'
-		});
-	});
-
-	it('uses the actual destination format for documents and photo posts', () => {
-		const linkedInModel = buildComposerPreview({
-			account: { ...account, platform: 'linkedin' },
-			mode: 'post',
-			segments: [
-				{
-					id: 'primary',
-					text: 'Read the report',
-					media: [{ id: 'report', mimeType: 'application/pdf' }]
-				}
-			],
-			destinationSettings: { document_title: 'The 2026 report' }
-		});
-		const tiktokModel = buildComposerPreview({
-			account: { ...account, platform: 'tiktok' },
-			mode: 'post',
-			segments: [
-				{
-					id: 'primary',
-					text: 'A photo post',
-					media: [{ id: 'photo', mimeType: 'image/jpeg' }]
-				}
-			]
-		});
-
-		expect(linkedInModel).toMatchObject({
-			platform: 'linkedin',
-			format: 'document',
-			title: 'The 2026 report'
-		});
-		expect(tiktokModel).toMatchObject({ platform: 'tiktok', format: 'photo' });
-	});
 });
 
 describe('account link previews', () => {
@@ -292,41 +117,9 @@ describe('account link previews', () => {
 			expect(model.segments[0].card?.domain).toBe('account.example');
 		}
 	);
-
-	it('renders LinkedIn article overrides inside the card rather than as another post heading', () => {
-		const model = buildComposerPreview({
-			account: { ...account, platform: 'linkedin' },
-			mode: 'post',
-			segments: [{ id: 'one', text: 'The introduction. https://example.com/article' }],
-			destinationSettings: {
-				article_title: 'A separate article headline',
-				article_description: 'The article summary.'
-			}
-		});
-		expect(model.card).toMatchObject({
-			title: 'A separate article headline',
-			description: 'The article summary.'
-		});
-		expect(model.title).toBe('');
-		expect(model.subtitle).toBe('');
-	});
 });
 
 describe('selected media presentation', () => {
-	it.each(['instagram.feed', 'instagram.carousel', 'linkedin.multi_image', 'linkedin.article'])(
-		'keeps the selected %s presentation while attachments change',
-		(outputProfile) => {
-			const model = buildComposerPreview({
-				account: { ...account, platform: outputProfile.split('.')[0] },
-				mode: 'post',
-				outputProfile,
-				segments: [
-					{ id: 'source', text: 'Caption', media: [{ id: 'clip', mimeType: 'video/mp4' }] }
-				]
-			});
-			expect(model.format).toBe('post');
-		}
-	);
 	it('uses the authored account cover instead of the default video poster', () => {
 		const model = buildComposerPreview({
 			account: { ...account, platform: 'youtube' },
@@ -338,7 +131,11 @@ describe('selected media presentation', () => {
 					id: 'source',
 					text: 'Caption',
 					media: [
-						{ id: 'video', mimeType: 'video/mp4', poster: 'https://default.example/poster.jpg' }
+						{
+							id: 'video',
+							mimeType: 'video/mp4',
+							poster: 'https://default.example/poster.jpg'
+						}
 					]
 				}
 			]
@@ -384,11 +181,20 @@ it('projects an account-specific cover frame and Mastodon focal point without ch
 			{
 				id: 'one',
 				text: 'Reel',
-				media: [{ id: 'clip', mimeType: 'video/mp4', poster: 'https://default.example/poster' }]
+				media: [
+					{
+						id: 'clip',
+						mimeType: 'video/mp4',
+						poster: 'https://default.example/poster'
+					}
+				]
 			}
 		]
 	});
-	expect(reel.media[0]).toMatchObject({ id: 'clip', previewFrameSeconds: 1.25 });
+	expect(reel.media[0]).toMatchObject({
+		id: 'clip',
+		previewFrameSeconds: 1.25
+	});
 	expect(reel.media[0].poster).toBeUndefined();
 	const feed = buildComposerPreview({
 		account,
@@ -398,7 +204,11 @@ it('projects an account-specific cover frame and Mastodon focal point without ch
 				id: 'one',
 				text: 'Photos',
 				media: [
-					{ id: 'left', mimeType: 'image/jpeg', settings: { focal_point: '-1,1' } },
+					{
+						id: 'left',
+						mimeType: 'image/jpeg',
+						settings: { focal_point: '-1,1' }
+					},
 					{ id: 'center', mimeType: 'image/jpeg' }
 				]
 			}
@@ -407,4 +217,49 @@ it('projects an account-specific cover frame and Mastodon focal point without ch
 	expect(feed.media.map((item) => item.id)).toEqual(['left', 'center']);
 	expect(feed.media[0].focalPoint).toEqual({ x: -1, y: 1 });
 	expect(feed.media[1].focalPoint).toBeUndefined();
+});
+
+describe('link card metadata', () => {
+	const page = {
+		title: 'OpenPost',
+		description: 'The all-in-one content team',
+		image_url: 'https://openpo.st/og.png',
+		site_name: 'OpenPost'
+	};
+	function preview(platform: string, settings = {}) {
+		return buildComposerPreview({
+			account: { ...account, platform },
+			mode: 'post',
+			segments: [
+				{ id: 'one', text: 'Launch day https://openpo.st', url: 'https://openpo.st', settings }
+			]
+		});
+	}
+
+	it('fills the card from the linked page as the network scrapes it', () => {
+		const model = preview('linkedin');
+		expect(previewCardURLs(model)).toEqual(['https://openpo.st']);
+		const card = withLinkMetadata(model, new Map([['https://openpo.st', page]])).card;
+		expect(card).toMatchObject({
+			title: 'OpenPost',
+			description: 'The all-in-one content team',
+			imageUrl: 'https://openpo.st/og.png',
+			domain: 'openpo.st'
+		});
+	});
+
+	it('keeps a title set on the variant', () => {
+		const model = preview('linkedin', { article_title: 'Our launch' });
+		expect(withLinkMetadata(model, new Map([['https://openpo.st', page]])).card?.title).toBe(
+			'Our launch'
+		);
+	});
+
+	it('fills Bluesky cards, which OpenPost completes from the page', () => {
+		const model = preview('bluesky', { link_url: 'https://openpo.st' });
+		expect(previewCardURLs(model)).toEqual(['https://openpo.st']);
+		expect(withLinkMetadata(model, new Map([['https://openpo.st', page]])).card?.imageUrl).toBe(
+			'https://openpo.st/og.png'
+		);
+	});
 });

@@ -1,5 +1,5 @@
 import { recordingExtension } from './record-mime';
-import { createLogger } from '../workspace-fs/logger';
+import { createLogger } from '@openpost/editor-shared/workspace';
 import { openScratchWriter, type ScratchWriter } from './scratch-writer';
 
 const logger = createLogger('RecorderScratch');
@@ -521,10 +521,4 @@ export async function discardScratchById(id: string): Promise<void> {
 		}
 	}
 	// Memory fallback ids are not persisted, nothing to delete on disk
-}
-
-export function isOpfsAvailable(): boolean {
-	const storage = globalThis.navigator?.storage;
-	// oxlint-disable-next-line anti-slop/no-runtime-typeof -- capability probe at the browser boundary
-	return typeof storage?.getDirectory === 'function';
 }

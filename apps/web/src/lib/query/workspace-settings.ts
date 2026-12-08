@@ -1,18 +1,17 @@
+import { m } from '#lib/paraglide/messages.js';
 import type { QueryClient } from '@tanstack/query-core';
 import { openPostWorkspaceKey, type WorkspaceSettingsQueryAPI } from '@openpost/query-catalog';
-import { client } from '$lib/api/client';
+import { client } from '#lib/api/client.ts';
 import { queryGET } from './transport';
 
 type QueryTransport = Pick<typeof client, 'GET'>;
 
-export function createWorkspaceSettingsQueryAPI(
-	transport: QueryTransport
-): WorkspaceSettingsQueryAPI {
+function createWorkspaceSettingsQueryAPI(transport: QueryTransport): WorkspaceSettingsQueryAPI {
 	return {
 		async getWorkspaceTeam(workspaceId, signal) {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Unable to load Workspace team',
+				fallback: m.settings_team_load_failed(),
 				request: (requestSignal) =>
 					transport.GET('/workspaces/{id}/team', {
 						params: { path: { id: workspaceId } },
@@ -24,7 +23,7 @@ export function createWorkspaceSettingsQueryAPI(
 		async listWorkspaceAccessAudit(workspaceId, limit, signal) {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Unable to load Workspace access history',
+				fallback: m.load_failed_workspace_access(),
 				request: (requestSignal) =>
 					transport.GET('/workspaces/{id}/access-audit', {
 						params: { path: { id: workspaceId }, query: { limit } },
@@ -36,7 +35,7 @@ export function createWorkspaceSettingsQueryAPI(
 		async getWorkspaceSetup(workspaceId, signal) {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Unable to load Workspace setup',
+				fallback: m.load_failed_workspace_setup(),
 				request: (requestSignal) =>
 					transport.GET('/workspaces/{id}/setup', {
 						params: { path: { id: workspaceId } },
@@ -48,9 +47,21 @@ export function createWorkspaceSettingsQueryAPI(
 		async getWorkspaceSettings(workspaceId, signal) {
 			const { data } = await queryGET({
 				signal,
-				fallback: 'Unable to load Workspace settings',
+				fallback: m.workspace_settings_load_failed(),
 				request: (requestSignal) =>
 					transport.GET('/workspaces/{id}/settings', {
+						params: { path: { id: workspaceId } },
+						signal: requestSignal
+					})
+			});
+			return data;
+		},
+		async getWorkspaceDeletionPreview(workspaceId, signal) {
+			const { data } = await queryGET({
+				signal,
+				fallback: m.workspace_delete_preview_failed(),
+				request: (requestSignal) =>
+					transport.GET('/workspaces/{id}/deletion-preview', {
 						params: { path: { id: workspaceId } },
 						signal: requestSignal
 					})

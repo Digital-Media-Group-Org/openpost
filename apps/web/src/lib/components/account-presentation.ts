@@ -1,10 +1,14 @@
-import type { ProviderInfo, SocialAccount } from '$lib/api/client';
-import { m } from '$lib/paraglide/messages';
+import type { ProviderInfo, SocialAccount } from '#lib/api/client.ts';
+import { m } from '#lib/paraglide/messages.js';
 import {
 	presentProviderReadiness,
 	type ProviderReadinessPresentation
-} from '$lib/provider-readiness';
-import { formatAccountPlatformLabel, formatSocialAccountName, getPlatformName } from '$lib/utils';
+} from '#lib/provider-readiness.ts';
+import {
+	formatAccountPlatformLabel,
+	formatSocialAccountName,
+	getPlatformName
+} from '#lib/utils.ts';
 
 export type ProviderEntry = ProviderInfo;
 
@@ -13,7 +17,11 @@ export function isConnectorProvider(provider: ProviderEntry): boolean {
 }
 
 export function accountDisplayName(account: SocialAccount): string {
-	const displayName = formatSocialAccountName(account.account_username, account.platform);
+	const displayName = formatSocialAccountName(
+		account.account_username,
+		account.platform,
+		account.alias
+	);
 	if (displayName) return displayName;
 	if (account.instance_url) return account.instance_url.replace('https://', '');
 	return account.account_id || account.platform;
@@ -99,6 +107,8 @@ export function providerDescription(provider: ProviderEntry): string {
 			return m.accounts_provider_lemmy();
 		case 'piefed':
 			return m.accounts_provider_piefed();
+		case 'devnull':
+			return m.accounts_provider_devnull();
 		case 'tiktok':
 			return m.accounts_provider_tiktok();
 		default:

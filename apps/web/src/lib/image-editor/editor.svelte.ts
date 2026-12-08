@@ -1,8 +1,8 @@
 import { getContext, setContext } from 'svelte';
 import { SvelteSet } from 'svelte/reactivity';
 import { current, enablePatches, Immer, isDraft } from 'immer';
-import { m } from '$lib/paraglide/messages';
-import type { CurveChannel } from '$lib/editor-color-grade/curves';
+import { m } from '#lib/paraglide/messages.js';
+import type { CurveChannel } from '#lib/editor-color-grade/curves.ts';
 import {
 	blankImageEditorPage,
 	cloneImageEditorLayer,
@@ -15,6 +15,7 @@ import {
 	imageEditorLayerRenderOrder
 } from './document';
 import { defaultLayerEffects, defaultTextCurve, imageEditorMaskRadiusLimit } from './effects';
+import { applyImageEditorBrand } from './brand-apply';
 import { imageEditorPageDimensions } from './page-dimensions';
 import { IMAGE_EDITOR_SCHEMA_VERSION } from './types';
 import {
@@ -28,10 +29,11 @@ import {
 	transformImageEditorCollectiveMember,
 	type ImageEditorCollectiveTransformKey
 } from './collective-transform';
-import { ImageEditorHistory } from './history';
+import { EditorHistory } from '#lib/editor-history.ts';
 import { scaleImageEditorText } from './resize';
 import { editTextWithRuns, styleTextRange, type ImageEditorTextEdit } from './text-runs';
 import {
+	rasterPlanIsCurrent,
 	rasterResultLayer,
 	type ImageEditorRasterPlan,
 	type ImageEditorRasterBounds
@@ -83,7 +85,7 @@ import {
 	type EditorColorWheels,
 	type EditorColorCurves,
 	defaultEditorColorWheels
-} from '$lib/editor-color-grade/model';
+} from '#lib/editor-color-grade/model.ts';
 
 const IMAGE_EDITOR_CONTEXT = Symbol('openpost-image-editor-editor');
 const DEFAULT_TEXT_COLOR = '#1c1917';
@@ -129,7 +131,8 @@ interface PageColorGradeGesture {
 
 function layerIsEffectivelyLocked(
 	layer: ImageEditorLayer,
-	layers: readonly ImageEditorLayer[]
+	layers: readonly ImageEditorLayer[],
+	layerByID?: ReadonlyMap<string, ImageEditorLayer>
 ): boolean {
 	let current: ImageEditorLayer | undefined = layer;
 	const visited = new Set<string>();
@@ -137,7 +140,9 @@ function layerIsEffectivelyLocked(
 		if (current.locked) return true;
 		if (!current.parent_id || visited.has(current.parent_id)) break;
 		visited.add(current.parent_id);
-		current = layers.find((candidate) => candidate.id === current?.parent_id);
+		current = layerByID
+			? layerByID.get(current.parent_id)
+			: layers.find((candidate) => candidate.id === current?.parent_id);
 	}
 	return false;
 }
@@ -150,9 +155,16 @@ function previewImageLayers(
 	let changed = false;
 	const pages = document.pages.map((page) => {
 		let pageChanged = false;
+		let layerByID: Map<string, ImageEditorLayer> | undefined;
 		const layers = page.layers.map((layer) => {
-			if (!layerIDs.has(layer.id) || layerIsEffectivelyLocked(layer, page.layers) || !layer.image)
-				return layer;
+			if (!layerIDs.has(layer.id) || !layer.image) return layer;
+			if (layer.parent_id && !layerByID) {
+				layerByID = new Map();
+				for (const candidate of page.layers) {
+					if (!layerByID.has(candidate.id)) layerByID.set(candidate.id, candidate);
+				}
+			}
+			if (layerIsEffectivelyLocked(layer, page.layers, layerByID)) return layer;
 			pageChanged = true;
 			return update(layer);
 		});
@@ -225,6 +237,10 @@ export class ImageEditorController {
 	workspaceID = $state('');
 	revision = $state(0);
 	canEdit = $state(false);
+	animationTimeMs = $state(0);
+	animationFrameOverrides = $state.raw<Record<string, number>>({});
+	/** A text layer the canvas should open for inline typing; the canvas consumes it. */
+	textEditRequest = $state.raw<{ id: string } | null>(null);
 	document = $state.raw<ImageEditorDocument | null>(null);
 	private pageID = $state('');
 	private layerIDs = $state.raw<string[]>([]);
@@ -232,7 +248,11 @@ export class ImageEditorController {
 		return this.pageID;
 	}
 	set activePageID(value: string) {
-		if (value !== this.pageID) this.textRange = null;
+		if (value !== this.pageID) {
+			this.textRange = null;
+			this.animationTimeMs = 0;
+			this.animationFrameOverrides = {};
+		}
 		this.pageID = value;
 	}
 	get selectedLayerIDs(): string[] {
@@ -256,7 +276,7 @@ export class ImageEditorController {
 	selectionMode = $state<ImageEditorSelectionMode>('replace');
 	magicSelectTolerance = $state(32);
 	magicSelectContiguous = $state(true);
-	sampleAllLayers = $state(false);
+	sampleAllLayers = $state(true);
 	eyedropperTarget = $state<ImageEditorColorTarget>('foreground');
 	pixelSelection = $state.raw<ImageEditorPixelSelection | null>(null);
 	floatingPixelSelection = $state.raw<FloatingPixelSelectionState | null>(null);
@@ -280,15 +300,23 @@ export class ImageEditorController {
 	panX = $state(0);
 	panY = $state(0);
 	snappingEnabled = $state(true);
-	showRulers = $state(true);
+	showRulers = $state(false);
 	showGuides = $state(true);
 	showGrid = $state(false);
 	snapToGrid = $state(false);
 	gridSize = $state(50);
 	leftPanel = $state<'media' | null>('media');
-	backgroundImagePickerActive = $state(false);
+	#backgroundImagePickerActive = $state(false);
+	backgroundImagePickerRevision = 0;
+	get backgroundImagePickerActive(): boolean {
+		return this.#backgroundImagePickerActive;
+	}
+	set backgroundImagePickerActive(active: boolean) {
+		if (active === this.#backgroundImagePickerActive) return;
+		this.#backgroundImagePickerActive = active;
+		this.backgroundImagePickerRevision += 1;
+	}
 	rightPanelVisible = $state(true);
-	layersPanelOpen = $state(false);
 	pagesExpanded = $state(true);
 	colorScopeSample = $state.raw<{
 		itemId: string;
@@ -305,7 +333,7 @@ export class ImageEditorController {
 	brandKit = $state.raw<ImageEditorBrandKit | null>(null);
 	recentColors = $state.raw<string[]>([]);
 	mediaLibraryRevision = $state(0);
-	private history = new ImageEditorHistory<ImageEditorDocument, ImageEditorHistoryContext>(
+	private history = new EditorHistory<ImageEditorDocument, ImageEditorHistoryContext>(
 		cloneImageEditorDocument
 	);
 	private historyRevision = $state(0);
@@ -421,6 +449,8 @@ export class ImageEditorController {
 	}
 
 	load(response: ImageEditorDocumentResponse): void {
+		this.animationTimeMs = 0;
+		this.animationFrameOverrides = {};
 		this.imageAdjustmentGesture = null;
 		this.pageColorGradeGesture = null;
 		this.colorPreviewActive = false;
@@ -1250,22 +1280,37 @@ export class ImageEditorController {
 		this.selectionAnchorID = this.selectedLayerIDs.at(-1) ?? '';
 	}
 
-	addText(content: string = m.image_editor_new_text()): void {
-		if (!this.document) return;
+	/**
+	 * Adds a text layer and returns its ID. `at` places the text box's top-start corner at a
+	 * page point (the Text tool's click); `color` overrides the default when the caller sampled
+	 * the pixels under the insertion point.
+	 */
+	addText(
+		content: string = m.image_editor_new_text(),
+		options: { at?: SelectionPoint; color?: string; edit?: boolean } = {}
+	): string {
+		if (!this.document) return '';
 		const overImage = this.textAppearance?.() === 'over-image';
+		const page = this.activePageDimensions;
+		const width = Math.min(600, page.width * 0.7);
+		const height = Math.max(96, page.height * 0.12);
+		const fontSize = Math.max(32, Math.round(page.width / 12));
+		const at = options.at
+			? {
+					x: Math.max(0, Math.min(page.width - width, options.at.x)),
+					// Put the first line's middle under the pointer, like a text caret.
+					y: Math.max(0, Math.min(page.height - height, options.at.y - fontSize * 0.55))
+				}
+			: { x: page.width * 0.15, y: page.height * 0.42 };
+		const color = options.color ?? (overImage ? '#ffffff' : DEFAULT_TEXT_COLOR);
 		const layer: ImageEditorLayer = {
 			id: imageEditorID('layer'),
 			type: 'text',
-			name: content,
+			name: imageEditorTextLayerName(content) || content,
 			visible: true,
 			locked: false,
 			opacity: 1,
-			transform: defaultTransform(
-				Math.min(600, this.activePageDimensions.width * 0.7),
-				Math.max(96, this.activePageDimensions.height * 0.12),
-				this.activePageDimensions.width * 0.15,
-				this.activePageDimensions.height * 0.42
-			),
+			transform: defaultTransform(width, height, at.x, at.y),
 			text: {
 				text: content,
 				font_family: 'Geist Variable',
@@ -1274,10 +1319,10 @@ export class ImageEditorController {
 				underline: false,
 				strike: false,
 				wrap: 'word',
-				font_size: Math.max(32, Math.round(this.activePageDimensions.width / 12)),
-				color: overImage ? '#ffffff' : DEFAULT_TEXT_COLOR,
-				highlight_color: overImage ? DEFAULT_TEXT_COLOR : undefined,
-				align: 'center',
+				font_size: fontSize,
+				color,
+				highlight_color: overImage && !options.color ? DEFAULT_TEXT_COLOR : undefined,
+				align: options.at ? 'left' : 'center',
 				line_height: 1.1,
 				letter_spacing: 0,
 				stroke_width: 0,
@@ -1287,10 +1332,22 @@ export class ImageEditorController {
 			effects: defaultLayerEffects()
 		};
 		this.addLayer(layer);
+		if (options.edit) this.requestTextEditing(layer.id);
+		return layer.id;
+	}
+
+	requestTextEditing(id: string): void {
+		const layer = this.activePage?.layers.find((candidate) => candidate.id === id);
+		if (layer?.type !== 'text' || this.isLayerLocked(id) || !this.canEdit) return;
+		this.textEditRequest = { id };
 	}
 
 	addShape(kind: NonNullable<ImageEditorLayer['shape']>['kind'] = 'rectangle'): void {
 		if (!this.document) return;
+		// New shapes start in the workspace's first brand color when a brand kit exists.
+		const brandFill = this.brandKit?.colors.find((color) =>
+			/^#[0-9a-f]{6}$/i.test(color.value)
+		)?.value;
 		const size = Math.min(this.activePageDimensions.width, this.activePageDimensions.height) * 0.28;
 		const layer: ImageEditorLayer = {
 			id: imageEditorID('layer'),
@@ -1314,8 +1371,8 @@ export class ImageEditorController {
 			),
 			shape: {
 				kind,
-				fill: '#f97316',
-				stroke: '#c2410c',
+				fill: brandFill ?? '#f97316',
+				stroke: kind === 'line' && brandFill ? brandFill : '#c2410c',
 				stroke_width: kind === 'line' ? 4 : 0,
 				radius: kind === 'rounded_rectangle' ? 32 : 0
 			},
@@ -1358,16 +1415,35 @@ export class ImageEditorController {
 		this.mutate(`Add ${name}`, (document) => {
 			const page = document.pages.find((item) => item.id === this.activePageID);
 			if (!page) return;
-			const selectedIndex = selectedID
-				? page.layers.findIndex((candidate) => candidate.id === selectedID)
-				: -1;
-			page.layers.splice(selectedIndex >= 0 ? selectedIndex + 1 : page.layers.length, 0, layer);
+			this.insertLayerAboveSelected(page, layer, selectedID);
 		});
 		this.selectedLayerIDs = [layer.id];
+		this.selectionAnchorID = layer.id;
 	}
 
-	addPencilStroke(points: SelectionPoint[]): void {
-		if (!this.document || points.length === 0) return;
+	private insertLayerAboveSelected(
+		page: ImageEditorPage,
+		layer: ImageEditorLayer,
+		selectedID: string | undefined
+	): void {
+		page.layers = imageEditorLayerRenderOrder(page.layers);
+		let anchor = selectedID
+			? page.layers.find((candidate) => candidate.id === selectedID)
+			: undefined;
+		const visited = new Set<string>();
+		while (anchor?.parent_id && !visited.has(anchor.id)) {
+			visited.add(anchor.id);
+			const parent = page.layers.find((candidate) => candidate.id === anchor?.parent_id);
+			if (!parent) break;
+			anchor = parent;
+		}
+		const selectedIndex = anchor ? page.layers.indexOf(anchor) : -1;
+		page.layers.splice(selectedIndex >= 0 ? selectedIndex + 1 : page.layers.length, 0, layer);
+	}
+
+	/** Returns false when the stroke left nothing, for example outside the pixel selection. */
+	addPencilStroke(points: SelectionPoint[]): boolean {
+		if (!this.document || points.length === 0) return false;
 		const samples = smoothSelectionPoints(
 			points.map((point) => ({
 				...point,
@@ -1382,7 +1458,7 @@ export class ImageEditorController {
 			this.pencilSize,
 			this.pencilRoughness
 		);
-		if (!stroke) return;
+		if (!stroke) return false;
 		if (this.pixelSelection) {
 			for (let y = 0; y < stroke.height; y++) {
 				for (let x = 0; x < stroke.width; x++) {
@@ -1396,7 +1472,9 @@ export class ImageEditorController {
 				}
 			}
 		}
+		if (!stroke.data.some(Boolean)) return false;
 		this.addPaintRegion(stroke, m.image_editor_pencil());
+		return true;
 	}
 
 	addEraseStroke(
@@ -1623,12 +1701,10 @@ export class ImageEditorController {
 		this.mutate(`Add ${name}`, (document) => {
 			const page = document.pages.find((item) => item.id === this.activePageID);
 			if (!page) return;
-			const selectedIndex = selectedID
-				? page.layers.findIndex((candidate) => candidate.id === selectedID)
-				: -1;
-			page.layers.splice(selectedIndex >= 0 ? selectedIndex + 1 : page.layers.length, 0, layer);
+			this.insertLayerAboveSelected(page, layer, selectedID);
 		});
 		this.selectedLayerIDs = [layer.id];
+		this.selectionAnchorID = layer.id;
 	}
 
 	commitRasterOperation(
@@ -1640,7 +1716,8 @@ export class ImageEditorController {
 		if (
 			!this.canEdit ||
 			!mediaID ||
-			this.document !== plan.sourceDocument ||
+			(plan.designID !== undefined && plan.designID !== this.id) ||
+			!rasterPlanIsCurrent(plan, this.document) ||
 			this.activePageID !== plan.pageID ||
 			this.floatingPixelSelection ||
 			this.colorPreviewActive
@@ -1671,7 +1748,13 @@ export class ImageEditorController {
 	}
 
 	addImage(
-		media: { id: string; width?: number; height?: number; name?: string },
+		media: {
+			id: string;
+			width?: number;
+			height?: number;
+			name?: string;
+			animation?: import('./types').ImageEditorAnimation;
+		},
 		center?: SelectionPoint,
 		pageID = this.activePageID
 	): void {
@@ -1679,14 +1762,30 @@ export class ImageEditorController {
 		const hasIntrinsicSize = Boolean(media.width && media.height);
 		const sourceWidth = hasIntrinsicSize ? media.width! : 1;
 		const sourceHeight = hasIntrinsicSize ? media.height! : 1;
-		const maxWidth = this.activePageDimensions.width * 0.72;
-		const maxHeight = this.activePageDimensions.height * 0.72;
-		const { width, height } = hasIntrinsicSize
-			? fitImageSize(sourceWidth, sourceHeight, maxWidth, maxHeight)
-			: {
-					width: Math.min(320, maxWidth),
-					height: Math.min(320, maxHeight)
-				};
+		const page = this.activePageDimensions;
+		const maxWidth = page.width * 0.72;
+		const maxHeight = page.height * 0.72;
+		const targetPage = this.document.pages.find((candidate) => candidate.id === pageID);
+		// A large photo dropped on an empty page becomes the full-bleed background; small
+		// images such as logos arrive at a quarter of the page width instead of covering it.
+		const fillsPage =
+			hasIntrinsicSize &&
+			!center &&
+			targetPage?.layers.length === 0 &&
+			sourceWidth >= page.width * 0.5 &&
+			sourceHeight >= page.height * 0.5;
+		const small =
+			hasIntrinsicSize && sourceWidth < page.width * 0.5 && sourceHeight < page.height * 0.5;
+		const { width, height } = fillsPage
+			? { width: page.width, height: page.height }
+			: small
+				? fitImageSize(sourceWidth, sourceHeight, page.width * 0.25, maxHeight)
+				: hasIntrinsicSize
+					? fitImageSize(sourceWidth, sourceHeight, maxWidth, maxHeight)
+					: {
+							width: Math.min(320, maxWidth),
+							height: Math.min(320, maxHeight)
+						};
 		const layer: ImageEditorLayer = {
 			id: imageEditorID('layer'),
 			type: 'image',
@@ -1714,10 +1813,11 @@ export class ImageEditorController {
 			),
 			image: {
 				media_id: media.id,
+				animation: media.animation,
 				source_width: sourceWidth,
 				source_height: sourceHeight,
 				intrinsic_pending: !hasIntrinsicSize,
-				fit: 'stretch',
+				fit: 'cover',
 				crop: { x: 0, y: 0, width: 1, height: 1 },
 				adjustments: defaultImageAdjustments(),
 				color_grade_version: IMAGE_COLOR_GRADE_VERSION
@@ -1745,6 +1845,59 @@ export class ImageEditorController {
 			image: { media_id: mediaID, fit: 'cover' }
 		});
 		this.backgroundImagePickerActive = false;
+	}
+
+	/** Makes the selected images cover the whole page without distortion. */
+	fillPageWithSelectedImages(): void {
+		const page = this.activePageDimensions;
+		const ids = new Set(
+			this.selectedLayers
+				.filter((layer) => layer.type === 'image' && !this.isLayerLocked(layer.id))
+				.map((layer) => layer.id)
+		);
+		if (ids.size === 0) return;
+		this.mutate(m.image_editor_fill_page(), (document) => {
+			const activePage = document.pages.find((item) => item.id === this.activePageID);
+			for (const layer of activePage?.layers ?? []) {
+				if (!ids.has(layer.id) || !layer.image) continue;
+				layer.transform = {
+					...layer.transform,
+					x: 0,
+					y: 0,
+					width: page.width,
+					height: page.height,
+					rotation: 0
+				};
+				layer.image = { ...layer.image, fit: 'cover' };
+			}
+		});
+	}
+
+	reorderSelected(direction: 'front' | 'forward' | 'backward' | 'back'): void {
+		const page = this.activePage;
+		if (!page) return;
+		const ids = this.selectedLayerIDs.filter((id) => !this.isLayerLocked(id));
+		// Move the layer nearest the destination first so a multi-selection keeps its order.
+		const order = new Map(page.layers.map((layer, index) => [layer.id, index]));
+		ids.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
+		if (direction === 'front' || direction === 'forward') ids.reverse();
+		for (const id of ids) this.reorderLayer(id, direction);
+	}
+
+	toggleSelectedLayers(property: 'visible' | 'locked'): void {
+		const layers = this.selectedLayers;
+		if (layers.length === 0) return;
+		const next =
+			property === 'visible'
+				? !layers.every((layer) => layer.visible)
+				: !layers.every((layer) => layer.locked);
+		const ids = new Set(layers.map((layer) => layer.id));
+		this.mutate('Change layer', (document) => {
+			const page = document.pages.find((item) => item.id === this.activePageID);
+			for (const layer of page?.layers ?? []) {
+				if (ids.has(layer.id)) layer[property] = next;
+			}
+		});
 	}
 
 	resolveImageDimensions(id: string, sourceWidth: number, sourceHeight: number): void {
@@ -1782,7 +1935,10 @@ export class ImageEditorController {
 			const page = document.pages.find((item) => item.id === pageID);
 			page?.layers.push(layer);
 		});
-		if (pageID === this.activePageID) this.selectedLayerIDs = [layer.id];
+		if (pageID === this.activePageID) {
+			this.selectedLayerIDs = [layer.id];
+			this.selectionAnchorID = layer.id;
+		}
 	}
 
 	isLayerLocked(id: string): boolean {
@@ -1839,7 +1995,10 @@ export class ImageEditorController {
 		const layer = this.activePage?.layers.find((item) => item.id === id);
 		if (!layer?.text || this.isLayerLocked(id)) return layer?.text;
 		const next = editTextWithRuns(layer.text, text, edit);
-		this.updateLayer(id, { text: next }, `text:${id}`);
+		// Text layers follow their first words until someone renames them, as in Figma and Canva.
+		const followsText = layer.name === imageEditorTextLayerName(layer.text.text);
+		const name = followsText ? imageEditorTextLayerName(next.text) || layer.name : layer.name;
+		this.updateLayer(id, name === layer.name ? { text: next } : { text: next, name }, `text:${id}`);
 		return next;
 	}
 
@@ -2049,6 +2208,27 @@ export class ImageEditorController {
 		].find((layer) => !this.isLayerLocked(layer.id) && layer.visible);
 		this.selectedLayerIDs = candidate ? [candidate.id] : [];
 		this.selectionAnchorID = candidate?.id ?? '';
+	}
+
+	/** Inserts a copy of an image layer showing `mediaID`, in place, directly above it. */
+	addCutoutAbove(layerID: string, mediaID: string): string | undefined {
+		const source = this.activePage?.layers.find((layer) => layer.id === layerID);
+		if (!source?.image) return undefined;
+		const cutout: ImageEditorLayer = {
+			...structuredClone(source),
+			id: imageEditorID('layer'),
+			name: m.image_editor_layer_cutout_name({ name: source.name }),
+			image: { ...structuredClone(source.image), media_id: mediaID }
+		};
+		this.mutate('Cut out subject', (document) => {
+			const page = document.pages.find((item) => item.id === this.activePageID);
+			if (!page) return;
+			const index = page.layers.findIndex((layer) => layer.id === layerID);
+			page.layers.splice(index >= 0 ? index + 1 : page.layers.length, 0, cutout);
+		});
+		this.selectedLayerIDs = [cutout.id];
+		this.selectionAnchorID = cutout.id;
+		return cutout.id;
 	}
 
 	duplicateSelected(): void {
@@ -2311,13 +2491,17 @@ export class ImageEditorController {
 		});
 	}
 
+	/** Aligns two or more layers to their shared bounds, or one layer to the page. */
 	alignSelected(alignment: 'left' | 'center_x' | 'right' | 'top' | 'center_y' | 'bottom'): void {
 		if (
-			this.selectedLayers.length < 2 ||
+			this.selectedLayers.length < 1 ||
 			this.selectedLayers.some((layer) => this.isLayerLocked(layer.id))
 		)
 			return;
-		const bounds = this.selectionBounds();
+		const bounds =
+			this.selectedLayers.length === 1
+				? { x: 0, y: 0, ...this.activePageDimensions }
+				: this.selectionBounds();
 		const ids = new SvelteSet(this.selectedLayerIDs);
 		this.mutate('Align layers', (document) => {
 			const page = document.pages.find((item) => item.id === this.activePageID);
@@ -2446,8 +2630,56 @@ export class ImageEditorController {
 		this.panY = 0;
 	}
 
+	/** Distinct solid colors used in the design (text, shapes, page fills), most used first. */
+	get documentColors(): string[] {
+		const counts = new Map<string, number>();
+		const add = (color: string | undefined) => {
+			if (!color || !/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(color)) return;
+			if (color.length === 9 && color.slice(7).toLowerCase() !== 'ff') return;
+			const key = color.slice(0, 7).toLowerCase();
+			counts.set(key, (counts.get(key) ?? 0) + 1);
+		};
+		for (const page of this.document?.pages ?? []) {
+			if (page.background?.type === 'solid' || !page.background) add(page.background_color);
+			for (const stop of page.background?.gradient?.stops ?? []) add(stop.color);
+			for (const layer of page.layers) {
+				add(layer.text?.color);
+				for (const run of layer.text?.runs ?? []) add(run.color);
+				add(layer.shape?.fill);
+				if (layer.shape?.stroke_width) add(layer.shape.stroke);
+			}
+		}
+		return [...counts.entries()]
+			.sort((left, right) => right[1] - left[1])
+			.slice(0, 12)
+			.map(([color]) => color);
+	}
+
 	setBrandKit(brandKit: ImageEditorBrandKit | null): void {
 		this.brandKit = brandKit;
+	}
+
+	/** Recolors and re-fonts the design from the brand kit as one undoable step. Returns the change count. */
+	applyBrand(
+		scope: 'all' | 'page' = 'all',
+		paletteOverride?: Parameters<typeof applyImageEditorBrand>[4]
+	): number {
+		const kit = this.brandKit;
+		if (!kit || !this.document) return 0;
+		const pageIDs = new Set(
+			scope === 'all' ? this.document.pages.map((page) => page.id) : [this.activePageID]
+		);
+		let changes = 0;
+		this.mutate(m.image_editor_apply_brand(), (document) => {
+			changes = applyImageEditorBrand(
+				document,
+				kit,
+				pageIDs,
+				(layer, page) => layerIsEffectivelyLocked(layer, page.layers),
+				paletteOverride
+			);
+		});
+		return changes;
 	}
 
 	applyBrandTextStyle(style: ImageEditorBrandTextStyle): ImageEditorPartialApplicationResult {
@@ -2765,6 +2997,18 @@ function boundsForLayers(layers: ImageEditorLayer[]): ImageEditorLayerBounds {
 	const right = Math.max(...layers.map((layer) => layer.transform.x + layer.transform.width));
 	const bottom = Math.max(...layers.map((layer) => layer.transform.y + layer.transform.height));
 	return { x, y, width: right - x, height: bottom - y };
+}
+
+/** A text layer's automatic name: its first line, trimmed to a readable length. */
+export function imageEditorTextLayerName(text: string): string {
+	const line =
+		text
+			.split('\n')
+			.find((candidate) => candidate.trim())
+			?.trim() ?? '';
+	const words = line.replace(/\s+/g, ' ');
+	const graphemes = Array.from(words);
+	return graphemes.length > 40 ? `${graphemes.slice(0, 39).join('').trimEnd()}…` : words;
 }
 
 function fitImageSize(

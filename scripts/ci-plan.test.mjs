@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import { planCI } from "./ci-plan.mjs";
 import { readReleaseSurfaceManifest } from "./release-surfaces.mjs";
@@ -110,6 +113,68 @@ test("changed files route to their CI paths", () => {
       on: ["npm"],
       off: [],
     },
+    {
+      name: "changelog entries do not force the complete matrix",
+      files: ["changes/476.md"],
+      on: [],
+      off: [
+        "application",
+        "backend",
+        "frontend",
+        "marketing",
+        "documentation",
+        "cli",
+        "n8n",
+        "npm",
+        "security",
+        "image",
+        "android",
+      ],
+    },
+    {
+      name: "repository script tests stay in the repository test job",
+      files: [
+        "scripts/release-watch.test.mjs",
+        "scripts/oxlint/anti-slop/shared/type-references.test.ts",
+      ],
+      on: [],
+      off: [
+        "application",
+        "backend",
+        "frontend",
+        "marketing",
+        "documentation",
+        "cli",
+        "n8n",
+        "npm",
+        "security",
+        "image",
+        "android",
+      ],
+    },
+    {
+      name: "package-owned script tests still select their package",
+      files: ["scripts/n8n-package-release.test.mjs"],
+      on: ["n8n"],
+      off: ["application", "frontend", "image"],
+    },
+    {
+      name: "a changelog entry beside a documentation change stays on the documentation path",
+      files: ["apps/docs/content/docs/guides/publishing.mdx", "changes/476.md"],
+      on: ["documentation"],
+      off: [
+        "application",
+        "backend",
+        "frontend",
+        "marketing",
+        "cli",
+        "n8n",
+        "npm",
+        "security",
+        "image",
+        "android",
+      ],
+    },
   ];
   for (const { name, files, on, off } of cases) {
     const plan = planCI(files, manifest);
@@ -118,13 +183,37 @@ test("changed files route to their CI paths", () => {
   }
 });
 
-test("delivery changes fail closed to the complete matrix", () => {
+test("delivery changes run core gates without rebuilding unchanged Android", () => {
   const plan = planCI([".github/workflows/ci.yml"], manifest);
-  assert.ok(
-    Object.entries(plan)
-      .filter(([name]) => name !== "cache_contract")
-      .every(([, enabled]) => enabled),
-  );
+  assert.deepEqual(plan, {
+    application: true,
+    backend: true,
+    frontend: true,
+    marketing: true,
+    documentation: true,
+    cli: true,
+    n8n: true,
+    npm: true,
+    security: true,
+    image: true,
+    android: false,
+    cache_contract: false,
+  });
+});
+
+test("Android build inputs select packaging", () => {
+  for (const file of [
+    "bunfig.toml",
+    "apps/mobile/bun.lock",
+    "apps/mobile/plugins/example.js",
+    "scripts/mobile-release.mjs",
+    "apps/web/openapi.json",
+  ]) {
+    assert.equal(planCI([file], manifest).android, true, file);
+  }
+  for (const file of [".github/workflows/ci.yml", "bun.lock", "package.json"])
+    assert.equal(planCI([file], manifest, { release: true }).android, false);
+  assert.equal(planCI([], manifest, { full: true }).android, true);
 });
 
 test("main candidates always run the complete matrix", () => {
@@ -169,4 +258,69 @@ test("release tags prove the full core candidate while distributions follow the 
   assert.equal(releaseOnly.backend, true);
   assert.equal(releaseOnly.frontend, true);
   assert.equal(releaseOnly.security, true);
+});
+
+test("package selection follows consumers rather than every package selecting the web app", () => {
+  for (const name of ["sdk", "cli", "n8n-nodes-openpost", "social-images"]) {
+    const plan = planCI([`packages/${name}/src/index.ts`], manifest);
+    assert.equal(plan.frontend, false, name);
+    assert.equal(plan.application, false, name);
+    assert.equal(plan.image, false, name);
+  }
+  const shared = planCI(["packages/dither/src/index.ts"], manifest);
+  assert.equal(shared.frontend, true);
+  assert.equal(shared.android, true);
+  assert.equal(shared.marketing, true);
+  assert.equal(shared.documentation, true);
+  const native = planCI(["packages/telemetry/src/index.ts"], manifest);
+  assert.equal(native.android, true);
+});
+
+test("unknown packages fail closed for application consumers", () => {
+  const plan = planCI(["packages/not-yet-registered/src/index.ts"], manifest);
+  for (const key of ["frontend", "android", "application", "image", "marketing", "documentation"])
+    assert.equal(plan[key], true, key);
+});
+
+test("package selection follows transitive consumers and fails closed when metadata disappears", () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "openpost-ci-consumers-"));
+  const writePackage = (name, data) => {
+    mkdirSync(path.join(directory, name), { recursive: true });
+    writeFileSync(path.join(directory, name, "package.json"), JSON.stringify(data));
+  };
+  try {
+    writePackage("packages/core", { name: "@openpost/core" });
+    writePackage("packages/ui", {
+      name: "@openpost/ui",
+      dependencies: { "@openpost/core": "workspace:*" },
+    });
+    writePackage("apps/web", { name: "web", dependencies: { "@openpost/ui": "workspace:*" } });
+    for (const app of ["mobile", "marketing", "docs"]) writePackage(`apps/${app}`, { name: app });
+    const files = ["packages/core/src/index.ts"];
+    const selected = planCI(files, manifest, { repositoryRoot: directory });
+    assert.equal(selected.frontend, true);
+    assert.equal(selected.android, false);
+    assert.equal(selected.marketing, false);
+    assert.equal(selected.documentation, false);
+    rmSync(path.join(directory, "packages/ui/package.json"));
+    const fallback = planCI(files, manifest, { repositoryRoot: directory });
+    for (const key of ["frontend", "android", "application", "image", "marketing", "documentation"])
+      assert.equal(fallback[key], true, key);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("backend changes retain the application build and browser qualification", () => {
+  const plan = planCI(["apps/server/internal/services/publication/store.go"], manifest);
+  assert.equal(plan.backend, true);
+  assert.equal(plan.application, true);
+  assert.equal(plan.image, true);
+});
+
+test("shared editor and web library changes include their real consumers", () => {
+  const editor = planCI(["packages/editor-shared/src/workspace.ts"], manifest);
+  assert.equal(editor.frontend, true);
+  const library = planCI(["apps/web/src/lib/components/button.svelte"], manifest);
+  assert.equal(library.marketing, true);
 });

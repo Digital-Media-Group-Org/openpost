@@ -1,9 +1,10 @@
 /** Perceptual OKLCH color keyframes. Ported from FreeCut (MIT). */
 
-import type { KeyframeTrack } from '$lib/video-editor/project/types';
-import { applyEasing, applyEasingConfig } from './easing';
+import type { KeyframeTrack } from '#lib/video-editor/project/types.ts';
+import { evaluateEasing } from './easing';
+import { keyframeSegmentEnd } from './keyframe-search';
 
-export const MIN_PACKED_COLOR = 0;
+const MIN_PACKED_COLOR = 0;
 const MAX_PACKED_RGB = 0xffffff;
 const RGBA_OFFSET = 0x100000000;
 export const MAX_PACKED_COLOR = RGBA_OFFSET + 0xffffffff;
@@ -146,7 +147,7 @@ function interpolateOklch(previous: number, next: number, progress: number): num
 	});
 }
 
-export function normalizeHexColor(value: string): string | null {
+function normalizeHexColor(value: string): string | null {
 	const match = /^#?([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(value.trim());
 	if (!match) return null;
 	const hex = match[1];
@@ -188,22 +189,16 @@ export function interpolateColorTrackToHex(
 	if (frame >= (track.frames[last] ?? 0)) {
 		return keyframeValueToHexColor(track.values[last] ?? baseValue);
 	}
-	for (let index = 1; index <= last; index += 1) {
-		const previousFrame = track.frames[index - 1];
-		const nextFrame = track.frames[index];
-		if (previousFrame === undefined || nextFrame === undefined || frame > nextFrame) continue;
-		const progress = (frame - previousFrame) / Math.max(1, nextFrame - previousFrame);
-		const config = track.easingConfigs?.[index - 1] ?? undefined;
-		const eased = config
-			? applyEasingConfig(progress, config)
-			: applyEasing(progress, track.easings?.[index - 1] ?? 'linear');
-		return keyframeValueToHexColor(
-			interpolateOklch(
-				track.values[index - 1] ?? baseValue,
-				track.values[index] ?? baseValue,
-				eased
-			)
-		);
-	}
-	return baseColor;
+	const index = keyframeSegmentEnd(track.frames, frame);
+	const previousFrame = track.frames[index - 1];
+	const nextFrame = track.frames[index];
+	const progress = (frame - previousFrame) / Math.max(1, nextFrame - previousFrame);
+	const eased = evaluateEasing(
+		progress,
+		track.easings?.[index - 1],
+		track.easingConfigs?.[index - 1]
+	);
+	return keyframeValueToHexColor(
+		interpolateOklch(track.values[index - 1] ?? baseValue, track.values[index] ?? baseValue, eased)
+	);
 }

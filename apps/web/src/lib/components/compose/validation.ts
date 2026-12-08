@@ -1,4 +1,8 @@
-import type { components } from '$lib/api/types';
+import { z } from 'zod';
+import { m } from '#lib/paraglide/messages.js';
+import { getLocaleTag } from '#lib/i18n.ts';
+import { formatBytes } from '#lib/byte-size.ts';
+import type { components } from '#lib/api/types.js';
 
 export type ValidationIssue = components['schemas']['ValidationIssue'];
 
@@ -6,6 +10,7 @@ export interface ComposerIssue {
 	id: string;
 	message: string;
 	severity: 'error' | 'warning';
+	code?: string;
 	accountId?: string;
 	targetLabel?: string;
 	provider?: string;
@@ -25,12 +30,23 @@ export interface TargetedComposerIssue {
 	id: string;
 	message: string;
 	severity?: 'error' | 'warning';
+	code?: string;
 	accountId: string;
 	targetLabel: string;
 	provider?: string;
+	field?: string;
+	segmentId?: string;
+	scopeId?: string;
+	mediaId?: string;
 }
 
 const sharedComposerIssueCodes = new Set(['media_required']);
+
+const textLimitIssueCodes = new Set(['text_too_long', 'dynamic_text_limit']);
+
+export function isTextLimitIssue(issue: Pick<ComposerIssue, 'code'>): boolean {
+	return Boolean(issue.code && textLimitIssueCodes.has(issue.code));
+}
 
 export function isSharedComposerIssue(issue: ValidationIssue): boolean {
 	return sharedComposerIssueCodes.has(issue.code);
@@ -52,6 +68,25 @@ export function uniqueIssueMessages(messages: Array<string | null | undefined>):
 	return Array.from(new Set(normalized));
 }
 
+const imageSizeParameters = z.object({
+	size_bytes: z.number().finite().nonnegative(),
+	max_size_bytes: z.number().finite().positive()
+});
+
+function issueMessage(issue: ValidationIssue): string {
+	if (issue.code !== 'media_size') return issue.message;
+	const parameters = imageSizeParameters.safeParse(issue.parameters);
+	if (!parameters.success) return issue.message;
+	const options = {
+		base: 'si',
+		locale: getLocaleTag(),
+		maximumFractionDigits: 2
+	} satisfies Parameters<typeof formatBytes>[1];
+	const size = formatBytes(parameters.data.size_bytes, options);
+	const limit = formatBytes(parameters.data.max_size_bytes, options);
+	return size && limit ? m.compose_image_size_limit({ size, limit }) : issue.message;
+}
+
 export function composerIssues(
 	localErrors: string[],
 	validationIssues: ValidationIssue[],
@@ -70,6 +105,7 @@ export function composerIssues(
 		});
 	}
 	for (const issue of validationIssues) {
+		if (issue.severity === 'info') continue;
 		const matchingDestinations = isAccountSpecificIssue(issue)
 			? destinations.filter((destination) => issueMatchesProvider(issue, destination.provider))
 			: [];
@@ -87,8 +123,9 @@ export function composerIssues(
 		for (const target of targets) {
 			issues.push({
 				id: `${issue.code}-${target.accountId}-${issue.segment_id ?? ''}-${issue.scope_id ?? ''}-${issue.field ?? ''}-${issue.media_id ?? ''}-${issue.message}`,
-				message: issue.message,
+				message: issueMessage(issue),
 				severity: issue.severity === 'warning' ? 'warning' : 'error',
+				code: issue.code,
 				accountId: target.accountId || undefined,
 				targetLabel: target.label || undefined,
 				provider: issue.provider || undefined,

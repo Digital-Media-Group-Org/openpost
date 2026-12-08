@@ -1,19 +1,24 @@
 <script lang="ts">
+	import TruncatedName from './truncated-name.svelte';
 	import { flip } from 'svelte/animate';
 	import { slide } from 'svelte/transition';
 	import { prefersReducedMotion } from 'svelte/motion';
 	import { onDestroy } from 'svelte';
 	import { ContextMenu } from 'bits-ui';
+	import * as UiContextMenu from '#lib/components/ui/context-menu/index.ts';
+	import LayerContextMenuItems from './layer-context-menu-items.svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { useImageEditor } from '../editor.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import type { ThemeIconRole } from '$lib/themes/contracts.js';
-	import type { ProtectedIconRole } from '$lib/themes/icons/protected-icon.js';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import type { ThemeIconRole } from '#lib/themes/contracts.js';
+	import type { ProtectedIconRole } from '#lib/themes/icons/protected-icon.js';
 	import type { ImageEditorLayer, ImageEditorPage } from '../types';
 	import { isEmptyImageEditorPaintLayer } from '../document';
-	import { m } from '$lib/paraglide/messages';
+	import { imageEditorLayerDropIndicator } from '../layer-drop';
+	import { m } from '#lib/paraglide/messages.js';
 	import { treeKeyboardAction } from '../tree-keyboard';
 
 	interface LayerTreeItem {
@@ -23,6 +28,28 @@
 	}
 
 	const editor = useImageEditor();
+
+	function layerTypeLabel(type: ImageEditorLayer['type']): string {
+		switch (type) {
+			case 'image':
+				return m.image_editor_layer_type_image();
+			case 'shape':
+				return m.image_editor_layer_type_figure();
+			case 'text':
+				return m.image_editor_layer_type_text();
+			case 'group':
+				return m.image_editor_layer_type_group();
+			case 'paint':
+				return m.image_editor_layer_type_drawing();
+			default:
+				return type;
+		}
+	}
+
+	function layerAccessibleState(layer: ImageEditorLayer): string {
+		// Each state message carries its own leading separator (", locked").
+		return `${layer.locked ? m.image_editor_locked_state() : ''}${layer.visible ? '' : m.image_editor_hidden_state()}`;
+	}
 	let draggingID = $state('');
 	let pointerDraggingID = $state('');
 	let pointerTargetID = $state('');
@@ -42,8 +69,8 @@
 	let contextRenameTimer: ReturnType<typeof setTimeout> | undefined;
 	const collapsedGroups = new SvelteSet<string>();
 	let items = $derived(flattenLayers(editor.activePage, collapsedGroups));
-	let reorderLayer = $derived(
-		editor.activePage?.layers.find((layer) => layer.id === editor.selectedLayerIDs.at(-1))
+	let dropIndicator = $derived(
+		imageEditorLayerDropIndicator(items, pointerTargetID, pointerTargetPosition, pointerDraggingID)
 	);
 
 	$effect(() => {
@@ -70,8 +97,19 @@
 		if (isEmptyImageEditorPaintLayer(layer)) return { kind: 'protected', role: 'editor-paint' };
 		if (layer.type === 'paint') return { kind: 'protected', role: 'editor-paint' };
 		if (layer.type === 'group') return { kind: 'protected', role: 'editor-group' };
-		// Vector shape-layer glyph.
-		return { kind: 'protected', role: 'editor-shapes' };
+		switch (layer.shape?.kind) {
+			case 'rectangle':
+				return { kind: 'protected', role: 'editor-shape-rectangle' };
+			case 'rounded_rectangle':
+				return { kind: 'protected', role: 'editor-shape-rounded-rectangle' };
+			case 'ellipse':
+				return { kind: 'protected', role: 'editor-shape-ellipse' };
+			case 'line':
+				// Same stroke glyph the Add panel uses for the line tool.
+				return { kind: 'theme', role: 'remove' };
+			default:
+				return { kind: 'protected', role: 'editor-shapes' };
+		}
 	}
 
 	function reorder(
@@ -380,6 +418,18 @@
 		append('', 0);
 		return flattened;
 	}
+
+	function visibilityLabel(layer: ImageEditorLayer): string {
+		return layer.visible
+			? m.image_editor_hide_layer({ name: layer.name })
+			: m.image_editor_show_layer({ name: layer.name });
+	}
+
+	function lockLabel(layer: ImageEditorLayer): string {
+		return layer.locked
+			? m.image_editor_unlock_layer({ name: layer.name })
+			: m.image_editor_lock_layer({ name: layer.name });
+	}
 </script>
 
 <svelte:window
@@ -393,48 +443,26 @@
 		<h2 class="text-sm font-medium text-foreground">
 			{m.image_editor_layers()}
 		</h2>
-		<div class="ml-auto flex items-center gap-1">
+		<div class="ms-auto flex items-center gap-1">
 			{#if editor.selectedLayerIDs.length > 1}
-				<span class="mr-1 text-xs text-muted-foreground">
+				<span class="me-1 text-xs text-muted-foreground">
 					{m.image_editor_selected_count({ count: editor.selectedLayerIDs.length })}
 				</span>
 			{/if}
-			{#if reorderLayer}
-				<Button
-					variant="ghost"
-					size="icon-xs"
-					disabled={!editor.canEdit || editor.isLayerLocked(reorderLayer.id)}
-					aria-label={m.image_editor_move_layer_up({ name: reorderLayer.name })}
-					title={m.image_editor_move_layer_up({ name: reorderLayer.name })}
-					onclick={() => {
-						editor.reorderLayer(reorderLayer.id, 'forward');
-					}}
-				>
-					<ThemeIcon role="arrow-up" />
-				</Button>
-				<Button
-					variant="ghost"
-					size="icon-xs"
-					disabled={!editor.canEdit || editor.isLayerLocked(reorderLayer.id)}
-					aria-label={m.image_editor_move_layer_down({ name: reorderLayer.name })}
-					title={m.image_editor_move_layer_down({ name: reorderLayer.name })}
-					onclick={() => {
-						editor.reorderLayer(reorderLayer.id, 'backward');
-					}}
-				>
-					<ThemeIcon role="arrow-down" />
-				</Button>
-			{/if}
-			<Button
-				variant="ghost"
-				size="icon-xs"
-				onclick={() => editor.addEmptyLayer()}
-				disabled={!editor.canEdit}
-				aria-label={m.image_editor_add_layer()}
-				title={m.image_editor_add_layer()}
-			>
-				<ThemeIcon role="add" />
-			</Button>
+			<Tip label={m.image_editor_add_layer()}>
+				{#snippet trigger(tipProps)}
+					<Button
+						{...tipProps}
+						variant="ghost"
+						size="icon-xs"
+						onclick={() => editor.addEmptyLayer()}
+						disabled={!editor.canEdit}
+						aria-label={m.image_editor_add_layer()}
+					>
+						<ThemeIcon role="add" />
+					</Button>
+				{/snippet}
+			</Tip>
 		</div>
 	</div>
 	<div
@@ -456,12 +484,11 @@
 				{@const layer = item.layer}
 				{@const layerGlyphRef = layerIcon(layer)}
 				{@const effectivelyLocked = editor.isLayerLocked(layer.id)}
-				{@const groupDestinations = editor.groupDestinationsForLayer(layer.id)}
 				<div
 					animate:flip={{ duration: prefersReducedMotion.current ? 0 : 160 }}
 					transition:slide={{ duration: prefersReducedMotion.current ? 0 : 160 }}
 				>
-					<ContextMenu.Root
+					<UiContextMenu.Root
 						onOpenChange={(open) => {
 							if (open) ensureContextSelection(layer);
 						}}
@@ -475,24 +502,25 @@
 									aria-expanded={item.hasChildren ? !collapsedGroups.has(layer.id) : undefined}
 									aria-selected={editor.selectedLayerIDs.includes(layer.id)}
 									data-image-editor-layer-id={layer.id}
-									data-drop-position={pointerTargetID === layer.id && pointerDraggingID !== layer.id
-										? pointerTargetPosition
+									data-drop-position={dropIndicator?.id === layer.id
+										? dropIndicator.position
 										: undefined}
 									aria-label={m.image_editor_layer_accessible({
 										name: layer.name,
-										type: layer.type,
-										state: `${layer.locked ? m.image_editor_locked_state() : ''}${layer.visible ? '' : m.image_editor_hidden_state()}`
+										type: layerTypeLabel(layer.type),
+										state: layerAccessibleState(layer)
 									})}
 									tabindex={focusedLayerID === layer.id && renamingID !== layer.id ? 0 : -1}
 									draggable={editor.canEdit && !effectivelyLocked && renamingID !== layer.id}
-									class="image-editor-layer-row group flex min-h-8 items-center gap-1 rounded-md pr-1 text-sm {editor.selectedLayerIDs.includes(
+									class="image-editor-layer-row group flex min-h-8 items-center gap-1 rounded-md pe-1 text-sm {editor.selectedLayerIDs.includes(
 										layer.id
 									)
 										? 'bg-primary/10 text-foreground'
 										: 'hover:bg-muted'} {pointerDraggingID === layer.id && pointerDragActive
 										? 'opacity-60'
 										: ''}"
-									style:padding-left={`${item.depth * 14 + 4}px`}
+									class:layer-row-focused={focusedLayerID === layer.id}
+									style:padding-inline-start={`${item.depth * 14 + 4}px`}
 									onfocus={() => {
 										focusedLayerID = layer.id;
 										focusedIndex = items.indexOf(item);
@@ -538,7 +566,7 @@
 											tabindex={-1}
 											variant="ghost"
 											size="icon-xs"
-											class="size-6 shrink-0"
+											class="size-6 shrink-0 [@media(pointer:coarse)]:size-11"
 											onclick={(event) => {
 												event.stopPropagation();
 												toggleGroup(layer.id);
@@ -555,23 +583,28 @@
 											/>
 										</Button>
 									{/if}
-									<button
-										type="button"
-										class="image-editor-layer-grip flex size-6 shrink-0 cursor-grab touch-none items-center justify-center rounded-sm text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
-										aria-label={m.image_editor_reorder_layer({ name: layer.name })}
-										title={m.image_editor_reorder_layer({ name: layer.name })}
-										disabled={!editor.canEdit || effectivelyLocked || renamingID === layer.id}
-										data-testid="image-editor-layer-drag-handle"
-										onclick={(event) => event.stopPropagation()}
-										oncontextmenu={(event) => event.preventDefault()}
-										ondragstart={(event) => event.preventDefault()}
-										onpointerdown={(event) => startPointerReorder(event, layer.id)}
-										onpointerup={finishPointerReorder}
-										onpointercancel={(event) => finishPointerReorder(event, true)}
-										ontouchstart={(event) => startTouchReorder(event, layer.id)}
-									>
-										<ThemeIcon role="drag" class="size-3.5" />
-									</button>
+									<Tip label={m.image_editor_drag_to_reorder()} side="top">
+										{#snippet trigger(tipProps)}
+											<button
+												{...tipProps}
+												type="button"
+												tabindex={-1}
+												class="image-editor-layer-grip flex size-6 shrink-0 cursor-grab touch-none items-center justify-center rounded-sm text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
+												aria-label={m.image_editor_reorder_layer({ name: layer.name })}
+												disabled={!editor.canEdit || effectivelyLocked || renamingID === layer.id}
+												data-testid="image-editor-layer-drag-handle"
+												onclick={(event) => event.stopPropagation()}
+												oncontextmenu={(event) => event.preventDefault()}
+												ondragstart={(event) => event.preventDefault()}
+												onpointerdown={(event) => startPointerReorder(event, layer.id)}
+												onpointerup={finishPointerReorder}
+												onpointercancel={(event) => finishPointerReorder(event, true)}
+												ontouchstart={(event) => startTouchReorder(event, layer.id)}
+											>
+												<ThemeIcon role="drag" class="size-3.5" />
+											</button>
+										{/snippet}
+									</Tip>
 									{#if layerGlyphRef.kind === 'theme'}
 										<ThemeIcon role={layerGlyphRef.role} class="size-3.5 shrink-0" />
 									{:else}
@@ -601,176 +634,55 @@
 											aria-label={m.image_editor_layer_name()}
 										/>
 									{:else}
-										<span class="min-w-0 flex-1 truncate" title={layer.name}>{layer.name}</span>
+										<TruncatedName text={layer.name} class="flex-1" />
 									{/if}
-									<Button
-										tabindex={-1}
-										variant="ghost"
-										size="icon-xs"
-										aria-label={layer.visible
-											? m.image_editor_hide_layer({ name: layer.name })
-											: m.image_editor_show_layer({ name: layer.name })}
-										title={layer.visible
-											? m.image_editor_hide_layer({ name: layer.name })
-											: m.image_editor_show_layer({ name: layer.name })}
-										onclick={(event) => {
-											event.stopPropagation();
-											editor.updateLayer(layer.id, { visible: !layer.visible });
-										}}
-										disabled={!editor.canEdit}
-									>
-										<ThemeIcon role={layer.visible ? 'eye' : 'eye-off'} />
-									</Button>
-									<Button
-										tabindex={-1}
-										variant="ghost"
-										size="icon-xs"
-										aria-label={layer.locked
-											? m.image_editor_unlock_layer({ name: layer.name })
-											: m.image_editor_lock_layer({ name: layer.name })}
-										title={layer.locked
-											? m.image_editor_unlock_layer({ name: layer.name })
-											: m.image_editor_lock_layer({ name: layer.name })}
-										onclick={(event) => {
-											event.stopPropagation();
-											editor.updateLayer(layer.id, { locked: !layer.locked });
-										}}
-										disabled={!editor.canEdit}
-									>
-										<ThemeIcon role="lock" />
-									</Button>
+									<Tip label={visibilityLabel(layer)}>
+										{#snippet trigger(tipProps)}
+											<Button
+												{...tipProps}
+												tabindex={-1}
+												variant="ghost"
+												size="icon-xs"
+												class="image-editor-layer-action [@media(pointer:coarse)]:size-11"
+												data-state-active={!layer.visible || undefined}
+												aria-label={visibilityLabel(layer)}
+												onclick={(event) => {
+													event.stopPropagation();
+													editor.updateLayer(layer.id, { visible: !layer.visible });
+												}}
+												disabled={!editor.canEdit}
+											>
+												<ThemeIcon role={layer.visible ? 'eye' : 'eye-off'} />
+											</Button>
+										{/snippet}
+									</Tip>
+									<Tip label={lockLabel(layer)}>
+										{#snippet trigger(tipProps)}
+											<Button
+												{...tipProps}
+												tabindex={-1}
+												variant="ghost"
+												size="icon-xs"
+												class="image-editor-layer-action [@media(pointer:coarse)]:size-11"
+												data-state-active={layer.locked || undefined}
+												aria-label={lockLabel(layer)}
+												onclick={(event) => {
+													event.stopPropagation();
+													editor.updateLayer(layer.id, { locked: !layer.locked });
+												}}
+												disabled={!editor.canEdit}
+											>
+												<ThemeIcon role={layer.locked ? 'lock' : 'lock-open'} />
+											</Button>
+										{/snippet}
+									</Tip>
 								</div>
 							{/snippet}
 						</ContextMenu.Trigger>
-						<ContextMenu.Portal>
-							<ContextMenu.Content
-								class="z-50 min-w-48 rounded-lg bg-popover/95 p-1 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 backdrop-blur outline-none"
-							>
-								<ContextMenu.Item
-									class="image-editor-context-item"
-									onclick={() => startContextRename(layer)}
-								>
-									<ThemeIcon role="edit" class="size-4" />
-									{m.image_editor_rename_layer()}
-								</ContextMenu.Item>
-								<ContextMenu.Item
-									class="image-editor-context-item"
-									onclick={() => editor.duplicateSelected()}
-								>
-									<ThemeIcon role="copy" class="size-4" />
-									{m.image_editor_duplicate()}
-								</ContextMenu.Item>
-								<ContextMenu.Separator class="my-1 h-px bg-border" />
-								<ContextMenu.Item
-									class="image-editor-context-item"
-									disabled={editor.selectedLayers.length < 2 ||
-										editor.selectedLayers.some((selected) => editor.isLayerLocked(selected.id))}
-									onclick={() => editor.groupSelected()}
-								>
-									<ProtectedIcon icon="editor-group" class="size-4" />
-									{m.image_editor_group()}
-								</ContextMenu.Item>
-								<ContextMenu.Item
-									class="image-editor-context-item"
-									disabled={!editor.selectedLayers.some((selected) => selected.type === 'group') ||
-										editor.selectedLayers
-											.filter((selected) => selected.type === 'group')
-											.some((selected) => editor.isLayerLocked(selected.id))}
-									onclick={() => editor.ungroupSelected()}
-								>
-									<ProtectedIcon icon="editor-ungroup" class="size-4" />
-									{m.image_editor_ungroup()}
-								</ContextMenu.Item>
-								{#if groupDestinations.length > 0}
-									<ContextMenu.Sub>
-										<ContextMenu.SubTrigger class="image-editor-context-item">
-											<ProtectedIcon icon="editor-group" class="size-4" />
-											{m.image_editor_move_into_group()}
-										</ContextMenu.SubTrigger>
-										<ContextMenu.SubContent
-											class="z-50 min-w-48 rounded-lg bg-popover/95 p-1 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 backdrop-blur outline-none"
-										>
-											{#each groupDestinations as destination (destination.id)}
-												<ContextMenu.Item
-													class="image-editor-context-item"
-													onclick={() => editor.moveLayerToGroup(layer.id, destination.id)}
-												>
-													<ProtectedIcon icon="editor-group" class="size-4" />
-													{m.image_editor_move_to_group({ name: destination.name })}
-												</ContextMenu.Item>
-											{/each}
-										</ContextMenu.SubContent>
-									</ContextMenu.Sub>
-								{/if}
-								{#if layer.parent_id}
-									<ContextMenu.Item
-										class="image-editor-context-item"
-										disabled={effectivelyLocked}
-										onclick={() => editor.moveLayerOutOfGroup(layer.id)}
-									>
-										<ProtectedIcon icon="editor-ungroup" class="size-4" />
-										{m.image_editor_move_out_of_group()}
-									</ContextMenu.Item>
-								{/if}
-								<ContextMenu.Separator class="my-1 h-px bg-border" />
-								<ContextMenu.Item
-									class="image-editor-context-item"
-									disabled={effectivelyLocked}
-									onclick={() => editor.reorderLayer(layer.id, 'front')}
-								>
-									<ProtectedIcon icon="editor-arrange-front" class="size-4" />
-									{m.image_editor_bring_front()}
-								</ContextMenu.Item>
-								<ContextMenu.Item
-									class="image-editor-context-item"
-									disabled={effectivelyLocked}
-									onclick={() => editor.reorderLayer(layer.id, 'forward')}
-								>
-									{m.image_editor_bring_forward()}
-								</ContextMenu.Item>
-								<ContextMenu.Item
-									class="image-editor-context-item"
-									disabled={effectivelyLocked}
-									onclick={() => editor.reorderLayer(layer.id, 'backward')}
-								>
-									{m.image_editor_send_backward()}
-								</ContextMenu.Item>
-								<ContextMenu.Item
-									class="image-editor-context-item"
-									disabled={effectivelyLocked}
-									onclick={() => editor.reorderLayer(layer.id, 'back')}
-								>
-									<ProtectedIcon icon="editor-arrange-back" class="size-4" />
-									{m.image_editor_send_back()}
-								</ContextMenu.Item>
-								<ContextMenu.Item
-									class="image-editor-context-item"
-									onclick={() => editor.updateLayer(layer.id, { visible: !layer.visible })}
-								>
-									{layer.visible
-										? m.image_editor_hide_layer({ name: layer.name })
-										: m.image_editor_show_layer({ name: layer.name })}
-								</ContextMenu.Item>
-								<ContextMenu.Item
-									class="image-editor-context-item"
-									onclick={() => editor.updateLayer(layer.id, { locked: !layer.locked })}
-								>
-									{layer.locked
-										? m.image_editor_unlock_layer({ name: layer.name })
-										: m.image_editor_lock_layer({ name: layer.name })}
-								</ContextMenu.Item>
-								<ContextMenu.Separator class="my-1 h-px bg-border" />
-								<ContextMenu.Item
-									class="image-editor-context-item text-destructive"
-									disabled={effectivelyLocked}
-									onclick={() => editor.deleteSelected()}
-								>
-									<ThemeIcon role="delete" class="size-4" />
-									{m.image_editor_delete_layer()}
-								</ContextMenu.Item>
-							</ContextMenu.Content>
-						</ContextMenu.Portal>
-					</ContextMenu.Root>
+						<UiContextMenu.Content class="max-w-72 min-w-52">
+							<LayerContextMenuItems onRename={() => startContextRename(layer)} />
+						</UiContextMenu.Content>
+					</UiContextMenu.Root>
 				</div>
 			{/each}
 		{:else}
@@ -814,10 +726,26 @@
 		box-shadow: inset 0 0 0 2px var(--primary);
 	}
 
+	.image-editor-layer-row :global(.image-editor-layer-action) {
+		opacity: 0;
+		transition: opacity 120ms ease-out;
+	}
+
+	.image-editor-layer-row:hover :global(.image-editor-layer-action),
+	.image-editor-layer-row:focus-visible :global(.image-editor-layer-action),
+	.image-editor-layer-row:focus-within :global(.image-editor-layer-action),
+	.image-editor-layer-row :global(.image-editor-layer-action[data-state-active]) {
+		opacity: 1;
+	}
+
 	@media (pointer: coarse) {
 		.image-editor-layer-row {
 			min-height: 48px;
 			contain-intrinsic-size: 48px;
+		}
+
+		.image-editor-layer-row :global(.image-editor-layer-action) {
+			opacity: 1;
 		}
 
 		.image-editor-layer-grip {
@@ -830,27 +758,5 @@
 		.image-editor-layer-row {
 			transition-duration: 0ms;
 		}
-	}
-
-	:global(.image-editor-context-item) {
-		display: flex;
-		min-height: 1.75rem;
-		@media (pointer: coarse) {
-			min-height: 44px;
-		}
-		cursor: default;
-		align-items: center;
-		gap: 0.5rem;
-		border-radius: 0.375rem;
-		padding-inline: 0.5rem;
-		outline: none;
-	}
-
-	:global(.image-editor-context-item[data-highlighted]) {
-		background: var(--muted);
-	}
-
-	:global(.image-editor-context-item[data-disabled]) {
-		opacity: 0.45;
 	}
 </style>

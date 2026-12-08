@@ -14,6 +14,7 @@ import (
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/postgeneration"
 	"github.com/openpost/backend/internal/services/ratelimit"
+	"github.com/openpost/backend/internal/services/workspaceaccess"
 	"github.com/uptrace/bun"
 )
 
@@ -42,6 +43,19 @@ type GeneratePostOutput struct {
 	}
 }
 
+type ShortenPostInput struct {
+	Body struct {
+		WorkspaceID   string `json:"workspace_id" required:"true" doc:"Workspace ID"`
+		Text          string `json:"text" required:"true" minLength:"1" maxLength:"12000" doc:"Post text to shorten"`
+		Platform      string `json:"platform" required:"true" minLength:"1" maxLength:"64" doc:"Destination platform that counts the text"`
+		MaxCharacters int    `json:"max_characters" required:"true" minimum:"1" maximum:"100000" doc:"Character limit the text must fit"`
+	}
+}
+
+type ShortenPostOutput struct {
+	Body postgeneration.ShortenResult
+}
+
 func NewPostBuilderHandler(db *bun.DB, auth middleware.Authenticator, builder postgeneration.Builder) *PostBuilderHandler {
 	return &PostBuilderHandler{db: db, auth: auth, builder: builder, limiter: ratelimit.New()}
 }
@@ -57,6 +71,43 @@ func (h *PostBuilderHandler) RegisterRoutes(api huma.API) {
 		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
 		Errors:      []int{400, 403, 429, 502, 503},
 	}, h.generate)
+	huma.Register(api, huma.Operation{
+		OperationID: "shorten-post",
+		Method:      http.MethodPost,
+		Path:        "/post-builder/shorten",
+		Summary:     "Shorten post text to fit a character limit",
+		Description: "Returns lightly edited copy that fits the limit, or truncated copy when meaning cannot be kept. It does not save anything.",
+		Tags:        []string{tagPublications},
+		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
+		Errors:      []int{400, 403, 429, 502, 503},
+	}, h.shorten)
+}
+
+func (h *PostBuilderHandler) shorten(ctx context.Context, input *ShortenPostInput) (*ShortenPostOutput, error) {
+	if h.db == nil {
+		return nil, huma.Error503ServiceUnavailable("post builder is unavailable")
+	}
+	workspaceID := strings.TrimSpace(input.Body.WorkspaceID)
+	userID := middleware.GetUserID(ctx)
+	if err := requireWorkspaceLevel(ctx, h.db, workspaceID, userID, workspaceaccess.LevelEdit); err != nil {
+		return nil, err
+	}
+	if h.builder == nil {
+		return nil, huma.Error503ServiceUnavailable("AI post building is not configured")
+	}
+	if !h.limiter.Allow("post-builder:"+userID, postBuilderRequestsPerMinute, time.Minute) {
+		return nil, huma.Error429TooManyRequests("AI post building limit reached; try again in one minute")
+	}
+	result, err := h.builder.Shorten(ctx, postgeneration.ShortenInput{
+		Text:          input.Body.Text,
+		Platform:      input.Body.Platform,
+		MaxCharacters: input.Body.MaxCharacters,
+	})
+	if err != nil {
+		log.Printf("AI post shortening failed for workspace %s (%T)", workspaceID, err)
+		return nil, postBuilderError(err)
+	}
+	return &ShortenPostOutput{Body: result}, nil
 }
 
 func (h *PostBuilderHandler) generate(ctx context.Context, input *GeneratePostInput) (*GeneratePostOutput, error) {
@@ -64,12 +115,8 @@ func (h *PostBuilderHandler) generate(ctx context.Context, input *GeneratePostIn
 		return nil, huma.Error503ServiceUnavailable("post builder is unavailable")
 	}
 	workspaceID := strings.TrimSpace(input.Body.WorkspaceID)
-	allowed, err := workspaceEditAllowed(ctx, h.db, workspaceID, middleware.GetUserID(ctx))
-	if err != nil {
-		return nil, huma.Error503ServiceUnavailable("failed to verify workspace access")
-	}
-	if !allowed {
-		return nil, huma.Error403Forbidden("workspace access denied")
+	if err := requireWorkspaceLevel(ctx, h.db, workspaceID, middleware.GetUserID(ctx), workspaceaccess.LevelEdit); err != nil {
+		return nil, err
 	}
 	if h.builder == nil {
 		return nil, huma.Error503ServiceUnavailable("AI post building is not configured")
@@ -98,7 +145,7 @@ func (h *PostBuilderHandler) generate(ctx context.Context, input *GeneratePostIn
 
 func (h *PostBuilderHandler) loadDestinations(ctx context.Context, workspaceID string, accountIDs []string) ([]postgeneration.Destination, error) {
 	if len(accountIDs) == 0 {
-		return nil, huma.Error400BadRequest("choose at least one destination")
+		return nil, huma.Error400BadRequest("Choose at least one destination account to write for.")
 	}
 	var accounts []models.SocialAccount
 	if err := h.db.NewSelect().Model(&accounts).
@@ -136,7 +183,7 @@ func (h *PostBuilderHandler) loadDestinations(ctx context.Context, workspaceID s
 
 func postBuilderError(err error) error {
 	if errors.Is(err, postgeneration.ErrInvalidInput) {
-		return huma.Error400BadRequest("the idea or destinations are invalid")
+		return huma.Error400BadRequest("The idea or the chosen destinations could not be used. Check that the idea is not empty and the accounts are connected, then try again.")
 	}
 	var providerErr *ai.ProviderError
 	if errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusTooManyRequests {

@@ -30,9 +30,9 @@ export function addTimer(
 		const track = ensureOpenTrackForRange({
 			kind: 'video',
 			itemType: 'text',
+			stacking: 'top',
 			from,
 			durationInFrames,
-			label,
 			preferredTrackId: placement?.trackId
 		});
 		const id = crypto.randomUUID();

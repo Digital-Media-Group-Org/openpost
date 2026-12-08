@@ -1,23 +1,24 @@
 <script lang="ts">
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
 	import { goto } from '$app/navigation';
 	import { onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
-	import { resolveAppPath } from '$lib/app-path';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import * as Collapsible from '$lib/components/ui/collapsible';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import DeleteAccountDialog from '$lib/components/delete-account-dialog.svelte';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { client, type AccountDeletionImpact } from '$lib/api/client';
-	import { acquireReauthGrant } from '$lib/auth/reauth';
-	import { invalidatePasswordChangeDependencies } from '$lib/query/auth';
-	import { queryClient } from '$lib/query/client';
-	import { auth } from '$lib/stores/auth';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { getOptionalUnsavedChanges } from '$lib/unsaved-changes.svelte';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import * as Collapsible from '#lib/components/ui/collapsible/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import DeleteAccountDialog from '#lib/components/delete-account-dialog.svelte';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { client, type AccountDeletionImpact } from '#lib/api/client.ts';
+	import { acquireReauthGrant } from '#lib/auth/reauth.ts';
+	import { invalidatePasswordChangeDependencies } from '#lib/query/auth.ts';
+	import { queryClient } from '#lib/query/client.ts';
+	import { auth } from '#lib/stores/auth.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { getOptionalUnsavedChanges } from '#lib/unsaved-changes.svelte.ts';
 
 	interface Props {
 		email: string;
@@ -235,9 +236,6 @@
 <section class="overflow-hidden rounded-lg border">
 	<div class="p-4">
 		<h3 class="font-medium">{m.settings_account_data()}</h3>
-		<p class="mt-1 text-sm text-muted-foreground">
-			{m.settings_account_data_body()}
-		</p>
 	</div>
 
 	{#if notice}
@@ -248,23 +246,25 @@
 
 	<div class="divide-y border-t">
 		<Collapsible.Root bind:open={passwordOpen}>
-			<Collapsible.Trigger
-				class="group flex min-h-16 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
-			>
-				<ThemeIcon role="key" class="size-4 shrink-0 text-muted-foreground" />
-				<span class="min-w-0 flex-1">
-					<span class="block text-sm font-medium">
-						{hasPassword ? m.settings_change_password() : m.settings_set_password()}
-					</span>
-					<span class="mt-0.5 block text-xs leading-5 text-muted-foreground">
-						{m.settings_change_password_body()}
-					</span>
-				</span>
-				<ThemeIcon
-					role="chevron-down"
-					class="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
-				/>
-			</Collapsible.Trigger>
+			<Tip label={hasPassword ? m.tip_change_password_sessions() : ''} side="top">
+				{#snippet trigger(tipProps)}
+					<Collapsible.Trigger
+						{...tipProps}
+						class="group flex min-h-16 w-full items-center gap-3 px-4 py-3 text-start transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+					>
+						<ThemeIcon role="key" class="size-4 shrink-0 text-muted-foreground" />
+						<span class="min-w-0 flex-1">
+							<span class="block text-sm font-medium">
+								{hasPassword ? m.settings_change_password() : m.settings_set_password()}
+							</span>
+						</span>
+						<ThemeIcon
+							role="chevron-down"
+							class="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
+						/>
+					</Collapsible.Trigger>
+				{/snippet}
+			</Tip>
 			<Collapsible.Content>
 				<form
 					onsubmit={changePassword}
@@ -310,7 +310,10 @@
 					</div>
 					<div class="sm:col-span-2 xl:col-span-3">
 						<Button type="submit" disabled={passwordBusy}>
-							{#if passwordBusy}<ProtectedIcon icon="loading" class="size-4 animate-spin" />{/if}
+							{#if passwordBusy}<ProtectedIcon
+									icon="loading"
+									class="size-4 animate-spin motion-reduce:animate-none"
+								/>{/if}
 							{passwordBusy
 								? m.settings_change_password_loading()
 								: m.settings_change_password_submit()}
@@ -321,21 +324,23 @@
 		</Collapsible.Root>
 
 		<Collapsible.Root bind:open={exportOpen}>
-			<Collapsible.Trigger
-				class="group flex min-h-16 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
-			>
-				<ThemeIcon role="download" class="size-4 shrink-0 text-muted-foreground" />
-				<span class="min-w-0 flex-1">
-					<span class="block text-sm font-medium">{m.settings_export_data()}</span>
-					<span class="mt-0.5 line-clamp-2 block text-xs leading-5 text-muted-foreground">
-						{m.settings_export_data_body()}
-					</span>
-				</span>
-				<ThemeIcon
-					role="chevron-down"
-					class="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
-				/>
-			</Collapsible.Trigger>
+			<Tip label={m.tip_export_data_contents()} side="top">
+				{#snippet trigger(tipProps)}
+					<Collapsible.Trigger
+						{...tipProps}
+						class="group flex min-h-16 w-full items-center gap-3 px-4 py-3 text-start transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+					>
+						<ThemeIcon role="download" class="size-4 shrink-0 text-muted-foreground" />
+						<span class="min-w-0 flex-1">
+							<span class="block text-sm font-medium">{m.settings_export_data()}</span>
+						</span>
+						<ThemeIcon
+							role="chevron-down"
+							class="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
+						/>
+					</Collapsible.Trigger>
+				{/snippet}
+			</Tip>
 			<Collapsible.Content>
 				<form
 					onsubmit={exportData}
@@ -358,7 +363,10 @@
 						</p>
 					{/if}
 					<Button type="submit" variant="outline" disabled={exportBusy}>
-						{#if exportBusy}<ProtectedIcon icon="loading" class="size-4 animate-spin" />{/if}
+						{#if exportBusy}<ProtectedIcon
+								icon="loading"
+								class="size-4 animate-spin motion-reduce:animate-none"
+							/>{/if}
 						{exportBusy ? m.settings_export_loading() : m.settings_export_submit()}
 					</Button>
 				</form>
@@ -382,7 +390,10 @@
 				disabled={deletionBusy}
 				onclick={reviewDeletion}
 			>
-				{#if deletionBusy}<ProtectedIcon icon="loading" class="size-4 animate-spin" />{/if}
+				{#if deletionBusy}<ProtectedIcon
+						icon="loading"
+						class="size-4 animate-spin motion-reduce:animate-none"
+					/>{/if}
 				{deletionBusy ? m.settings_delete_loading() : m.settings_delete_review()}
 			</Button>
 		</div>

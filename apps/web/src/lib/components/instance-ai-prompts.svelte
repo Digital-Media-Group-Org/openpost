@@ -1,32 +1,35 @@
 <script lang="ts">
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { toUserMessage } from '#lib/errors.ts';
 	import { onDestroy } from 'svelte';
-	import { auth, type AuthIdentityToken } from '$lib/stores/auth';
-	import type { components } from '$lib/api/types';
-	import { client } from '$lib/api/client';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import PageLoading from '$lib/components/page-loading.svelte';
-	import { Badge } from '$lib/components/ui/badge';
-	import { Button } from '$lib/components/ui/button';
-	import { Label } from '$lib/components/ui/label';
-	import { Textarea } from '$lib/components/ui/textarea';
-	import { getLocaleTag } from '$lib/i18n';
-	import { getPlatformName } from '$lib/utils';
-	import { m } from '$lib/paraglide/messages';
-	import { showToast } from '$lib/toast';
-	import { getOptionalUnsavedChanges } from '$lib/unsaved-changes.svelte';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
+	import { auth, type AuthIdentityToken } from '#lib/stores/auth.ts';
+	import type { components } from '#lib/api/types.js';
+	import { client } from '#lib/api/client.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import Disclosure from '#lib/components/disclosure.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import PageLoading from '#lib/components/page-loading.svelte';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { Textarea } from '#lib/components/ui/textarea/index.ts';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { getPlatformName } from '#lib/utils.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { showToast } from '#lib/toast.ts';
+	import { getOptionalUnsavedChanges } from '#lib/unsaved-changes.svelte.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
 	import {
 		adminQueryKeys,
 		aiPromptsQueryOptions,
 		OpenPostQueryError
 	} from '@openpost/query-catalog';
-	import { adminQueryAPI } from '$lib/query/admin';
-	import { queryClient } from '$lib/query/client';
+	import { adminQueryAPI } from '#lib/query/admin.ts';
+	import { queryClient } from '#lib/query/client.ts';
 	import {
 		registerSettingsInitialLoad,
 		SETTINGS_INITIAL_LOAD_PARTICIPANT
-	} from '$lib/settings-initial-load.svelte';
+	} from '#lib/settings-initial-load.svelte.ts';
 
 	type Prompt = components['schemas']['AIPromptResponse'];
 	type PromptsResponse = components['schemas']['AIPromptsResponse'];
@@ -156,7 +159,7 @@
 				selectedKey = '';
 				loaded = false;
 			}
-			error = cause instanceof Error ? cause.message : m.settings_ai_prompts_load_failed();
+			error = toUserMessage(cause, m.settings_ai_prompts_load_failed());
 		} finally {
 			if (sequence === requestSequence) loading = false;
 		}
@@ -216,7 +219,7 @@
 			body: { value }
 		});
 		if (responseError || !data) {
-			throw new Error(responseError?.detail || m.settings_ai_prompts_save_failed());
+			throw new Error(m.settings_ai_prompts_save_failed(), { cause: responseError });
 		}
 		if (!mutationActorIsCurrent(identity)) return null;
 		projectPromptToCache(data);
@@ -226,10 +229,7 @@
 	}
 
 	function showSaveError(cause: unknown) {
-		showToast(
-			cause instanceof Error ? cause.message : m.settings_ai_prompts_save_failed(),
-			'error'
-		);
+		showToast(toUserMessage(cause, m.settings_ai_prompts_save_failed()), 'error');
 	}
 
 	async function saveSelected() {
@@ -292,7 +292,6 @@
 </script>
 
 <div class="space-y-6" data-testid="instance-ai-prompts">
-	<InlineNotice tone="info" message={m.settings_ai_prompts_intro()} />
 	{#if error && loaded}
 		<InlineNotice tone="warning" message={error}>
 			{#snippet actions()}
@@ -314,7 +313,7 @@
 			class="overflow-hidden rounded-xl border bg-card lg:grid lg:grid-cols-[15rem_minmax(0,1fr)]"
 		>
 			<aside
-				class="border-b bg-muted/25 p-3 lg:border-r lg:border-b-0"
+				class="border-b bg-muted/25 p-3 lg:border-e lg:border-b-0"
 				aria-label={m.settings_ai_prompts()}
 			>
 				<div class="lg:hidden">
@@ -330,7 +329,7 @@
 						<button
 							type="button"
 							class={[
-								'flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+								'flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-start text-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
 								selectedKey === prompt.key
 									? 'bg-background font-medium text-foreground shadow-xs'
 									: 'text-muted-foreground hover:bg-background/70 hover:text-foreground'
@@ -340,7 +339,16 @@
 						>
 							<span class="truncate">{promptLabel(prompt)}</span>
 							{#if prompt.overridden}
-								<span class="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true"></span>
+								<Tip label={m.settings_ai_prompts_customized()}>
+									{#snippet trigger(tipProps)}
+										<span
+											{...tipProps}
+											tabindex="-1"
+											class="size-1.5 shrink-0 rounded-full bg-primary"
+											aria-hidden="true"
+										></span>
+									{/snippet}
+								</Tip>
 								<span class="sr-only">{m.settings_ai_prompts_customized()}</span>
 							{/if}
 						</button>
@@ -395,34 +403,20 @@
 						</p>
 					{/if}
 					{#if selected.overridden}
-						<details class="rounded-md border bg-muted/20">
-							<summary
-								class="flex min-h-11 cursor-pointer list-none items-center px-3 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-							>
-								{m.settings_ai_prompts_builtin_default()}
-							</summary>
+						<Disclosure summary={m.settings_ai_prompts_builtin_default()} boxed class="bg-muted/20">
 							<p
 								class="border-t px-3 py-3 text-sm leading-6 whitespace-pre-wrap text-muted-foreground"
 							>
 								{selected.default_value}
 							</p>
-						</details>
+						</Disclosure>
 					{/if}
 				</div>
 
 				<div class="rounded-lg border bg-muted/20">
-					<details>
-						<summary
-							class="flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 py-3 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-						>
-							<ThemeIcon role="code" class="size-4 text-muted-foreground" />
-							{m.settings_ai_prompts_preview()}
-						</summary>
+					<Disclosure summary={m.settings_ai_prompts_preview()} icon="code">
 						<div class="border-t px-4 py-4">
 							<div class="mb-3 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-								<p class="max-w-2xl text-xs leading-5 text-muted-foreground">
-									{m.settings_ai_prompts_preview_description()}
-								</p>
 								<div class="w-full shrink-0 space-y-1.5 sm:w-48">
 									<Label for="ai-prompt-preview-platform" class="text-xs">
 										{m.settings_ai_prompts_preview_platform()}
@@ -439,7 +433,7 @@
 							<pre
 								class="max-h-96 overflow-auto rounded-md bg-background p-4 text-sm leading-6 whitespace-pre-wrap text-foreground">{effectivePreview}</pre>
 						</div>
-					</details>
+					</Disclosure>
 				</div>
 
 				<div class="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
@@ -464,7 +458,10 @@
 						onclick={() => void saveSelected()}
 					>
 						{#if saving}
-							<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+							<ProtectedIcon
+								icon="loading"
+								class="size-4 animate-spin motion-reduce:animate-none"
+							/>
 							{m.settings_ai_prompts_saving()}
 						{:else}
 							<ThemeIcon role="save" class="size-4" />

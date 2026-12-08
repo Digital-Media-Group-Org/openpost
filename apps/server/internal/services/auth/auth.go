@@ -3,6 +3,7 @@ package auth
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"strings"
 	"time"
 
@@ -13,6 +14,10 @@ import (
 const TokenTTL = 7 * 24 * time.Hour
 
 const passwordHashPrefix = "$openpost$bcrypt-sha256$"
+
+// ErrMissingSigningSecret is returned when the service has no JWT secret. An
+// empty HMAC key would let anyone sign a valid session token.
+var ErrMissingSigningSecret = errors.New("the JWT signing secret is empty")
 
 type Service struct {
 	jwtSecret []byte
@@ -34,6 +39,9 @@ func (s *Service) HashPassword(password string) (string, error) {
 
 func (s *Service) CheckPassword(password, hash string) bool {
 	if hash == "" {
+		// Use the same KDF cost when the account does not exist. The fixed hash
+		// is never a credential and cannot make this branch authenticate.
+		_ = bcrypt.CompareHashAndPassword([]byte("$2a$10$7EqJtq98hPqEX7fNZaFWoO5EFnENhRcwkpvaUnZeRsAG57IB6du9e"), prehashPassword(password))
 		return false
 	}
 	candidate := []byte(password)
@@ -81,11 +89,17 @@ func (s *Service) GenerateTokenWithSession(userID, email, sessionID string, expi
 		claims.ID = sessionID
 	}
 
+	if len(s.jwtSecret) == 0 {
+		return "", ErrMissingSigningSecret
+	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString(s.jwtSecret)
 }
 
 func (s *Service) ValidateToken(tokenString string) (*Claims, error) {
+	if len(s.jwtSecret) == 0 {
+		return nil, ErrMissingSigningSecret
+	}
 	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(_ *jwt.Token) (interface{}, error) {
 		return s.jwtSecret, nil
 	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithIssuer("openpost"))

@@ -1,44 +1,49 @@
 <script lang="ts">
-	import * as Sheet from '$lib/components/ui/sheet';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import { Button } from '$lib/components/ui/button';
-	import DestructiveConfirmDialog from '$lib/components/destructive-confirm-dialog.svelte';
-	import type { DestructiveActionOutcome } from '$lib/destructive-action-outcome';
-	import PageLoading from '$lib/components/page-loading.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import EmptyState from '$lib/components/empty-state.svelte';
-	import { client } from '$lib/api/client';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import * as Sheet from '#lib/components/ui/sheet/index.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import DestructiveConfirmDialog from '#lib/components/destructive-confirm-dialog.svelte';
+	import OverflowMenu from '#lib/components/overflow-menu.svelte';
+	import type { DestructiveActionOutcome } from '#lib/destructive-action-outcome.ts';
+	import PageLoading from '#lib/components/page-loading.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import EmptyState from '#lib/components/empty-state.svelte';
+	import { client, type SocialAccount } from '#lib/api/client.ts';
+	import { loadWorkspaceAccounts } from '#lib/api/performance-cache.ts';
 	import { openPostQueryKeys, schedulingPublicationsQueryOptions } from '@openpost/query-catalog';
-	import { queryClient } from '$lib/query/client';
+	import { queryClient } from '#lib/query/client.ts';
 	import {
 		captureQueryMutationSession,
 		queryMutationSessionIsCurrent,
 		settleQueryMutationSession,
 		type QueryMutationSession
-	} from '$lib/query/authorization-boundary';
-	import { reconcileQueryMutation } from '$lib/query/mutation-reconciliation';
-	import { activityBucketForStatus } from '$lib/publication-invalidation';
-	import { mediaUsageStatusLabel } from '$lib/media-presentation';
-	import { schedulingQueryAPI } from '$lib/query/scheduling';
-	import type { components } from '$lib/api/types';
-	import { publicationCalendarOccurrence } from '$lib/publication-calendar';
-	import { workspaceClock } from '$lib/components/compose/schedule-timezone';
-	import { ui } from '$lib/stores/ui.svelte';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
+	} from '#lib/query/authorization-boundary.ts';
+	import { reconcileQueryMutation } from '#lib/query/mutation-reconciliation.ts';
+	import { activityBucketForStatus } from '#lib/publication-invalidation.ts';
+	import { mediaUsageStatusLabel } from '#lib/media-presentation.ts';
+	import { schedulingQueryAPI } from '#lib/query/scheduling.ts';
+	import type { components } from '#lib/api/types.js';
+	import { publicationCalendarOccurrence } from '#lib/publication-calendar.ts';
+	import { workspaceClock } from '#lib/components/compose/schedule-timezone.ts';
+	import { ui } from '#lib/stores/ui.svelte.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
 	import { CalendarDate, type DateValue } from '@internationalized/date';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import { getStatusColor } from '$lib/utils';
-	import PlatformIcon from '$lib/components/platform-icon.svelte';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { formatClockTime } from '#lib/relative-time.ts';
+	import { formatSocialAccountName, getStatusColor } from '#lib/utils.ts';
+	import SocialAccountAvatar from '#lib/components/social-account-avatar.svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { resolveAppPath } from '$lib/app-path';
-	import { m } from '$lib/paraglide/messages';
-	import { getLocaleTag } from '$lib/i18n';
-	import { requestDestructiveAction } from '$lib/destructive-action';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { requestDestructiveAction } from '#lib/destructive-action.ts';
 
 	type Publication = components['schemas']['PublicationResponse'];
 
 	let posts = $state.raw<Publication[]>([]);
+	let accountById = $state<Record<string, SocialAccount>>({});
 	let loading = $state(false);
 	let error = $state('');
 	let open = $state(false);
@@ -138,6 +143,7 @@
 		if (workspaceId !== currentWorkspaceId) return;
 		if (postsWorkspaceId !== workspaceId) {
 			posts = [];
+			accountById = {};
 			postsWorkspaceId = workspaceId;
 			postsDataReady = false;
 		}
@@ -163,6 +169,10 @@
 				posts = sortedPosts(cached);
 				postsDataReady = true;
 			}
+			const accountsRequest = loadWorkspaceAccounts(workspaceId, force).then(
+				(accounts) => Object.fromEntries(accounts.map((account) => [account.id, account] as const)),
+				(): Record<string, SocialAccount> => ({})
+			);
 			if (force) {
 				await queryClient.invalidateQueries({
 					queryKey: options.queryKey,
@@ -174,6 +184,9 @@
 			if (!isCurrentRequest()) return;
 			posts = sortedPosts(publications);
 			postsDataReady = true;
+			const resolvedAccounts = await accountsRequest;
+			if (!isCurrentRequest()) return;
+			accountById = resolvedAccounts;
 		} catch (cause) {
 			if (!isCurrentRequest()) return;
 			error = cause instanceof Error ? cause.message : m.day_posts_load_failed();
@@ -190,12 +203,7 @@
 	}
 
 	function getTime(value: string) {
-		return new Date(value).toLocaleTimeString(getLocaleTag(), {
-			hour: '2-digit',
-			minute: '2-digit',
-			hour12: false,
-			timeZone: viewerTimeZone
-		});
+		return formatClockTime(value, viewerTimeZone);
 	}
 
 	function publicationDayRange() {
@@ -306,7 +314,7 @@
 
 <Sheet.Root {open} onOpenChange={handleOpenChange}>
 	<Sheet.Content side="right" class="w-full! p-0 sm:max-w-lg!" data-testid="day-posts-drawer">
-		<Sheet.Header class="border-b px-4 py-4 pr-14 sm:px-5">
+		<Sheet.Header class="border-b px-4 py-4 pe-14 sm:px-5">
 			<div class="flex items-center justify-between gap-3">
 				<div bind:this={deleteReturnFocus} tabindex="-1" class="min-w-0 outline-none">
 					<Sheet.Title class="truncate text-base font-semibold">{formattedDate}</Sheet.Title>
@@ -316,7 +324,7 @@
 				</div>
 				{#if isFutureDay}
 					<Button size="sm" onclick={handleNewPost}>
-						<ThemeIcon role="add" class="mr-1.5 size-4" />
+						<ThemeIcon role="add" class="me-1.5 size-4" />
 						{m.day_posts_new_for_day()}
 					</Button>
 				{/if}
@@ -394,14 +402,14 @@
 							</time>
 							<button
 								type="button"
-								class="min-w-0 flex-1 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+								class="min-w-0 flex-1 text-start focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 								onclick={() => handleEdit(post)}
 							>
 								<p class="line-clamp-2 text-sm leading-6">{postExcerpt(post)}</p>
 								<div class="mt-2 flex flex-wrap items-center gap-2">
 									<span
 										class={[
-											'rounded-sm px-1.5 py-0.5 text-[11px] font-medium capitalize',
+											'rounded-sm px-1.5 py-0.5 text-xs font-medium capitalize',
 											getStatusColor(post.status)
 										]}>{statusLabel(post.status)}</span
 									>
@@ -413,15 +421,39 @@
 											data-testid="day-post-destinations"
 										>
 											{#each visibleDestinations as destination (destination.social_account_id)}
-												<span
-													class="flex size-6 items-center justify-center rounded-full border border-border bg-background ring-2 ring-background"
-												>
-													<PlatformIcon platform={destination.platform} class="size-3.5" />
-												</span>
+												{@const account = accountById[destination.social_account_id]}
+												{@const destinationName =
+													(account &&
+														(formatSocialAccountName(
+															account.account_username,
+															account.platform,
+															account.alias
+														) ||
+															account.slug)) ||
+													destination.platform}
+												<Tip label={destinationName}>
+													{#snippet trigger(tipProps)}
+														<span
+															{...tipProps}
+															tabindex="-1"
+															class="inline-flex shrink-0 items-center gap-1"
+														>
+															<SocialAccountAvatar
+																name={destinationName}
+																platform={destination.platform}
+																avatarUrl={account?.account_avatar_url ?? ''}
+																size="sm"
+															/>
+															{#if destination.platform === 'youtube'}
+																<span class="text-xs text-muted-foreground">YouTube</span>
+															{/if}
+														</span>
+													{/snippet}
+												</Tip>
 											{/each}
 											{#if hiddenDestinationCount > 0}
 												<span
-													class="flex size-6 items-center justify-center rounded-full border border-border bg-muted text-[10px] font-medium text-muted-foreground ring-2 ring-background"
+													class="flex size-6 items-center justify-center rounded-full border border-border bg-muted text-xs font-medium text-muted-foreground ring-2 ring-background"
 												>
 													+{hiddenDestinationCount}
 												</span>
@@ -430,22 +462,10 @@
 									{/if}
 								</div>
 							</button>
-							<DropdownMenu.Root>
-								<DropdownMenu.Trigger>
-									{#snippet child({ props })}
-										<Button
-											{...props}
-											variant="ghost"
-											size="icon"
-											class="size-11"
-											aria-label={m.day_posts_actions()}
-											><ThemeIcon role="more-horizontal" class="size-4" /></Button
-										>
-									{/snippet}
-								</DropdownMenu.Trigger>
-								<DropdownMenu.Content align="end">
+							<OverflowMenu label={m.day_posts_actions()}>
+								{#snippet items()}
 									<DropdownMenu.Item onclick={() => handleEdit(post)}
-										><ThemeIcon role="edit" class="mr-2 size-4" />{canDeletePublication(post)
+										><ThemeIcon role="edit" class="me-2 size-4" />{canDeletePublication(post)
 											? m.day_posts_edit_in_composer()
 											: m.activity_view_details()}</DropdownMenu.Item
 									>
@@ -456,12 +476,12 @@
 											onclick={(event) => requestDelete(event, post)}
 											><ThemeIcon
 												role="delete"
-												class="mr-2 size-4"
+												class="me-2 size-4"
 											/>{m.day_posts_delete_action()}</DropdownMenu.Item
 										>
 									{/if}
-								</DropdownMenu.Content>
-							</DropdownMenu.Root>
+								{/snippet}
+							</OverflowMenu>
 						</article>
 					{/each}
 				</div>

@@ -1,8 +1,8 @@
 <script lang="ts">
-	import type { components } from '$lib/api/types';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { Button } from '$lib/components/ui/button';
-	import { m } from '$lib/paraglide/messages';
+	import type { components } from '#lib/api/types.js';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
 
 	type InstanceUser = components['schemas']['InstanceUserResponse'];
 
@@ -28,7 +28,7 @@
 		})}
 	>
 		{#if busy}
-			<ProtectedIcon icon="loading" class="size-3.5 animate-spin" />
+			<ProtectedIcon icon="loading" class="size-3.5 animate-spin motion-reduce:animate-none" />
 		{:else}
 			<ThemeIcon role="billing" class="size-3.5" />
 		{/if}
@@ -49,7 +49,7 @@
 			})}
 		>
 			{#if busy}
-				<ProtectedIcon icon="loading" class="size-3.5 animate-spin" />
+				<ProtectedIcon icon="loading" class="size-3.5 animate-spin motion-reduce:animate-none" />
 			{:else}
 				<ThemeIcon role="user" class="size-3.5" />
 			{/if}

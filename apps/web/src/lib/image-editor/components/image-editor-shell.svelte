@@ -1,74 +1,61 @@
 <script lang="ts">
-	import { onMount, tick, untrack } from 'svelte';
+	import { imageEditorErrorMessage } from '#lib/image-editor/animation-error-message.ts';
+	import { onMount, tick } from 'svelte';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { replaceEqualDeep } from '@tanstack/svelte-query';
-	import { captureTelemetryEvent } from '@openpost/telemetry';
-	import { goto } from '$app/navigation';
-	import { resolveAppPath } from '$lib/app-path';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import * as Menubar from '$lib/components/ui/menubar';
-	import * as Sheet from '$lib/components/ui/sheet';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import { Button } from '$lib/components/ui/button';
-	import AppToast from '$lib/components/app-toast.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
+	import { afterNavigate, goto } from '$app/navigation';
+	import { registerCommandProvider } from '#lib/components/command-palette/palette-store.svelte.ts';
+	import { createImageEditorCommandProvider } from '#lib/components/command-palette/image-editor-commands.ts';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import * as Menubar from '#lib/components/ui/menubar/index.ts';
+	import * as Sheet from '#lib/components/ui/sheet/index.ts';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
 	import {
 		prepareRasterOperation,
+		rasterPlanIsCurrent,
 		rasterRenderDocument,
 		type ImageEditorRasterOperation
 	} from '../raster-operations';
 	import { renderImageEditorPage } from '../static-renderer';
 	import { cropRasterResult } from '../raster-result';
-	import SaveIndicator from '$lib/components/save-indicator.svelte';
-	import EditorMenubar from '$lib/components/editor-menubar.svelte';
-	import EditorHeader from '$lib/components/editor-header.svelte';
-	import EditorTitleInput from '$lib/components/editor-title-input.svelte';
-	import EditorWorkspaceTabs from '$lib/components/editor-workspace-tabs.svelte';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import FeedbackDialog from '$lib/components/feedback-dialog.svelte';
+	import EditorMenubar from '#lib/components/editor-menubar.svelte';
+	import EditorTitleMenu from '#lib/components/editor-title-menu.svelte';
+	import EditorHeader from '#lib/components/editor-header.svelte';
+	import EditorTitleInput from '#lib/components/editor-title-input.svelte';
+	import EditorWorkspaceTabs from '#lib/components/editor-workspace-tabs.svelte';
+	import FeedbackDialog from '#lib/components/feedback-dialog.svelte';
 	import ImageEditorGuideDialog from './image-editor-guide-dialog.svelte';
 	import ImageEditorAssistant from './image-editor-assistant.svelte';
-	import CheckpointRemove from './checkpoint-remove.svelte';
+	import ImageAIStudio from './image-ai-studio.svelte';
+	let imageAIStudioOpen = $state(false);
+	let imageAIStudio = $state<{ openFor: (operation: 'generate' | 'edit' | 'fill') => void }>();
+	import ImageEditorVersionsDialogs from './image-editor-versions-dialogs.svelte';
+	import ImageEditorExportDialog from './image-editor-export-dialog.svelte';
+	import {
+		apiErrorStatus,
+		imageEditorImportErrorMessage,
+		isAbortError
+	} from './image-editor-errors';
 	import ImageEditorResizeDialog from './image-editor-resize-dialog.svelte';
-	import { ui } from '$lib/stores/ui.svelte';
-	import { Input } from '$lib/components/ui/input';
-	import * as RadioGroup from '$lib/components/ui/radio-group';
-	import { Slider } from '$lib/components/ui/slider';
-	import AppSelect from '$lib/components/app-select.svelte';
+	import ImageEditorMagicResizeDialog from './image-editor-magic-resize-dialog.svelte';
+	import { ui } from '#lib/stores/ui.svelte.ts';
+	import { auth } from '#lib/stores/auth.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
 	import ImageEditorCanvas from './image-editor-canvas.svelte';
 	import AssetPanel from './asset-panel.svelte';
 	import LayerTree from './layer-tree.svelte';
 	import PropertiesPanel from './properties-panel.svelte';
 	import PageStrip from './page-strip.svelte';
 	import ToolFamilyButton from './tool-family-button.svelte';
-	import TemplatePreview from './template-preview.svelte';
-	import ColorPicker from '$lib/components/color-picker.svelte';
 	import { provideImageEditor, ImageEditorController } from '../editor.svelte';
-	import { connectEditorAgent } from '$lib/editor-agent/browser-relay';
-	import { handleImageAgentRequest } from '$lib/editor-agent/image-executor';
-	import {
-		completeImageEditorReturnToken,
-		createImageEditorDesign,
-		createImageEditorCheckpoint,
-		createImageEditorTemplate,
-		restoreImageEditorRevision,
-		deleteImageEditorCheckpoint,
-		saveImageEditorDesign,
-		updateImageEditorTemplate
-	} from '../api';
-	import {
-		queryImageEditorDesign,
-		queryImageEditorRevision,
-		queryImageEditorRevisions,
-		queryImageEditorTemplates,
-		refreshImageEditorDesign
-	} from '$lib/query/image-editor';
-	import {
-		imageEditorRevisionHasChanges,
-		summarizeImageEditorRevision,
-		type ImageEditorRevisionChanges
-	} from '../revision-summary';
+	import { connectEditorAgent } from '#lib/editor-agent/browser-relay.ts';
+	import { handleImageAgentRequest } from '#lib/editor-agent/image-executor.ts';
+	import { createImageEditorDesign, saveImageEditorDesign } from '../api';
+	import { queryImageEditorDesign, refreshImageEditorDesign } from '#lib/query/image-editor.ts';
 	import {
 		clearLocalImageEditorRecovery,
 		loadLocalImageEditorRecovery,
@@ -88,34 +75,17 @@
 		getGuestImageEditorMediaForMigration,
 		replaceGuestImageEditorMediaIDs
 	} from '../local-persistence';
-	import {
-		publicImageEditorPageCountBucket,
-		trackPublicImageEditorEvent
-	} from '../public-telemetry';
+	import { trackPublicImageEditorEvent } from '../public-telemetry';
 	import {
 		cloneImageEditorDocument,
 		cloneImageEditorLayer,
-		imageEditorPageHasTransparency,
 		validateImageEditorDocument
 	} from '../document';
-	import {
-		downloadRenderedPages,
-		renderImageEditorPages,
-		renderImageEditorPreview,
-		type ImageEditorRenderedPage
-	} from '../static-renderer';
-	import { imageEditorExportBudget } from '../export-budget';
-	import { imageEditorPageDimensions } from '../page-dimensions';
-	import {
-		imageEditorPageExportFingerprint,
-		reusableImageEditorExports,
-		type ImageEditorExportResumeLedger
-	} from '../export-resume';
+	import { renderImageEditorPreview } from '../static-renderer';
 	import { canAttachImageEditorPreview } from '../preview-generation';
 	import { saveImageEditorConflictCopy } from '../conflict-recovery';
 	import {
 		parseImageEditorClipboardLayers,
-		parseImageEditorExportResumeLedger,
 		parseImageEditorLayoutPreferences,
 		parseImageEditorRecentColors,
 		parseImageEditorTabMessage,
@@ -125,28 +95,33 @@
 	import { ImageEditorBackgroundRemoval } from '../background-removal';
 	import type {
 		ImageEditorBrandKit,
-		ImageEditorDocument,
 		ImageEditorDocumentResponse,
 		ImageEditorLayer,
-		ImageEditorRevisionResponse,
-		ImageEditorRevisionSummary,
-		ImageEditorTemplate,
 		ImageEditorTool
 	} from '../types';
 	import type { SelectionPoint } from '../selection';
-	import { getAuthenticatedMediaURL } from '$lib/media-url';
-	import { uploadMediaFile } from '$lib/media-upload-client';
+	import { getAuthenticatedMediaURL } from '#lib/media-url.ts';
+	import { uploadMediaFile } from '#lib/media-upload-client.ts';
 	import {
 		captureQueryMutationSession,
 		queryMutationSessionIsCurrent,
 		type QueryMutationSession
-	} from '$lib/query/authorization-boundary';
-	import { editorHandoffReturnURL, loadEditorHandoff } from '$lib/editor-handoff';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import type { ThemeIconRole } from '$lib/themes/contracts.js';
-	import type { ProtectedIconRole } from '$lib/themes/icons/protected-icon.js';
-	import { m } from '$lib/paraglide/messages';
-	import { getLocaleTag } from '$lib/i18n';
+	} from '#lib/query/authorization-boundary.ts';
+	import { editorHandoffReturnURL, loadEditorHandoff } from '#lib/editor-handoff.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import type { ThemeIconRole } from '#lib/themes/contracts.js';
+	import type { ProtectedIconRole } from '#lib/themes/icons/protected-icon.js';
+	import { provideImageEditorCommands } from '../command-context';
+	import { provideColorPickerPalette } from '#lib/components/color-picker-context.ts';
+	import IconTooltip from './icon-tooltip.svelte';
+	import { showToast } from '#lib/toast.ts';
+	import {
+		IMAGE_EDITOR_ALIGN_ACTIONS,
+		imageEditorAlignActionEnabled,
+		runImageEditorAlignAction,
+		type ImageEditorAlignAction
+	} from '../layer-align';
+	import { m } from '#lib/paraglide/messages.js';
 	import { startImageEditorMetric } from '../telemetry';
 	import {
 		imageEditorCommand,
@@ -155,12 +130,14 @@
 		imageEditorCommandsForCompactMenu,
 		imageEditorCommandsForMobileGroup,
 		imageEditorCommandsForRail,
+		imageEditorCommandsForRailSlot,
 		imageEditorShortcutLabel,
 		IMAGE_EDITOR_COMPACT_MENU_CATEGORIES,
 		IMAGE_EDITOR_COMMANDS,
 		type ImageEditorCompactMenuCategory,
 		type ImageEditorCommandDescriptor,
-		type ImageEditorCommandID
+		type ImageEditorCommandID,
+		type ImageEditorCommandRailSlot
 	} from '../commands';
 	import {
 		createImageEditorProjectArchive,
@@ -197,6 +174,7 @@
 	const coverHandoff = $derived(
 		Boolean(returnToken && loadEditorHandoff(returnToken, 'image')?.purpose === 'destination_cover')
 	);
+
 	const attachLabel = $derived(
 		coverHandoff ? m.compose_cover_use_design() : m.image_editor_attach()
 	);
@@ -206,6 +184,7 @@
 			textAppearance: () => (coverHandoff ? 'over-image' : 'standard')
 		})
 	);
+
 	let agentConnectionStatus = $state<'connected' | 'disconnected' | 'working'>('disconnected');
 	let agentSessionID = $state<string | null>(null);
 	$effect(() => {
@@ -231,8 +210,6 @@
 	const LEGACY_DEFAULT_LAYERS_HEIGHT = 280;
 	const EDIT_LAYERS_USER_SIZED_KEY = 'openpost-image-editor-edit-layers-user-sized-v2';
 	const COLOR_LAYERS_HEIGHT_KEY = 'openpost-image-editor-color-layers-height-v1';
-	const EXPORT_PREVIEW_DEBOUNCE_MS = 250;
-	const EXPORT_QUALITY_DECIMAL_PLACES = 2;
 	type SaveRequest = {
 		coverPreviewMediaID?: string;
 		recoveryReason: 'idle' | 'export' | 'close';
@@ -273,9 +250,7 @@
 	let lastPreviewAt = 0;
 	let coverPreviewMediaID = '';
 	let exportDialogOpen = $state(false);
-	let exportToastVisible = $state(false);
-	let firstEditHintVisible = $state(false);
-	let firstEditActionLabel = $state<string | undefined>();
+	let exportDialog = $state<{ openExport: (mode: 'download' | 'media' | 'attach') => void }>();
 	let helpDialogOpen = $state(false);
 	type CompactMenuSection = ImageEditorCompactMenuCategory | 'file' | 'view' | 'help';
 	const compactMenuSections: readonly CompactMenuSection[] = [
@@ -315,7 +290,6 @@
 	let conflictBusy = $state(false);
 	let conflictOperationSequence = 0;
 	let conflictError = $state('');
-	let conflictServerRevision = $state<number | null>(null);
 	let conflictPreservedCopy = $state.raw<ImageEditorDocumentResponse | null>(null);
 	let recoveryError = $state('');
 	let recoveredDocument: ImageEditorDocumentResponse['document'] | null = null;
@@ -323,32 +297,14 @@
 	let missingMedia = $state.raw<Array<{ mediaID: string; layerID?: string }>>([]);
 	let initialMissingMediaLoaded = false;
 	let historyDialogOpen = $state(false);
-	let historyMutationSequence = 0;
+	let versionsDialogs = $state<{
+		openHistory: () => Promise<void>;
+		openTemplateDialog: () => Promise<void>;
+	}>();
 	let checkpointDialogOpen = $state(false);
 	let templateDialogOpen = $state(false);
 	let resizeDialogOpen = $state(false);
-	let exportMode = $state<'download' | 'media' | 'attach'>('download');
-	let exportAllPages = $state(true);
-	let exportBusy = $state(false);
-	let exportProgress = $state('');
-	let exportError = $state('');
-	let exportSuccessfulByPage = $state.raw<Record<string, string>>({});
-	let exportResumeLedger = $state.raw<ImageEditorExportResumeLedger>({});
-	let exportAbort: AbortController | null = null;
-	let exportPreview = $state.raw<{
-		document: ImageEditorDocument;
-		pageIDsKey: string;
-		pages: ImageEditorRenderedPage[];
-		objectURL: string;
-		totalBytes: number;
-	} | null>(null);
-	let exportPreviewBusy = $state(false);
-	let exportPreviewError = $state('');
-	let exportPreviewProgress = $state('');
-	let exportPreviewGeneration = 0;
-	let exportPreviewTimer: ReturnType<typeof setTimeout> | undefined;
-	let exportPreviewTask: Promise<void> | null = null;
-	let exportPreviewAbort: AbortController | null = null;
+	let magicResizeDialogOpen = $state(false);
 	let externalDropBusy = $state(false);
 	let externalDropProgress = $state('');
 	let externalDropError = $state('');
@@ -403,6 +359,7 @@
 			checkpointDialogOpen ||
 			templateDialogOpen ||
 			resizeDialogOpen ||
+			magicResizeDialogOpen ||
 			guideDialogOpen ||
 			exportDialogOpen ||
 			helpDialogOpen ||
@@ -428,6 +385,7 @@
 	let rasterError = $state('');
 	let rasterAbort: AbortController | null = null;
 	let backgroundOptimizeDialogOpen = $state(false);
+	let backgroundKeepOriginal = false;
 	let mobileSheet = $state<'assets' | 'layers' | 'properties' | null>(null);
 	let assetOverlayOpen = $state(false);
 	let assetOverlayTrigger = $state<HTMLButtonElement | null>(null);
@@ -438,42 +396,39 @@
 		assetOverlayTrigger?.focus();
 	}
 	let activeEditorWorkspace = $state<'edit' | 'color'>('edit');
+	const desktopViewport = new MediaQuery('(min-width: 1024px)');
+	let titleRenaming = $state(false);
 	const shortViewport = new MediaQuery('(max-width: 1023px) and (max-height: 520px)');
 	const compactPages = $derived(activeEditorWorkspace === 'color' && shortViewport.current);
 	const pagesExpanded = $derived(editor.pagesExpanded && !compactPages);
 	let focusedCanvas = $state(false);
+	$effect(() => {
+		if (
+			activeEditorWorkspace === 'color' &&
+			!focusedCanvas &&
+			(!desktopViewport.current || editor.rightPanelVisible)
+		)
+			return;
+		editor.colorComparisonBefore = false;
+		editor.colorComparisonPage = false;
+		editor.colorComparisonLayerIDs = [];
+	});
 	let copiedLayers = $state.raw<ImageEditorLayer[]>([]);
 	let pixelSelectionActions = $state.raw<PixelSelectionActions | null>(null);
 	let statusAnnouncement = $state('');
 	let suppressSavedAnnouncementUntil = 0;
-	let revisions = $state<ImageEditorRevisionSummary[]>([]);
-	let historyBusy = $state(false);
-	let historyPageBusy = $state(false);
-	let historyError = $state('');
-	let revisionNextCursor = $state('');
-	let revisionPreview = $state.raw<ImageEditorRevisionResponse | null>(null);
-	let revisionPreviewBusy = $state(false);
-	let revisionPreviewPage = $state(0);
-	let restoreConfirmOpen = $state(false);
-	let revisionPreviewRequest = 0;
-	let revisionPreviewController: AbortController | null = null;
-	let revisionChanges = $derived.by<ImageEditorRevisionChanges | null>(() =>
-		editor.document && revisionPreview
-			? summarizeImageEditorRevision(editor.document, revisionPreview.document, {
-					currentCoverPreviewMediaID: coverPreviewMediaID,
-					targetCoverPreviewMediaID: revisionPreview.cover_preview_media_id
-				})
-			: null
-	);
-	let checkpointName = $state('');
-	let templateName = $state('');
-	let templateCategory = $state<string>(m.image_editor_workspace_category());
-	let templateTargetID = $state('new');
-	let workspaceTemplates = $state<ImageEditorTemplate[]>([]);
-	let marqueeSlotTool = $state<'marquee' | 'ellipse_marquee'>('marquee');
-	let lassoSlotTool = $state<'lasso' | 'polygonal_lasso'>('lasso');
-	let fillSlotTool = $state<'bucket' | 'gradient'>('bucket');
-	let eraserSlotTool = $state<'eraser' | 'magic_eraser'>('eraser');
+	type SelectSlotTool = Extract<
+		ImageEditorTool,
+		'select' | 'marquee' | 'ellipse_marquee' | 'lasso' | 'polygonal_lasso' | 'magic_wand'
+	>;
+	type DrawSlotTool = Extract<
+		ImageEditorTool,
+		'pencil' | 'eraser' | 'magic_eraser' | 'bucket' | 'gradient'
+	>;
+	type ViewSlotTool = Extract<ImageEditorTool, 'hand' | 'zoom'>;
+	let selectSlotTool = $state<SelectSlotTool>('select');
+	let drawSlotTool = $state<DrawSlotTool>('pencil');
+	let viewSlotTool = $state<ViewSlotTool>('hand');
 	let shapeSlotKind = $state<'rectangle' | 'rounded_rectangle' | 'ellipse' | 'line'>('rectangle');
 	let mobileSelectTool = $state<ImageEditorTool>('select');
 	let mobileDrawTool = $state<ImageEditorTool>('pencil');
@@ -481,7 +436,9 @@
 	let inspectorPanelWidth = $state(320);
 	let layersPanelHeight = $state(160);
 	let layersPanelUserSized = $state(false);
-	let colorLayersPanelHeight = $state(120);
+	// Four layer rows under the header, so Color mode still shows a usable stack.
+	const COLOR_LAYERS_DEFAULT_HEIGHT = 168;
+	let colorLayersPanelHeight = $state(COLOR_LAYERS_DEFAULT_HEIGHT);
 	let colorLayersPanelUserSized = $state(false);
 	let pagesPanelHeight = $state(132);
 	let inspectorElement = $state<HTMLElement>();
@@ -497,7 +454,7 @@
 		activeEditorWorkspace === 'color'
 			? colorLayersPanelUserSized
 				? colorLayersPanelHeight
-				: 120
+				: Math.min(layersPanelMaximum(), COLOR_LAYERS_DEFAULT_HEIGHT)
 			: layersPanelUserSized
 				? layersPanelHeight
 				: naturalLayersPanelHeight
@@ -506,182 +463,12 @@
 	let meaningfulEditTracked = false;
 	let panelResize:
 		| {
-				panel: 'inspector' | 'layers';
+				panel: 'inspector' | 'layers' | 'pages';
 				startX: number;
 				startY: number;
 				startSize: number;
 		  }
 		| undefined;
-	let exportPages = $derived.by(() => {
-		if (!editor.document) return [];
-		return exportAllPages && !(coverHandoff && exportMode === 'attach')
-			? editor.document.pages
-			: editor.document.pages.filter((page) => page.id === editor.activePageID);
-	});
-	let exportHasTransparency = $derived(exportPages.some(imageEditorPageHasTransparency));
-	let exportFormat = $derived(editor.document?.export_defaults.format ?? 'png');
-	let exportSupportsTransparency = $derived(exportFormat !== 'jpeg');
-	let exportPixelCount = $derived(
-		editor.document
-			? exportPages.reduce((total, page) => {
-					const size = imageEditorPageDimensions(editor.document!, page);
-					return total + size.width * size.height;
-				}, 0)
-			: 0
-	);
-	let exportSizeLabel = $derived.by(() => {
-		if (!editor.document || exportPages.length === 0) return '';
-		const first = imageEditorPageDimensions(editor.document, exportPages[0]);
-		return exportPages.every((page) => {
-			const size = imageEditorPageDimensions(editor.document!, page);
-			return size.width === first.width && size.height === first.height;
-		})
-			? `${first.width} × ${first.height}`
-			: m.image_editor_mixed_sizes();
-	});
-	let exportBudget = $derived(
-		editor.document
-			? imageEditorExportBudget(
-					editor.document,
-					exportPages.map((page) => page.id)
-				)
-			: null
-	);
-
-	function exportPageIDsKey(pageIDs: readonly string[]): string {
-		return pageIDs.join('\u0000');
-	}
-
-	function clearEncodedExportPreview(): void {
-		if (exportPreview) URL.revokeObjectURL(exportPreview.objectURL);
-		exportPreview = null;
-	}
-
-	async function prepareEncodedExportPreview(
-		document: ImageEditorDocument,
-		pageIDs: string[],
-		pageIDsKey: string,
-		generation: number,
-		controller: AbortController
-	): Promise<void> {
-		try {
-			const pages = await renderImageEditorPages(
-				document,
-				pageIDs,
-				(done, total) => {
-					if (generation !== exportPreviewGeneration) return;
-					exportPreviewProgress = m.image_editor_export_preview_encoding_progress({
-						done,
-						total
-					});
-				},
-				controller.signal
-			);
-			controller.signal.throwIfAborted();
-			if (generation !== exportPreviewGeneration || pages.length === 0) return;
-			const objectURL = URL.createObjectURL(pages[0].blob);
-			if (generation !== exportPreviewGeneration || controller.signal.aborted) {
-				URL.revokeObjectURL(objectURL);
-				return;
-			}
-			clearEncodedExportPreview();
-			exportPreview = {
-				document,
-				pageIDsKey,
-				pages,
-				objectURL,
-				totalBytes: pages.reduce((total, page) => total + page.blob.size, 0)
-			};
-		} catch (cause) {
-			if (
-				generation !== exportPreviewGeneration ||
-				(cause instanceof DOMException && cause.name === 'AbortError')
-			)
-				return;
-			exportPreviewError =
-				cause instanceof Error && cause.message
-					? cause.message
-					: m.image_editor_export_preview_failed();
-		} finally {
-			if (generation === exportPreviewGeneration) {
-				exportPreviewBusy = false;
-				exportPreviewProgress = '';
-			}
-		}
-	}
-
-	async function queueEncodedExportPreview(
-		document: ImageEditorDocument,
-		pageIDs: string[],
-		pageIDsKey: string,
-		generation: number
-	): Promise<void> {
-		if (exportPreviewTask) await exportPreviewTask.catch(() => undefined);
-		if (generation !== exportPreviewGeneration || !editorViewActive) return;
-		const controller = new AbortController();
-		exportPreviewAbort = controller;
-		const task = prepareEncodedExportPreview(document, pageIDs, pageIDsKey, generation, controller);
-		exportPreviewTask = task;
-		try {
-			await task;
-		} finally {
-			if (exportPreviewTask === task) exportPreviewTask = null;
-			if (exportPreviewAbort === controller) exportPreviewAbort = null;
-		}
-	}
-
-	function restartEncodedExportPreview(
-		document: ImageEditorDocument | null,
-		pageIDs: string[],
-		allowed: boolean
-	): void {
-		exportPreviewGeneration++;
-		const generation = exportPreviewGeneration;
-		if (exportPreviewTimer) clearTimeout(exportPreviewTimer);
-		exportPreviewTimer = undefined;
-		exportPreviewAbort?.abort();
-		clearEncodedExportPreview();
-		exportPreviewError = '';
-		exportPreviewProgress = '';
-		exportPreviewBusy = false;
-		if (!exportDialogOpen || !document || !allowed || pageIDs.length === 0) return;
-
-		exportPreviewBusy = true;
-		exportPreviewProgress = m.image_editor_export_preview_encoding();
-		const pageIDsKey = exportPageIDsKey(pageIDs);
-		exportPreviewTimer = setTimeout(() => {
-			exportPreviewTimer = undefined;
-			void queueEncodedExportPreview(document, pageIDs, pageIDsKey, generation);
-		}, EXPORT_PREVIEW_DEBOUNCE_MS);
-	}
-
-	$effect(() => {
-		const document = editor.document;
-		const pageIDs = exportPages.map((page) => page.id);
-		const allowed = exportBudget?.allowed ?? false;
-		const open = exportDialogOpen;
-		untrack(() => restartEncodedExportPreview(open ? document : null, pageIDs, allowed));
-	});
-
-	function retryEncodedExportPreview(): void {
-		const document = editor.document;
-		const pageIDs = exportPages.map((page) => page.id);
-		restartEncodedExportPreview(document, pageIDs, exportBudget?.allowed ?? false);
-	}
-
-	function preparedExportPages(
-		document: ImageEditorDocument,
-		pageIDs: readonly string[]
-	): ImageEditorRenderedPage[] | null {
-		return exportPreview?.document === document &&
-			exportPreview.pageIDsKey === exportPageIDsKey(pageIDs)
-			? exportPreview.pages
-			: null;
-	}
-
-	function formattedExportBytes(bytes: number): string {
-		return new Intl.NumberFormat(getLocaleTag()).format(bytes);
-	}
 
 	$effect(() => {
 		if (!toolPreferencesReady) return;
@@ -723,65 +510,6 @@
 		}
 	}
 
-	$effect(() => {
-		if (
-			coverHandoff &&
-			exportMode === 'attach' &&
-			editor.document?.export_defaults.format === 'webp'
-		) {
-			editor.mutate('Change cover export format', (document) => {
-				document.export_defaults.format = 'png';
-			});
-		}
-	});
-
-	function openExport(mode: 'download' | 'media' | 'attach'): void {
-		if (editor.floatingPixelSelection) editor.commitFloatingPixelSelection();
-		exportMode = guestMode ? 'download' : mode;
-		exportError = '';
-		loadExportResumeLedger();
-		exportDialogOpen = true;
-	}
-
-	function exportResumeKey(): string {
-		return `openpost-image-editor-export-v1:${editor.id}:${exportMode}:${editor.document?.export_defaults.format ?? 'png'}`;
-	}
-
-	function loadExportResumeLedger(): void {
-		if (!editor.document || exportMode === 'download') {
-			exportResumeLedger = {};
-			exportSuccessfulByPage = {};
-			return;
-		}
-		try {
-			exportResumeLedger = parseImageEditorExportResumeLedger(
-				sessionStorage.getItem(exportResumeKey()) || '{}'
-			);
-		} catch {
-			exportResumeLedger = {};
-		}
-		exportSuccessfulByPage = reusableImageEditorExports(editor.document, exportResumeLedger);
-	}
-
-	function storeExportResumeLedger(): void {
-		if (exportMode === 'download') return;
-		try {
-			sessionStorage.setItem(exportResumeKey(), JSON.stringify(exportResumeLedger));
-		} catch {
-			// Resume state is optional when session storage is unavailable.
-		}
-	}
-
-	function clearExportResumeLedger(): void {
-		try {
-			sessionStorage.removeItem(exportResumeKey());
-		} catch {
-			// Session storage may be unavailable in hardened browser contexts.
-		}
-		exportResumeLedger = {};
-		exportSuccessfulByPage = {};
-	}
-
 	async function saveToOpenPost(): Promise<void> {
 		if (guestMode && !(await saveNow(undefined, 'close'))) return;
 		await onSaveToOpenPost?.();
@@ -805,7 +533,6 @@
 					(message.revision ?? 0) > editor.revision &&
 					editor.saveState !== 'saved'
 				) {
-					conflictServerRevision = message.revision ?? null;
 					conflictError = '';
 					editor.saveState = 'conflict';
 					editor.saveMessage = m.image_editor_save_conflict();
@@ -865,34 +592,6 @@
 			toolPreferencesReady = true;
 		}
 		try {
-			firstEditActionLabel =
-				window.innerWidth < 1024 ? m.image_editor_open_properties() : undefined;
-			if (!localStorage.getItem('openpost-image-editor-first-edit-v1')) {
-				const textLayers =
-					editor.activePage?.layers.filter(
-						(layer) => layer.type === 'text' && Boolean(layer.text?.text.trim())
-					) ?? [];
-				const editableTextLayers = textLayers.filter(
-					(layer) => (layer.text?.text.trim().length ?? 0) > 2
-				);
-				const firstTextLayer = (
-					editableTextLayers.length > 0 ? editableTextLayers : textLayers
-				).reduce<ImageEditorLayer | undefined>(
-					(largest, layer) =>
-						!largest || (layer.text?.font_size ?? 0) > (largest.text?.font_size ?? 0)
-							? layer
-							: largest,
-					undefined
-				);
-				if (firstTextLayer) {
-					editor.selectLayer(firstTextLayer.id);
-					firstEditHintVisible = true;
-				}
-			}
-		} catch {
-			// First-edit guidance is optional when browser storage is unavailable.
-		}
-		try {
 			editor.setRecentColors(
 				parseImageEditorRecentColors(
 					localStorage.getItem('openpost-image-editor-recent-colors-v1') || '[]'
@@ -906,16 +605,23 @@
 				localStorage.getItem('openpost-image-editor-layout-v1') || '{}'
 			);
 			inspectorPanelWidth = clampPanelSize(stored.inspector, 280, 480, inspectorPanelWidth);
+
 			const editLayersWereUserSized =
 				localStorage.getItem(EDIT_LAYERS_USER_SIZED_KEY) === '1' ||
 				(stored.layers !== undefined && stored.layers !== LEGACY_DEFAULT_LAYERS_HEIGHT);
+
 			if (stored.layers !== undefined && editLayersWereUserSized) {
 				layersPanelHeight = clampPanelSize(stored.layers, 120, 520, layersPanelHeight);
 				layersPanelUserSized = true;
 			}
 			const storedColorLayers = Number(localStorage.getItem(COLOR_LAYERS_HEIGHT_KEY));
 			if (Number.isFinite(storedColorLayers) && storedColorLayers > 0) {
-				colorLayersPanelHeight = clampPanelSize(storedColorLayers, 120, 520, 120);
+				colorLayersPanelHeight = clampPanelSize(
+					storedColorLayers,
+					120,
+					520,
+					COLOR_LAYERS_DEFAULT_HEIGHT
+				);
 				colorLayersPanelUserSized = true;
 			}
 			pagesPanelHeight = clampPanelSize(stored.pages, 120, 320, pagesPanelHeight);
@@ -1007,31 +713,37 @@
 			editorViewActive = false;
 			if (guestMode) releaseLocalImageEditorMediaForDesign(editor.id);
 			rasterAbort?.abort();
-			exportPreviewGeneration++;
 			unsubscribe();
 			clearTimeout(saveTimer);
 			clearTimeout(previewTimer);
-			if (exportPreviewTimer) clearTimeout(exportPreviewTimer);
-			exportPreviewAbort?.abort();
-			clearEncodedExportPreview();
 			backgroundRemoval.dispose();
 			designChannel?.close();
 			window.removeEventListener('beforeunload', beforeUnload);
 		};
 	});
 
-	function dismissFirstEditHint(): void {
-		firstEditHintVisible = false;
-		try {
-			localStorage.setItem('openpost-image-editor-first-edit-v1', '1');
-		} catch {
-			// The hint may return when browser storage is unavailable.
+	function openProperties(): void {
+		if (activeEditorWorkspace !== 'color') {
+			mobileSheet = 'properties';
+			return;
 		}
+		editor.rightPanelVisible = true;
+		focusedCanvas = false;
+		requestAnimationFrame(() => {
+			document
+				.querySelector<HTMLElement>(
+					'[data-image-color-workspace] [role="tab"][aria-selected="true"]'
+				)
+				?.focus();
+		});
 	}
 
-	function openFirstEditProperties(): void {
-		if (window.innerWidth < 1024) mobileSheet = 'properties';
-		dismissFirstEditHint();
+	function saveStateIconLabel(): string {
+		if (editor.saveState === 'saving') return m.common_saving();
+		if (editor.saveState === 'saved')
+			return guestMode ? m.image_editor_public_saved_device() : m.video_editor_saved_cloud();
+		if (editor.saveState === 'idle') return m.image_editor_autosave();
+		return editor.saveMessage;
 	}
 
 	function toggleInspectorPanel(): void {
@@ -1114,7 +826,6 @@
 
 	function handleWindowResize(): void {
 		desktopViewportWidth = window.innerWidth;
-		firstEditActionLabel = window.innerWidth < 1024 ? m.image_editor_open_properties() : undefined;
 		constrainDesktopPanelWidths();
 		constrainLayersPanelHeightFromDom();
 		requestAnimationFrame(() => {
@@ -1122,7 +833,7 @@
 		});
 	}
 
-	function startPanelResize(event: PointerEvent, panel: 'inspector' | 'layers'): void {
+	function startPanelResize(event: PointerEvent, panel: 'inspector' | 'layers' | 'pages'): void {
 		if (event.button !== 0) return;
 		const handle = event.currentTarget;
 		if (!(handle instanceof HTMLElement)) return;
@@ -1135,18 +846,32 @@
 			panel,
 			startX: event.clientX,
 			startY: event.clientY,
-			startSize: panel === 'inspector' ? inspectorPanelWidth : activeLayersPanelHeight()
+			startSize:
+				panel === 'inspector'
+					? inspectorPanelWidth
+					: panel === 'pages'
+						? pagesPanelHeight
+						: activeLayersPanelHeight()
 		};
 	}
 
 	function resizePanels(event: PointerEvent): void {
 		if (!panelResize) return;
 		if (panelResize.panel === 'inspector') {
+			// The inspector sits at the inline end, so dragging toward the start widens it.
+			const towardStart = (event.clientX - panelResize.startX) * (rtlChrome() ? -1 : 1);
 			inspectorPanelWidth = clampPanelSize(
-				panelResize.startSize - (event.clientX - panelResize.startX),
+				panelResize.startSize - towardStart,
 				280,
 				panelMaximum(),
 				inspectorPanelWidth
+			);
+		} else if (panelResize.panel === 'pages') {
+			pagesPanelHeight = clampPanelSize(
+				panelResize.startSize + (panelResize.startY - event.clientY),
+				88,
+				480,
+				pagesPanelHeight
 			);
 		} else {
 			setActiveLayersPanelHeight(
@@ -1223,13 +948,22 @@
 		storeViewPreferences();
 	}
 
-	function resizePanelWithKeyboard(event: KeyboardEvent, panel: 'inspector' | 'layers'): void {
+	function rtlChrome(): boolean {
+		return document.documentElement.dir === 'rtl';
+	}
+
+	function resizePanelWithKeyboard(
+		event: KeyboardEvent,
+		panel: 'inspector' | 'layers' | 'pages'
+	): void {
 		const verticalSeparator = panel === 'inspector';
+
 		if (
 			(verticalSeparator && event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') ||
 			(!verticalSeparator && event.key !== 'ArrowUp' && event.key !== 'ArrowDown')
 		)
 			return;
+
 		const direction =
 			event.key === 'ArrowRight' || event.key === 'ArrowDown'
 				? 1
@@ -1241,10 +975,17 @@
 		const step = event.shiftKey ? 32 : 8;
 		if (panel === 'inspector') {
 			inspectorPanelWidth = clampPanelSize(
-				inspectorPanelWidth - direction * step,
+				inspectorPanelWidth - direction * (rtlChrome() ? -1 : 1) * step,
 				280,
 				panelMaximum(),
 				inspectorPanelWidth
+			);
+		} else if (panel === 'pages') {
+			pagesPanelHeight = clampPanelSize(
+				pagesPanelHeight - direction * step,
+				88,
+				480,
+				pagesPanelHeight
 			);
 		} else {
 			if (!activeLayersPanelIsUserSized()) {
@@ -1342,19 +1083,11 @@
 	}
 
 	function openConflictRecovery(): void {
-		conflictServerRevision = null;
 		conflictError = '';
 		editor.saveState = 'conflict';
 		editor.saveMessage = m.image_editor_save_conflict();
 		conflictDialogOpen = true;
 		statusAnnouncement = m.image_editor_conflict_title();
-		void refreshImageEditorDesign(editor.workspaceID, editor.id)
-			.then((latest) => {
-				if (conflictDialogOpen && latest.revision > editor.revision) {
-					conflictServerRevision = latest.revision;
-				}
-			})
-			.catch(() => undefined);
 	}
 
 	async function performSave(request: SaveRequest): Promise<SaveAttemptResult> {
@@ -1431,7 +1164,7 @@
 				statusAnnouncement = editor.saveMessage;
 			} else {
 				editor.saveState = 'error';
-				editor.saveMessage = cause instanceof Error ? cause.message : m.image_editor_save_failed();
+				editor.saveMessage = imageEditorErrorMessage(cause) ?? m.image_editor_save_failed();
 				statusAnnouncement = editor.saveMessage;
 			}
 			return retryable ? 'retry' : 'blocked';
@@ -1526,13 +1259,11 @@
 			coverPreviewMediaID = response.cover_preview_media_id ?? '';
 			await clearLocalImageEditorRecovery(editor.id);
 			conflictDialogOpen = false;
-			conflictServerRevision = null;
 			conflictPreservedCopy = null;
 			statusAnnouncement = m.image_editor_conflict_reloaded_with_copy();
 		} catch (cause) {
 			if (!editorMutationViewIsCurrent(view)) return;
-			conflictError =
-				cause instanceof Error ? cause.message : m.image_editor_conflict_preserve_failed();
+			conflictError = imageEditorErrorMessage(cause) ?? m.image_editor_conflict_preserve_failed();
 			statusAnnouncement = conflictError;
 		} finally {
 			if (operationSequence === conflictOperationSequence) conflictBusy = false;
@@ -1549,17 +1280,16 @@
 			const saved =
 				conflictPreservedCopy ??
 				(await saveImageEditorConflictCopy(editor.workspaceID, editor.id, editor.document));
+
 			if (!editorMutationViewIsCurrent(view)) return;
 			editor.load(saved);
 			conflictDialogOpen = false;
-			conflictServerRevision = null;
 			conflictPreservedCopy = null;
 			await clearLocalImageEditorRecovery(editor.id);
 			await goto(resolveAppPath(`/image-editor/${saved.id}`));
 		} catch (cause) {
 			if (!editorMutationViewIsCurrent(view)) return;
-			conflictError =
-				cause instanceof Error ? cause.message : m.image_editor_conflict_preserve_failed();
+			conflictError = imageEditorErrorMessage(cause) ?? m.image_editor_conflict_preserve_failed();
 			statusAnnouncement = conflictError;
 		} finally {
 			if (operationSequence === conflictOperationSequence) conflictBusy = false;
@@ -1614,8 +1344,7 @@
 			setTimeout(() => URL.revokeObjectURL(url), 0);
 			statusAnnouncement = m.image_editor_project_exported();
 		} catch (cause) {
-			projectError =
-				cause instanceof Error ? cause.message : m.image_editor_project_export_failed();
+			projectError = imageEditorErrorMessage(cause) ?? m.image_editor_project_export_failed();
 			statusAnnouncement = projectError;
 		} finally {
 			projectBusy = false;
@@ -1714,7 +1443,7 @@
 						})
 					: m.image_editor_project_import_partial_recoverable({
 							count: recovery.replacements.size,
-							error: cause instanceof Error ? cause.message : m.image_editor_project_import_failed()
+							error: imageEditorErrorMessage(cause) ?? m.image_editor_project_import_failed()
 						});
 			statusAnnouncement = projectError;
 		} finally {
@@ -1776,6 +1505,14 @@
 		missingMedia = [];
 	}
 
+	// Back returns to Media when the design was opened there, and to Your designs otherwise.
+	let backPath = '/image-editor';
+
+	afterNavigate(({ from, shallow, type }) => {
+		if (shallow && type === 'goto') return;
+		if (from?.route.id === '/media') backPath = `/media${from.url.search}`;
+	});
+
 	async function goBack(): Promise<void> {
 		if (editor.canEdit) {
 			const saved = editor.saveState === 'saved' ? true : await saveNow(undefined, 'close');
@@ -1790,243 +1527,7 @@
 				return;
 			}
 		}
-		await goto(resolveAppPath(guestMode ? '/image-editor' : '/media'));
-	}
-
-	async function openHistory(): Promise<void> {
-		if (guestMode) return;
-		setHistoryDialogOpen(true);
-		invalidateRevisionPreview();
-		historyBusy = true;
-		historyError = '';
-		revisionPreview = null;
-		revisionPreviewPage = 0;
-		restoreConfirmOpen = false;
-		revisionNextCursor = '';
-		try {
-			if (!(await saveNow())) throw new Error(m.image_editor_checkpoint_save_first());
-			const page = await queryImageEditorRevisions(editor.workspaceID, editor.id);
-			revisions = page.revisions;
-			revisionNextCursor = page.nextCursor ?? '';
-		} catch (cause) {
-			historyError = cause instanceof Error ? cause.message : m.image_editor_history_load_failed();
-		} finally {
-			historyBusy = false;
-		}
-	}
-
-	async function loadMoreRevisions(): Promise<void> {
-		if (!revisionNextCursor || historyPageBusy) return;
-		historyPageBusy = true;
-		historyError = '';
-		try {
-			const page = await queryImageEditorRevisions(editor.workspaceID, editor.id, {
-				cursor: revisionNextCursor
-			});
-			const known = new Set(revisions.map((revision) => revision.id));
-			revisions = [...revisions, ...page.revisions.filter((revision) => !known.has(revision.id))];
-			revisionNextCursor = page.nextCursor ?? '';
-		} catch (cause) {
-			historyError = cause instanceof Error ? cause.message : m.image_editor_history_load_failed();
-		} finally {
-			historyPageBusy = false;
-		}
-	}
-
-	function invalidateRevisionPreview(): void {
-		revisionPreviewRequest += 1;
-		revisionPreviewController?.abort();
-		revisionPreviewController = null;
-		revisionPreviewBusy = false;
-		revisionPreview = null;
-	}
-
-	function setHistoryDialogOpen(open: boolean): void {
-		if (historyDialogOpen === open) return;
-		historyDialogOpen = open;
-		invalidateRevisionPreview();
-		if (!open) restoreConfirmOpen = false;
-	}
-
-	async function inspectRevision(revision: ImageEditorRevisionSummary): Promise<void> {
-		revisionPreviewController?.abort();
-		const controller = new AbortController();
-		revisionPreviewController = controller;
-		const request = ++revisionPreviewRequest;
-		revisionPreviewBusy = true;
-		historyError = '';
-		revisionPreviewPage = 0;
-		try {
-			const preview = await queryImageEditorRevision(
-				editor.workspaceID,
-				editor.id,
-				revision.id,
-				controller.signal
-			);
-			if (request === revisionPreviewRequest) revisionPreview = preview;
-		} catch (cause) {
-			if (request === revisionPreviewRequest) {
-				historyError =
-					cause instanceof Error ? cause.message : m.image_editor_history_load_failed();
-			}
-		} finally {
-			if (request === revisionPreviewRequest) {
-				revisionPreviewBusy = false;
-				revisionPreviewController = null;
-			}
-		}
-	}
-
-	async function createCheckpoint(): Promise<void> {
-		if (!checkpointName.trim()) return;
-		const view = captureEditorMutationView();
-		const operationSequence = ++historyMutationSequence;
-		historyBusy = true;
-		historyError = '';
-		try {
-			if (!(await saveNow())) throw new Error(m.image_editor_checkpoint_save_first());
-			await createImageEditorCheckpoint(
-				editor.workspaceID,
-				editor.id,
-				checkpointName.trim(),
-				editor.revision
-			);
-			if (!editorMutationViewIsCurrent(view)) return;
-			checkpointName = '';
-			checkpointDialogOpen = false;
-			await openHistory();
-			statusAnnouncement = m.image_editor_checkpoint_created();
-		} catch (cause) {
-			if (!editorMutationViewIsCurrent(view)) return;
-			if (apiErrorStatus(cause) === 409) {
-				checkpointDialogOpen = false;
-				setHistoryDialogOpen(false);
-				openConflictRecovery();
-			} else {
-				historyError = cause instanceof Error ? cause.message : m.image_editor_checkpoint_failed();
-			}
-		} finally {
-			if (operationSequence === historyMutationSequence) historyBusy = false;
-		}
-	}
-
-	async function removeCheckpoint(revision: ImageEditorRevisionSummary): Promise<void> {
-		if (!editor.canEdit || historyBusy || revision.kind !== 'checkpoint') return;
-		const view = captureEditorMutationView();
-		const operationSequence = ++historyMutationSequence;
-		historyBusy = true;
-		try {
-			await deleteImageEditorCheckpoint(editor.workspaceID, editor.id, revision.id);
-			if (!editorMutationViewIsCurrent(view)) return;
-			revisions = revisions.filter((entry) => entry.id !== revision.id);
-			if (revisionPreview?.summary.id === revision.id) invalidateRevisionPreview();
-		} finally {
-			if (operationSequence === historyMutationSequence) historyBusy = false;
-		}
-	}
-
-	async function restoreRevision(): Promise<void> {
-		if (!revisionPreview || !revisionChanges || !imageEditorRevisionHasChanges(revisionChanges)) {
-			return;
-		}
-		const view = captureEditorMutationView();
-		const operationSequence = ++historyMutationSequence;
-		historyBusy = true;
-		historyError = '';
-		try {
-			if (!(await saveNow())) throw new Error(m.image_editor_checkpoint_save_first());
-			const response = await restoreImageEditorRevision(
-				editor.workspaceID,
-				editor.id,
-				revisionPreview.summary.id,
-				editor.revision
-			);
-			if (!editorMutationViewIsCurrent(view)) return;
-			editor.load(response);
-			coverPreviewMediaID = response.cover_preview_media_id ?? '';
-			await clearLocalImageEditorRecovery(editor.id);
-			restoreConfirmOpen = false;
-			setHistoryDialogOpen(false);
-			statusAnnouncement = m.image_editor_version_restored();
-		} catch (cause) {
-			if (!editorMutationViewIsCurrent(view)) return;
-			if (apiErrorStatus(cause) === 409) {
-				restoreConfirmOpen = false;
-				setHistoryDialogOpen(false);
-				openConflictRecovery();
-			} else {
-				historyError = cause instanceof Error ? cause.message : m.image_editor_restore_failed();
-			}
-		} finally {
-			if (operationSequence === historyMutationSequence) historyBusy = false;
-		}
-	}
-
-	function revisionLabel(revision: ImageEditorRevisionSummary): string {
-		if (revision.kind === 'checkpoint') return revision.name || m.image_editor_checkpoint();
-		if (revision.kind === 'restore_point') {
-			return m.version_restore_point_label({ revision: revision.revision });
-		}
-		return m.image_editor_autosave_revision({ revision: revision.revision });
-	}
-
-	async function saveAsTemplate(): Promise<void> {
-		if (!editor.document || !templateName.trim()) return;
-		const view = captureEditorMutationView();
-		const operationSequence = ++historyMutationSequence;
-		historyBusy = true;
-		historyError = '';
-		try {
-			if (!(await saveNow())) throw new Error(m.image_editor_template_save_first());
-			const templateInput = {
-				name: templateName.trim(),
-				category: templateCategory.trim() || m.image_editor_workspace_category(),
-				preview_media_id: editor.document.pages[0]?.latest_export_media_id,
-				document: editor.document
-			};
-			if (templateTargetID === 'new') {
-				await createImageEditorTemplate({ workspace_id: editor.workspaceID, ...templateInput });
-			} else {
-				await updateImageEditorTemplate(editor.workspaceID, templateTargetID, templateInput);
-			}
-			if (!editorMutationViewIsCurrent(view)) return;
-			templateDialogOpen = false;
-			templateName = '';
-			statusAnnouncement =
-				templateTargetID === 'new'
-					? m.image_editor_template_created()
-					: m.image_editor_template_replaced();
-		} catch (cause) {
-			if (!editorMutationViewIsCurrent(view)) return;
-			historyError = cause instanceof Error ? cause.message : m.image_editor_template_save_failed();
-		} finally {
-			if (operationSequence === historyMutationSequence) historyBusy = false;
-		}
-	}
-
-	async function openTemplateDialog(): Promise<void> {
-		historyError = '';
-		templateTargetID = 'new';
-		templateName = editor.document?.title ?? '';
-		templateCategory = m.image_editor_workspace_category();
-		templateDialogOpen = true;
-		try {
-			workspaceTemplates = (await queryImageEditorTemplates(editor.workspaceID)).filter(
-				(template) => !template.built_in
-			);
-		} catch (cause) {
-			historyError =
-				cause instanceof Error ? cause.message : m.image_editor_templates_load_failed();
-		}
-	}
-
-	function selectTemplateTarget(id: string): void {
-		templateTargetID = id;
-		const template = workspaceTemplates.find((item) => item.id === id);
-		if (template) {
-			templateName = template.name;
-			templateCategory = template.category;
-		}
+		await goto(resolveAppPath(guestMode ? '/image-editor' : backPath));
 	}
 
 	function setTool(tool: ImageEditorTool): void {
@@ -2061,16 +1562,9 @@
 		}
 		if (['text', 'pencil', 'bucket', 'gradient'].includes(tool)) mobileDrawTool = tool;
 		if (['crop', 'eraser', 'magic_eraser'].includes(tool)) mobileRetouchTool = tool;
-		if (isMarqueeTool(tool)) marqueeSlotTool = tool;
-		if (isLassoTool(tool)) lassoSlotTool = tool;
-		if (isFillTool(tool)) fillSlotTool = tool;
-		if (isEraserTool(tool)) eraserSlotTool = tool;
-		if (tool === 'text') {
-			editor.addText();
-			queueMicrotask(() => {
-				if (editor.activeTool === 'text') editor.activeTool = 'select';
-			});
-		}
+		if (isSelectSlotTool(tool)) selectSlotTool = tool;
+		if (isDrawSlotTool(tool)) drawSlotTool = tool;
+		if (isViewSlotTool(tool)) viewSlotTool = tool;
 		if (tool === 'image' || tool === 'camera') {
 			editor.leftPanel = 'media';
 			if (window.innerWidth < 1024) mobileSheet = 'assets';
@@ -2113,6 +1607,7 @@
 		pageID: string
 	): Promise<void> {
 		if (!editor.canEdit || requests.length === 0 || externalDropBusy) return;
+		const view = captureEditorMutationView();
 		externalDropBusy = true;
 		externalDropError = '';
 		externalDropRetry = null;
@@ -2122,7 +1617,12 @@
 		const targetPage = editor.document?.pages.find((page) => page.id === pageID);
 		const availableSlots = availableImageEditorImportSlots(targetPage?.layers.length ?? 0);
 		const prepared: Array<
-			ExternalImportRequest & { preparedFile: File; width: number; height: number }
+			ExternalImportRequest & {
+				preparedFile: File;
+				width: number;
+				height: number;
+				animation?: import('../types').ImageEditorAnimation;
+			}
 		> = [];
 		let decodedBytes = 0;
 		let inserted = 0;
@@ -2136,13 +1636,14 @@
 				updateExternalImportItem(request.id, { status: 'preparing', error: undefined });
 				try {
 					if (prepared.length >= availableSlots) throw new ImageEditorImportError('layer_limit');
-					const result = await prepareImageEditorImport(request.file, { guestMode });
+					const result = await prepareImageEditorImport(request.file, { guestMode, signal });
 					decodedBytes = assertImageEditorBatchMemory(decodedBytes, result.decodedBytes);
 					prepared.push({
 						...request,
 						preparedFile: result.file,
 						width: result.width,
-						height: result.height
+						height: result.height,
+						animation: result.animation
 					});
 				} catch (cause) {
 					updateExternalImportItem(request.id, {
@@ -2169,21 +1670,24 @@
 						throw new ImageEditorImportError('layer_limit');
 					}
 					const media = guestMode
-						? await storeGuestImageEditorMedia(editor.id, request.preparedFile)
+						? await storeGuestImageEditorMedia(view.designID, request.preparedFile, { signal })
 						: await uploadMediaFile({
-								workspaceId: editor.workspaceID,
+								workspaceId: view.workspaceID,
 								file: request.preparedFile,
 								source: 'upload',
 								retentionClass: 'library',
 								signal
 							});
+					signal.throwIfAborted();
+					if (!editorMutationViewIsCurrent(view)) break;
 					const offset = request.offset * 24;
 					editor.addImage(
 						{
 							id: media.id,
 							name: media.original_filename,
 							width: request.width,
-							height: request.height
+							height: request.height,
+							animation: request.animation
 						},
 						{ x: point.x + offset, y: point.y + offset },
 						pageID
@@ -2244,39 +1748,6 @@
 		);
 	}
 
-	function isAbortError(cause: unknown): boolean {
-		return cause instanceof DOMException && cause.name === 'AbortError';
-	}
-
-	function apiErrorStatus(cause: unknown): number | undefined {
-		if (cause === null || !(cause instanceof Object) || !('status' in cause)) {
-			return undefined;
-		}
-		return Number.isFinite(cause.status) ? Number(cause.status) : undefined;
-	}
-
-	function imageEditorImportErrorMessage(cause: unknown): string {
-		if (!(cause instanceof ImageEditorImportError)) {
-			return cause instanceof Error ? cause.message : m.image_editor_external_drop_failed();
-		}
-		switch (cause.code) {
-			case 'unsupported_type':
-				return m.image_editor_import_unsupported_type();
-			case 'file_too_large':
-				return m.image_editor_import_file_too_large();
-			case 'unsafe_svg':
-				return m.image_editor_import_unsafe_svg();
-			case 'decode_failed':
-				return m.image_editor_import_decode_failed();
-			case 'dimensions_too_large':
-				return m.image_editor_import_dimensions_too_large();
-			case 'batch_memory_limit':
-				return m.image_editor_import_batch_too_large();
-			case 'layer_limit':
-				return m.image_editor_import_layer_limit();
-		}
-	}
-
 	function editableTarget(target: EventTarget | null): boolean {
 		return (
 			target instanceof HTMLInputElement ||
@@ -2316,6 +1787,20 @@
 			editor.nudgeSelected(deltaX, deltaY);
 			return;
 		}
+		if (
+			key === 'enter' &&
+			!event.metaKey &&
+			!event.ctrlKey &&
+			!event.altKey &&
+			editor.selectedLayers.length === 1 &&
+			editor.selectedLayers[0].type === 'text' &&
+			!(event.target instanceof HTMLButtonElement) &&
+			!(event.target instanceof HTMLElement && event.target.closest('[role="treeitem"]'))
+		) {
+			event.preventDefault();
+			editor.requestTextEditing(editor.selectedLayers[0].id);
+			return;
+		}
 		const command = imageEditorCommandForKeyboardEvent(event);
 		if (command) {
 			event.preventDefault();
@@ -2334,13 +1819,14 @@
 	const commandHandlers = {
 		save: () => void saveNow(),
 		save_to_openpost: () => void saveToOpenPost(),
-		version_history: () => void openHistory(),
+		version_history: () => void versionsDialogs?.openHistory(),
 		create_checkpoint: () => (checkpointDialogOpen = true),
-		save_template: () => void openTemplateDialog(),
+		save_template: () => void versionsDialogs?.openTemplateDialog(),
 		resize_design: () => (resizeDialogOpen = true),
+		resize_into_copies: () => (magicResizeDialogOpen = true),
 		export_project: () => void exportProject(),
 		import_project: () => projectFileInput?.click(),
-		export_design: () => openExport('download'),
+		export_design: () => exportDialog?.openExport('download'),
 		undo: undoEditor,
 		redo: redoEditor,
 		duplicate: () =>
@@ -2354,6 +1840,14 @@
 		merge_selected: () => void bakeLayers('merge_selected'),
 		flatten_page: () => void bakeLayers('flatten_page'),
 		remove_background: () => void removeBackground(),
+		cut_out_subject: () => void removeBackground(false, true),
+		fill_page: () => editor.fillPageWithSelectedImages(),
+		bring_to_front: () => editor.reorderSelected('front'),
+		bring_forward: () => editor.reorderSelected('forward'),
+		send_backward: () => editor.reorderSelected('backward'),
+		send_to_back: () => editor.reorderSelected('back'),
+		toggle_visibility: () => editor.toggleSelectedLayers('visible'),
+		toggle_lock: () => editor.toggleSelectedLayers('locked'),
 		select_all: () => editor.selectAll(),
 		deselect: () => (editor.pixelSelection ? editor.clearPixelSelection() : editor.selectLayer('')),
 		selection_invert: () => editor.refinePixelSelection('invert'),
@@ -2399,6 +1893,42 @@
 		tool_zoom: () => setTool('zoom')
 	} satisfies Record<ImageEditorCommandID, () => void>;
 
+	provideColorPickerPalette({
+		get brandColors() {
+			return editor.brandKit?.colors ?? [];
+		},
+		get documentColors() {
+			return editor.documentColors;
+		},
+		get recentColors() {
+			return editor.recentColors;
+		}
+	});
+
+	provideImageEditorCommands({
+		execute: (id) => executeEditorCommand(id),
+		enabled: (id) => commandEnabled(id),
+		label: (id) => commandMenuLabel(id),
+		shortcut: (id) => commandShortcut(id),
+		disabledReason: (id) => (commandEnabled(id) ? '' : commandDisabledReason(id))
+	});
+
+	// Help lists only commands that have a shortcut, grouped like the menubar.
+	const shortcutHelpGroups = (['file', 'edit', 'layer', 'select', 'view', 'tools'] as const)
+		.map((category) => ({
+			category,
+			commands: imageEditorCommandsForCategory(category).filter(
+				(command) => command.shortcuts.length > 0
+			)
+		}))
+		.filter((group) => group.commands.length > 0);
+
+	const layerAlignActions = IMAGE_EDITOR_ALIGN_ACTIONS;
+	const layerAlignEnabled = (action: ImageEditorAlignAction) =>
+		imageEditorAlignActionEnabled(editor, action);
+	const runLayerAlignAction = (action: ImageEditorAlignAction) =>
+		runImageEditorAlignAction(editor, action);
+
 	function commandEnabled(id: ImageEditorCommandID): boolean {
 		if (isRasterCommand(id))
 			return Boolean(
@@ -2407,7 +1937,13 @@
 				!editor.floatingPixelSelection &&
 				!editor.colorPreviewActive &&
 				editor.document &&
-				prepareRasterOperation(editor.document, editor.activePageID, editor.selectedLayerIDs, id)
+				prepareRasterOperation(
+					editor.document,
+					editor.activePageID,
+					editor.selectedLayerIDs,
+					id,
+					editor.id
+				)
 			);
 		if (id === 'delete' || id === 'cut') {
 			const targets = editor.pixelSelection?.targetLayerIDs ?? editor.selectedLayerIDs;
@@ -2429,11 +1965,19 @@
 				editor.selectedLayers.length === 1 && !editor.isLayerLocked(editor.selectedLayers[0].id)
 			);
 		}
+
+		if (availability === 'layer_selection_any')
+			return editor.canEdit && editor.selectedLayers.length > 0;
+		if (availability === 'layer_selection_unlocked')
+			return (
+				editor.canEdit && editor.selectedLayers.some((layer) => !editor.isLayerLocked(layer.id))
+			);
 		if (availability === 'multi_selection')
 			return (
 				editor.selectedLayers.length >= 2 &&
 				editor.selectedLayers.every((layer) => !editor.isLayerLocked(layer.id))
 			);
+
 		if (availability === 'group_selection') {
 			return (
 				editor.selectedLayers.some((layer) => layer.type === 'group') &&
@@ -2480,24 +2024,35 @@
 			return m.image_editor_command_requires_pixel_selection();
 		if (availability === 'layer_selection')
 			return m.image_editor_command_requires_layer_selection();
+		if (availability === 'layer_selection_any') return m.image_editor_command_requires_layer();
+		if (availability === 'layer_selection_unlocked')
+			return m.image_editor_command_requires_unlocked_layer();
 		if (availability === 'multi_selection')
 			return m.image_editor_command_requires_multiple_layers();
 		if (availability === 'group_selection') return m.image_editor_command_requires_group();
 		if (availability === 'clipboard') return m.image_editor_clipboard_empty();
 		if (availability === 'crop_target') return m.image_editor_crop_requires_image();
-		if (availability === 'image_selection')
-			return m.image_editor_remove_background_requires_image();
+		if (availability === 'image_selection') return m.image_editor_command_requires_image_layer();
 		if (availability === 'project_idle') return m.image_editor_project_busy_explanation();
 		if (availability === 'guides') return m.image_editor_no_guides_to_clear();
 		if (!editor.canEdit) return readOnlyReason || m.image_editor_read_only();
 		return '';
 	}
 
-	function commandTooltip(id: ImageEditorCommandID): string {
-		const reason = commandEnabled(id) ? '' : commandDisabledReason(id);
-		const shortcut = commandShortcut(id);
-		return [commandLabel(id), shortcut, reason].filter(Boolean).join(' · ');
-	}
+	// The command palette lists this design's commands first.
+	$effect(() =>
+		registerCommandProvider(
+			'image-editor',
+			createImageEditorCommandProvider({
+				visible: commandVisible,
+				label: commandLabel,
+				enabled: commandEnabled,
+				reason: commandDisabledReason,
+				run: executeEditorCommand
+			}),
+			{ order: -10 }
+		)
+	);
 
 	function undoEditor(): void {
 		const label = editor.undoLabel;
@@ -2513,7 +2068,7 @@
 
 	function commandShortcut(id: ImageEditorCommandID): string {
 		const command = IMAGE_EDITOR_COMMANDS.find((candidate) => candidate.id === id);
-		return command ? imageEditorShortcutLabel(command, shortcutModifier) : '';
+		return command ? imageEditorShortcutLabel(command) : '';
 	}
 
 	function commandLabel(id: ImageEditorCommandID): string {
@@ -2524,6 +2079,7 @@
 			create_checkpoint: m.image_editor_create_checkpoint(),
 			save_template: m.image_editor_save_template(),
 			resize_design: m.image_editor_resize_design(),
+			resize_into_copies: m.image_editor_magic_resize_command(),
 			export_project: m.image_editor_export_project(),
 			import_project: m.image_editor_import_project(),
 			export_design: m.image_editor_export(),
@@ -2537,6 +2093,14 @@
 			merge_selected: m.image_editor_merge_selected(),
 			flatten_page: m.image_editor_flatten_page(),
 			remove_background: m.image_editor_remove_background(),
+			cut_out_subject: m.image_editor_cut_out_subject(),
+			fill_page: m.image_editor_fill_page(),
+			bring_to_front: m.image_editor_bring_front(),
+			bring_forward: m.image_editor_bring_forward(),
+			send_backward: m.image_editor_send_backward(),
+			send_to_back: m.image_editor_send_back(),
+			toggle_visibility: m.image_editor_hide(),
+			toggle_lock: m.image_editor_lock(),
 			select_all: m.image_editor_select_all(),
 			deselect: m.image_editor_deselect(),
 			selection_invert: m.image_editor_selection_invert(),
@@ -2604,6 +2168,16 @@
 	}
 
 	function commandMenuLabel(id: ImageEditorCommandID): string {
+		if (id === 'toggle_visibility' && editor.selectedLayers.length > 0) {
+			return editor.selectedLayers.every((layer) => layer.visible)
+				? m.image_editor_hide()
+				: m.image_editor_show();
+		}
+		if (id === 'toggle_lock' && editor.selectedLayers.length > 0) {
+			return editor.selectedLayers.every((layer) => layer.locked)
+				? m.image_editor_unlock()
+				: m.image_editor_lock();
+		}
 		if (id === 'undo' && editor.undoLabel) {
 			return m.image_editor_undo_named({ name: editor.undoLabel });
 		}
@@ -2705,11 +2279,7 @@
 				externalText = '';
 			}
 			if (externalText) {
-				editor.addText();
-				const textLayer = editor.selectedLayers[0];
-				if (textLayer?.text) {
-					editor.updateLayer(textLayer.id, { text: { ...textLayer.text, text: externalText } });
-				}
+				editor.addText(externalText);
 				return;
 			}
 		}
@@ -2737,7 +2307,8 @@
 			editor.document,
 			editor.activePageID,
 			editor.selectedLayerIDs,
-			kind
+			kind,
+			editor.id
 		);
 		if (!plan) return;
 		const designID = editor.id;
@@ -2750,7 +2321,11 @@
 			const snapshot = rasterRenderDocument(plan);
 			const rendered = await renderImageEditorPage(snapshot, snapshot.pages[0], 0, abort.signal);
 			const raster = await cropRasterResult(plan, rendered.blob, abort.signal);
-			if (!editorViewActive || editor.id !== designID || editor.document !== plan.sourceDocument)
+			if (
+				!editorViewActive ||
+				editor.id !== designID ||
+				!rasterPlanIsCurrent(plan, editor.document)
+			)
 				throw new Error(m.image_editor_raster_stale());
 			const file = new File([raster.blob], rendered.filename, { type: 'image/png' });
 			const media = guestMode
@@ -2775,18 +2350,24 @@
 			statusAnnouncement = m.image_editor_raster_done();
 		} catch (cause) {
 			if (!abort.signal.aborted)
-				rasterError = cause instanceof Error ? cause.message : m.image_editor_page_render_failed();
+				rasterError = imageEditorErrorMessage(cause) ?? m.image_editor_page_render_failed();
 		} finally {
 			rasterBusy = false;
 			rasterAbort = null;
 		}
 	}
 
-	async function removeBackground(optimizeLarge = false): Promise<void> {
+	/** With keepOriginal, the cutout becomes a new layer above the untouched photo. */
+	async function removeBackground(optimizeLarge = false, keepOriginal = false): Promise<void> {
 		const layer = editor.selectedLayers.find(
 			(candidate) => candidate.image && !editor.isLayerLocked(candidate.id)
 		);
 		if (!layer?.image || backgroundBusy) return;
+		if (layer.image.animation) {
+			backgroundError = m.image_editor_animation_still_only();
+			statusAnnouncement = backgroundError;
+			return;
+		}
 		backgroundBusy = true;
 		const finishMetric = startImageEditorMetric('background_removal');
 		backgroundError = '';
@@ -2805,6 +2386,7 @@
 				!optimizeLarge &&
 				(source.size > 15 * 1024 * 1024 || sourcePixels > 16_000_000 || sourceMaxDimension > 4096)
 			) {
+				backgroundKeepOriginal = keepOriginal;
 				backgroundOptimizeDialogOpen = true;
 				return;
 			}
@@ -2813,10 +2395,10 @@
 				source = await optimizeBackgroundSource(source);
 			}
 			const result = await backgroundRemoval.remove(source, backgroundModelBaseURL, (progress) => {
-				const phase = progress.stage.startsWith('fetch:')
-					? m.video_editor_transcribe_downloading()
+				// Only the model download reports real progress; the inference itself does not.
+				backgroundProgress = progress.stage.startsWith('fetch:')
+					? `${m.video_editor_transcribe_downloading()} ${Math.round(progress.progress * 100)}%`
 					: m.image_editor_background_removing();
-				backgroundProgress = `${phase} ${Math.round(progress.progress * 100)}%`;
 			});
 			backgroundProgress = m.image_editor_background_saving();
 			const file = new File([result], `${layer.name || 'image'}-no-background.png`, {
@@ -2834,14 +2416,20 @@
 						retentionClass: 'library'
 					});
 			editor.refreshMediaLibrary();
-			editor.updateLayer(layer.id, {
-				image: { ...layer.image, media_id: uploaded.id }
-			});
+			if (keepOriginal) editor.addCutoutAbove(layer.id, uploaded.id);
+			else
+				editor.updateLayer(layer.id, {
+					image: { ...layer.image, media_id: uploaded.id }
+				});
 			statusAnnouncement = m.image_editor_background_done();
+			showToast(m.image_editor_background_done(), 'success', {
+				actionLabel: m.image_editor_undo(),
+				onAction: undoEditor
+			});
 			finishMetric();
 		} catch (cause) {
 			finishMetric('error');
-			backgroundError = cause instanceof Error ? cause.message : m.image_editor_background_failed();
+			backgroundError = imageEditorErrorMessage(cause) ?? m.image_editor_background_failed();
 			statusAnnouncement = backgroundError;
 		} finally {
 			backgroundBusy = false;
@@ -2875,164 +2463,6 @@
 		});
 	}
 
-	async function exportDesign(): Promise<void> {
-		if (!editor.document || exportBusy) return;
-		if (!exportBudget?.allowed) {
-			exportError = m.image_editor_export_budget_exceeded();
-			return;
-		}
-		const pageIDs =
-			exportAllPages && !(coverHandoff && exportMode === 'attach')
-				? editor.document.pages.map((page) => page.id)
-				: [editor.activePageID];
-		const preparedPages = preparedExportPages(editor.document, pageIDs);
-		if (!preparedPages) {
-			exportError = m.image_editor_export_preview_required();
-			return;
-		}
-		const view = captureEditorMutationView();
-		exportBusy = true;
-		const controller = new AbortController();
-		exportAbort = controller;
-		const finishMetric = startImageEditorMetric('export');
-		exportError = '';
-		exportProgress = m.image_editor_export_saving();
-		try {
-			const saved = await saveNow();
-			if (!editorMutationViewIsCurrent(view)) return;
-			if (!saved && exportMode !== 'download') {
-				throw new Error(m.image_editor_export_save_first());
-			}
-			if (exportMode !== 'download') loadExportResumeLedger();
-			const pagesToRender =
-				exportMode === 'download'
-					? pageIDs
-					: pageIDs.filter((pageID) => !exportSuccessfulByPage[pageID]);
-			const rendered = preparedPages.filter((page) => pagesToRender.includes(page.page.id));
-			controller.signal.throwIfAborted();
-			if (!editorMutationViewIsCurrent(view)) return;
-			if (exportMode === 'download') {
-				await downloadRenderedPages(rendered, editor.document.title, controller.signal);
-				controller.signal.throwIfAborted();
-				if (!editorMutationViewIsCurrent(view)) return;
-				exportDialogOpen = false;
-				exportSuccessfulByPage = {};
-				suppressSavedAnnouncementUntil = Date.now() + 5_000;
-				statusAnnouncement = m.image_editor_export_downloaded();
-				captureTelemetryEvent('image design exported', {
-					mode: 'download',
-					pages: rendered.length
-				});
-				if (guestMode) {
-					trackPublicImageEditorEvent('image_editor_export_completed', {
-						format: exportFormat,
-						pages: publicImageEditorPageCountBucket(rendered.length)
-					});
-					exportToastVisible = true;
-				}
-				finishMetric();
-				return;
-			}
-			const renderedByPage = new Map(rendered.map((page) => [page.page.id, page] as const));
-			const mediaIDs: string[] = [];
-			for (let index = 0; index < pageIDs.length; index++) {
-				const pageID = pageIDs[index];
-				const existingMediaID = exportSuccessfulByPage[pageID];
-				if (existingMediaID) {
-					mediaIDs.push(existingMediaID);
-					continue;
-				}
-				const page = renderedByPage.get(pageID);
-				if (!page) throw new Error(m.image_editor_page_render_failed());
-				exportProgress = m.image_editor_saving_media_progress({
-					done: index + 1,
-					total: pageIDs.length
-				});
-				const file = new File([page.blob], page.filename, { type: page.blob.type });
-				const uploaded = await uploadMediaFile({
-					workspaceId: editor.workspaceID,
-					file,
-					source: 'image_editor_export',
-					designDocumentId: editor.id,
-					designPageId: page.page.id,
-					retentionClass: exportMode === 'attach' ? 'temporary' : 'library',
-					signal: controller.signal
-				});
-				if (!editorMutationViewIsCurrent(view)) return;
-				mediaIDs.push(uploaded.id);
-				exportSuccessfulByPage = {
-					...exportSuccessfulByPage,
-					[page.page.id]: uploaded.id
-				};
-				exportResumeLedger = {
-					...exportResumeLedger,
-					[page.page.id]: {
-						mediaID: uploaded.id,
-						fingerprint: imageEditorPageExportFingerprint(editor.document, page.page)
-					}
-				};
-				storeExportResumeLedger();
-				editor.mutate('Record page export', (document) => {
-					const target = document.pages.find((item) => item.id === page.page.id);
-					if (target) target.latest_export_media_id = uploaded.id;
-				});
-			}
-			await saveNow(mediaIDs[0] ?? '', 'export');
-			if (!editorMutationViewIsCurrent(view)) return;
-			if (exportMode === 'attach') {
-				if (!returnToken) throw new Error(m.image_editor_attach_missing());
-				const returnURL = await completeImageEditorReturnToken(returnToken, editor.id, mediaIDs);
-				if (!editorMutationViewIsCurrent(view)) return;
-				captureTelemetryEvent('image design exported', {
-					mode: exportMode,
-					pages: mediaIDs.length
-				});
-				clearExportResumeLedger();
-				await goto(
-					resolveAppPath(
-						`${returnURL}${returnURL.includes('?') ? '&' : '?'}image_editor_return=${encodeURIComponent(returnToken)}`
-					)
-				);
-				finishMetric();
-				return;
-			}
-			exportDialogOpen = false;
-			clearExportResumeLedger();
-			captureTelemetryEvent('image design exported', {
-				mode: exportMode,
-				pages: mediaIDs.length
-			});
-			suppressSavedAnnouncementUntil = Date.now() + 5_000;
-			statusAnnouncement = m.image_editor_exported_pages({
-				count: mediaIDs.length,
-				suffix: mediaIDs.length === 1 ? '' : 's'
-			});
-			finishMetric();
-		} catch (cause) {
-			finishMetric('error');
-			if (!editorMutationViewIsCurrent(view)) return;
-			exportError =
-				cause instanceof DOMException && cause.name === 'AbortError'
-					? m.image_editor_export_cancelled_resume({
-							count: Object.keys(exportSuccessfulByPage).length
-						})
-					: cause instanceof Error
-						? cause.message
-						: m.image_editor_export_failed();
-			statusAnnouncement = exportError;
-		} finally {
-			if (exportAbort === controller) {
-				exportBusy = false;
-				exportProgress = '';
-				exportAbort = null;
-			}
-		}
-	}
-
-	function cancelExport(): void {
-		exportAbort?.abort();
-	}
-
 	type ToolGlyph =
 		| { kind: 'theme'; role: ThemeIconRole }
 		| { kind: 'protected'; role: ProtectedIconRole };
@@ -3058,47 +2488,52 @@
 		['tool_zoom', { kind: 'theme', role: 'layout' }]
 	]);
 	const fallbackToolGlyph: ToolGlyph = { kind: 'protected', role: 'editor-select' };
-	const tools = imageEditorCommandsForRail().map((command) => ({
-		command,
-		key: command.tool!,
-		label: commandLabel(command.id),
-		icon: commandIcons.get(command.id) ?? fallbackToolGlyph
+	const railSlots = imageEditorCommandsForRail().map((command) => ({
+		slot: command.railSlot!,
+		command
 	}));
 
 	function mobileToolCommands(group: 'select' | 'draw' | 'retouch') {
 		return imageEditorCommandsForMobileGroup(group);
 	}
 
-	function railSlotCommands(slot: ImageEditorCommandDescriptor['railSlot']) {
-		return IMAGE_EDITOR_COMMANDS.filter((command) => command.railSlot === slot);
+	function railSlotCommands(slot: ImageEditorCommandRailSlot) {
+		return imageEditorCommandsForRailSlot(slot);
+	}
+
+	type RailFamilySlot = 'select' | 'draw' | 'view';
+
+	function railSlotTool(slot: RailFamilySlot): ImageEditorTool {
+		if (slot === 'select') return selectSlotTool;
+		if (slot === 'draw') return drawSlotTool;
+		return viewSlotTool;
+	}
+
+	function railSlotActive(slot: RailFamilySlot, tool: ImageEditorTool): boolean {
+		return railSlotCommands(slot).some((command) => command.tool === tool);
 	}
 
 	function commandTool(command: ImageEditorCommandDescriptor): ImageEditorTool {
 		return command.tool ?? 'select';
 	}
 
-	function isMarqueeTool(
-		tool: ImageEditorTool
-	): tool is Extract<ImageEditorTool, 'marquee' | 'ellipse_marquee'> {
-		return tool === 'marquee' || tool === 'ellipse_marquee';
+	function isSelectSlotTool(tool: ImageEditorTool): tool is SelectSlotTool {
+		return [
+			'select',
+			'marquee',
+			'ellipse_marquee',
+			'lasso',
+			'polygonal_lasso',
+			'magic_wand'
+		].includes(tool);
 	}
 
-	function isLassoTool(
-		tool: ImageEditorTool
-	): tool is Extract<ImageEditorTool, 'lasso' | 'polygonal_lasso'> {
-		return tool === 'lasso' || tool === 'polygonal_lasso';
+	function isDrawSlotTool(tool: ImageEditorTool): tool is DrawSlotTool {
+		return ['pencil', 'eraser', 'magic_eraser', 'bucket', 'gradient'].includes(tool);
 	}
 
-	function isFillTool(
-		tool: ImageEditorTool
-	): tool is Extract<ImageEditorTool, 'bucket' | 'gradient'> {
-		return tool === 'bucket' || tool === 'gradient';
-	}
-
-	function isEraserTool(
-		tool: ImageEditorTool
-	): tool is Extract<ImageEditorTool, 'eraser' | 'magic_eraser'> {
-		return tool === 'eraser' || tool === 'magic_eraser';
+	function isViewSlotTool(tool: ImageEditorTool): tool is ViewSlotTool {
+		return tool === 'hand' || tool === 'zoom';
 	}
 </script>
 
@@ -3112,11 +2547,38 @@
 	{/if}
 {/snippet}
 
-{#snippet toolGroupIndicator()}
-	<span
-		aria-hidden="true"
-		class="pointer-events-none absolute right-[3px] bottom-[3px] size-[5px] bg-current opacity-50 [clip-path:polygon(100%_0,100%_100%,0_100%)]"
-	></span>
+{#snippet railSlotFamily(slot: RailFamilySlot, layout: 'rail' | 'bottom')}
+	{@const commands = railSlotCommands(slot)}
+	{@const current = commands.find((command) => command.tool === railSlotTool(slot)) ?? commands[0]!}
+	{@const CurrentIcon = commandIcons.get(current.id) ?? fallbackToolGlyph}
+	<ToolFamilyButton
+		label={commandLabel(current.id)}
+		active={railSlotActive(slot, editor.activeTool)}
+		disabled={!commandEnabled(current.id)}
+		reason={commandDisabledReason(current.id)}
+		shortcut={layout === 'rail' ? commandShortcut(current.id) : ''}
+		{layout}
+		onclick={() => executeEditorCommand(current.id)}
+	>
+		{#snippet icon()}
+			{@render toolGlyph(CurrentIcon)}
+			{#if layout === 'bottom'}
+				<span class="max-w-full truncate">{commandLabel(current.id)}</span>
+			{/if}
+		{/snippet}
+		{#snippet menu()}
+			{#each commands as command (command.id)}
+				{@const CommandIcon = commandIcons.get(command.id) ?? fallbackToolGlyph}
+				<DropdownMenu.Item
+					onclick={() => executeEditorCommand(command.id)}
+					disabled={!commandEnabled(command.id)}
+				>
+					{@render toolGlyph(CommandIcon)}{commandLabel(command.id)}
+					<span class="ms-auto text-xs text-muted-foreground">{commandShortcut(command.id)}</span>
+				</DropdownMenu.Item>
+			{/each}
+		{/snippet}
+	</ToolFamilyButton>
 {/snippet}
 
 <svelte:window
@@ -3128,7 +2590,9 @@
 />
 
 <div
-	class="image-editor-theme fixed inset-0 flex min-h-0 flex-col overflow-hidden bg-background text-foreground"
+	class="image-editor-theme fixed inset-0 flex min-h-0 flex-col overflow-hidden bg-background text-foreground {imageAIStudioOpen
+		? 'pb-[50dvh] lg:pb-0'
+		: ''}"
 	data-testid="image-editor-shell"
 	data-agent-status={agentConnectionStatus}
 	{@attach initializeShell}
@@ -3144,23 +2608,213 @@
 	/>
 	<EditorHeader>
 		{#snippet identity()}
-			<Button
-				variant="ghost"
-				size="icon-sm"
-				class="size-11 shrink-0 md:size-8 [@media(pointer:coarse)]:size-11"
-				onclick={goBack}
-				aria-label={returnToken ? m.editor_back_to_post() : m.image_editor_title()}
-			>
-				<ThemeIcon role="chevron-left" class="size-5" />
-			</Button>
-			<EditorTitleInput
-				value={editor.document?.title ?? ''}
-				class="hidden h-8 w-full max-w-48 min-w-0 text-sm md:block"
-				ariaLabel={m.image_editor_design_title()}
-				disabled={!editor.canEdit}
-				onchange={(value) =>
-					editor.mutate('Rename design', (document) => (document.title = value), 'document-title')}
-			/>
+			<IconTooltip label={returnToken ? m.editor_back_to_post() : m.common_back()}>
+				{#snippet trigger(props)}
+					<Button
+						{...props}
+						variant="ghost"
+						size="icon-sm"
+						class="size-11 shrink-0 md:size-8 [@media(pointer:coarse)]:size-11"
+						onclick={goBack}
+						aria-label={returnToken ? m.editor_back_to_post() : m.common_back()}
+					>
+						<ThemeIcon role="chevron-left" class="size-5" />
+					</Button>
+				{/snippet}
+			</IconTooltip>
+			<EditorMenubar class="hidden md:flex" ariaLabel={m.image_editor_menus()}>
+				<EditorTitleMenu
+					name={editor.document?.title || m.image_editor_untitled_design()}
+					menuLabel={m.image_editor_design_menu()}
+					nameLabel={m.image_editor_design_title()}
+					canRename={editor.canEdit}
+					bind:renaming={titleRenaming}
+					onrename={(value) =>
+						editor.mutate(
+							'Rename design',
+							(document) => (document.title = value),
+							'document-title'
+						)}
+					class="max-w-40 xl:max-w-56"
+					contentClass="data-[state=closed]:hidden"
+				>
+					<Menubar.Item disabled={!editor.canEdit} onSelect={() => (titleRenaming = true)}
+						>{m.common_rename()}</Menubar.Item
+					>
+
+					<Menubar.Separator />
+					{#each imageEditorCommandsForCategory('file').filter(commandVisible) as command (command.id)}
+						{#if command.separatorBefore}<Menubar.Separator />{/if}
+						<Menubar.Item
+							onSelect={() => executeEditorCommand(command.id)}
+							disabled={!commandEnabled(command.id)}
+							reason={commandDisabledReason(command.id) || undefined}
+						>
+							{#if command.id === 'save'}<ThemeIcon role="save" />{/if}
+							{#if command.id === 'export_design'}<ThemeIcon role="download" />{/if}
+							{commandMenuLabel(command.id)}
+							{#if commandShortcut(command.id)}
+								<Menubar.Shortcut>{commandShortcut(command.id)}</Menubar.Shortcut>
+							{/if}
+						</Menubar.Item>
+					{/each}
+				</EditorTitleMenu>
+				{#if desktopViewport.current}
+					<Menubar.Menu value="edit">
+						<Menubar.Trigger>{m.image_editor_edit()}</Menubar.Trigger>
+						<Menubar.Content class="min-w-44">
+							{#each imageEditorCommandsForCategory('edit') as command (command.id)}
+								{#if command.separatorBefore}<Menubar.Separator />{/if}
+								<Menubar.Item
+									onSelect={() => executeEditorCommand(command.id)}
+									disabled={!commandEnabled(command.id)}
+									reason={commandDisabledReason(command.id) || undefined}
+								>
+									{commandMenuLabel(command.id)}
+									<Menubar.Shortcut>{commandShortcut(command.id)}</Menubar.Shortcut>
+								</Menubar.Item>
+							{/each}
+						</Menubar.Content>
+					</Menubar.Menu>
+					<Menubar.Menu value="layer">
+						<Menubar.Trigger>{m.image_editor_layer()}</Menubar.Trigger>
+						<Menubar.Content class="min-w-48">
+							{#each imageEditorCommandsForCategory('layer') as command (command.id)}
+								{#if command.separatorBefore}<Menubar.Separator />{/if}
+								{#if command.id === 'fill_page'}
+									<Menubar.Sub>
+										<Menubar.SubTrigger disabled={!editor.canEdit || !editor.selectedLayers.length}
+											>{m.image_editor_align()}</Menubar.SubTrigger
+										>
+										<Menubar.SubContent class="min-w-44">
+											{#each layerAlignActions as action (action.id)}
+												{#if action.separatorBefore}<Menubar.Separator />{/if}
+												<Menubar.Item
+													disabled={!layerAlignEnabled(action)}
+													onSelect={() => runLayerAlignAction(action)}
+												>
+													<ProtectedIcon icon={action.icon} />{action.label()}
+												</Menubar.Item>
+											{/each}
+										</Menubar.SubContent>
+									</Menubar.Sub>
+								{/if}
+								<Menubar.Item
+									onSelect={() => executeEditorCommand(command.id)}
+									disabled={!commandEnabled(command.id)}
+									reason={commandDisabledReason(command.id) || undefined}
+								>
+									{commandMenuLabel(command.id)}
+									<Menubar.Shortcut>{commandShortcut(command.id)}</Menubar.Shortcut>
+								</Menubar.Item>
+							{/each}
+						</Menubar.Content>
+					</Menubar.Menu>
+					<Menubar.Menu value="select">
+						<Menubar.Trigger>{m.image_editor_select()}</Menubar.Trigger>
+						<Menubar.Content class="min-w-48">
+							{#each imageEditorCommandsForCategory('select') as command (command.id)}
+								{#if command.separatorBefore}<Menubar.Separator />{/if}
+								<Menubar.Item
+									onSelect={() => executeEditorCommand(command.id)}
+									disabled={!commandEnabled(command.id)}
+									reason={commandDisabledReason(command.id) || undefined}
+								>
+									{commandLabel(command.id)}
+									<Menubar.Shortcut>{commandShortcut(command.id)}</Menubar.Shortcut>
+								</Menubar.Item>
+							{/each}
+						</Menubar.Content>
+					</Menubar.Menu>
+					<Menubar.Menu value="tools">
+						<Menubar.Trigger>{m.image_editor_tools_menu()}</Menubar.Trigger>
+						<Menubar.Content class="min-w-52">
+							{#each imageEditorCommandsForCategory('tools') as command (command.id)}
+								<Menubar.Item
+									onSelect={() => executeEditorCommand(command.id)}
+									disabled={!commandEnabled(command.id)}
+									reason={commandDisabledReason(command.id) || undefined}
+								>
+									{commandLabel(command.id)}
+									<Menubar.Shortcut>{commandShortcut(command.id)}</Menubar.Shortcut>
+								</Menubar.Item>
+							{/each}
+						</Menubar.Content>
+					</Menubar.Menu>
+					<Menubar.Menu value="view">
+						<Menubar.Trigger>{m.image_editor_view()}</Menubar.Trigger>
+						<Menubar.Content class="min-w-48">
+							{#each imageEditorCommandsForCategory('view').filter((command) => (command.menuOrder ?? 0) <= 60) as command (command.id)}
+								{#if command.separatorBefore}<Menubar.Separator />{/if}
+								<Menubar.CheckboxItem
+									checked={commandChecked(command.id)}
+									onCheckedChange={(checked) => setCommandChecked(command.id, checked)}
+								>
+									{commandLabel(command.id)}
+									{#if command.id === 'toggle_snapping'}
+										<Menubar.Shortcut>{shortcutModifier} drag</Menubar.Shortcut>
+									{/if}
+								</Menubar.CheckboxItem>
+							{/each}
+							<Menubar.Sub>
+								<Menubar.SubTrigger>{m.image_editor_grid_spacing()}</Menubar.SubTrigger>
+								<Menubar.SubContent>
+									{#each [10, 25, 50, 100, 200] as size (size)}
+										<Menubar.Item
+											onclick={() => {
+												editor.gridSize = size;
+												storeViewPreferences();
+											}}
+										>
+											{size} px{editor.gridSize === size ? ' ✓' : ''}
+										</Menubar.Item>
+									{/each}
+								</Menubar.SubContent>
+							</Menubar.Sub>
+							{#each imageEditorCommandsForCategory('view').filter((command) => (command.menuOrder ?? 0) > 60) as command (command.id)}
+								{#if command.separatorBefore}<Menubar.Separator />{/if}
+								{#if command.id === 'focus_canvas'}
+									<Menubar.CheckboxItem
+										checked={commandChecked(command.id)}
+										onCheckedChange={(checked) => setCommandChecked(command.id, checked)}
+									>
+										{commandLabel(command.id)}
+										<Menubar.Shortcut>{commandShortcut(command.id)}</Menubar.Shortcut>
+									</Menubar.CheckboxItem>
+								{:else}
+									<Menubar.Item
+										onSelect={() => executeEditorCommand(command.id)}
+										disabled={!commandEnabled(command.id)}
+										reason={commandDisabledReason(command.id) || undefined}
+									>
+										{commandLabel(command.id)}
+										{#if commandShortcut(command.id)}
+											<Menubar.Shortcut>{commandShortcut(command.id)}</Menubar.Shortcut>
+										{/if}
+									</Menubar.Item>
+								{/if}
+							{/each}
+						</Menubar.Content>
+					</Menubar.Menu>
+					<Menubar.Menu value="help">
+						<Menubar.Trigger>{m.image_editor_help()}</Menubar.Trigger>
+						<Menubar.Content class="min-w-48">
+							{#each imageEditorCommandsForCategory('help') as command (command.id)}
+								<Menubar.Item onSelect={() => executeEditorCommand(command.id)}>
+									<ThemeIcon role="help" />
+									{commandLabel(command.id)}
+								</Menubar.Item>
+							{/each}
+							{#if !guestMode}
+								<Menubar.Item onSelect={() => ui.openFeedback()}>
+									<ThemeIcon role="feedback" />
+									{m.feedback_open()}
+								</Menubar.Item>
+							{/if}
+						</Menubar.Content>
+					</Menubar.Menu>
+				{/if}
+			</EditorMenubar>
 		{/snippet}
 		{#snippet workspaces()}
 			<EditorWorkspaceTabs
@@ -3195,98 +2849,132 @@
 			/>
 		{/snippet}
 		{#snippet actions()}
+			{#if $auth.user && editor.canEdit}
+				<ImageAIStudio
+					bind:this={imageAIStudio}
+					bind:open={imageAIStudioOpen}
+					{guestMode}
+					onSaveToOpenPost={saveToOpenPost}
+				/>
+			{/if}
 			{#if !guestMode && editor.canEdit}
 				<ImageEditorAssistant
 					workspaceId={editor.workspaceID}
 					projectId={editor.id}
 					sessionId={agentSessionID}
+					status={agentConnectionStatus}
 				/>
 			{/if}
-			{#if agentConnectionStatus !== 'disconnected'}
-				<span
-					class="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
-					role="status"
-					aria-live="polite"
-				>
-					<span
-						class="size-1.5 rounded-full bg-current {agentConnectionStatus === 'working'
-							? 'motion-safe:animate-pulse'
-							: ''}"
-					></span>
-					<span class="sr-only lg:not-sr-only">
-						{agentConnectionStatus === 'working'
-							? m.editor_agent_status_working()
-							: m.editor_agent_status_connected()}
-					</span>
-				</span>
-			{/if}
-			<SaveIndicator
-				saving={editor.saveState === 'saving'}
-				saved={editor.saveState === 'saved'}
-				savingLabel={m.common_saving()}
-				savedLabel={guestMode ? m.image_editor_public_saved_device() : m.video_editor_saved_cloud()}
-				class="shrink max-sm:mr-2 max-sm:px-0"
-				testId="image-editor-save-indicator"
-			/>
-			{#if ['local', 'offline', 'conflict', 'error'].includes(editor.saveState)}
-				<div
-					class="hidden max-w-52 shrink-0 items-center gap-1.5 px-2 text-xs text-muted-foreground sm:flex"
-					title={editor.saveMessage}
-				>
-					<span class="size-1.5 shrink-0 rounded-full bg-warning-foreground"></span>
-					<span role="status" class="line-clamp-2">{editor.saveMessage}</span>
-				</div>
-			{/if}
-
-			<div class="flex items-center gap-2">
-				<Button
-					variant="ghost"
-					size="icon-sm"
-					class="hidden size-8 xl:inline-flex [@media(pointer:coarse)]:size-11"
-					onclick={undoEditor}
-					disabled={!editor.canUndo}
-					title={commandMenuLabel('undo')}
-					aria-label={editor.undoLabel
-						? m.image_editor_undo_named({ name: editor.undoLabel })
-						: m.image_editor_undo()}><ThemeIcon role="undo" /></Button
-				>
-				<Button
-					variant="ghost"
-					size="icon-sm"
-					class="hidden size-8 xl:inline-flex [@media(pointer:coarse)]:size-11"
-					onclick={redoEditor}
-					disabled={!editor.canRedo}
-					title={commandMenuLabel('redo')}
-					aria-label={editor.redoLabel
-						? m.image_editor_redo_named({ name: editor.redoLabel })
-						: m.image_editor_redo()}><ThemeIcon role="redo" /></Button
-				>
-				{#if !guestMode}
+			<IconTooltip label={editor.saveMessage || saveStateIconLabel()}>
+				{#snippet trigger(props)}
 					<Button
+						{...props}
 						variant="ghost"
 						size="icon-sm"
-						class="hidden size-11 sm:inline-flex md:size-8 [@media(pointer:coarse)]:size-11"
-						aria-label={m.feedback_open()}
-						title={m.feedback_open()}
-						onclick={() => ui.openFeedback()}
+						class="relative size-8 shrink-0 rounded-full text-muted-foreground [@media(pointer:coarse)]:size-11"
+						aria-label={editor.saveMessage || saveStateIconLabel()}
+						data-testid="image-editor-save-indicator"
+						data-state={editor.saveState}
+						role="status"
 					>
-						<ThemeIcon role="feedback" />
+						<!-- The same glyphs as the Video Editor's status chip. -->
+						{#if editor.saveState === 'saving'}
+							<ProtectedIcon
+								icon="loading"
+								class="size-3.5 animate-spin motion-reduce:animate-none"
+							/>
+						{:else if editor.saveState === 'saved' || editor.saveState === 'local'}
+							<ProtectedIcon icon="success" class="size-3.5" />
+						{:else if editor.saveState === 'error' || editor.saveState === 'conflict'}
+							<ProtectedIcon icon="error" class="size-3.5 text-destructive" />
+						{:else}
+							<span class="size-1.5 rounded-full bg-muted-foreground" aria-hidden="true"></span>
+						{/if}
 					</Button>
-				{/if}
-				<DropdownMenu.Root onOpenChange={() => (compactMenuSection = null)}>
-					<DropdownMenu.Trigger>
-						{#snippet child({ props })}
+				{/snippet}
+			</IconTooltip>
+
+			<div class="flex items-center gap-2">
+				<IconTooltip
+					label={commandMenuLabel('undo')}
+					shortcut={commandShortcut('undo')}
+					hint={!editor.canUndo ? m.image_editor_nothing_to_undo() : ''}
+				>
+					{#snippet trigger(props)}
+						{#if !editor.canUndo}
+							<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+							<span {...props} class="hidden xl:inline-flex" tabindex="0">
+								<Button
+									variant="ghost"
+									size="icon-sm"
+									class="size-8 [@media(pointer:coarse)]:size-11"
+									disabled
+									aria-label={m.image_editor_undo()}><ThemeIcon role="undo" /></Button
+								>
+							</span>
+						{:else}
 							<Button
 								{...props}
 								variant="ghost"
 								size="icon-sm"
-								class="size-11 md:size-8 [@media(pointer:coarse)]:size-11"
-								aria-label={m.image_editor_more_actions()}
+								class="hidden size-8 xl:inline-flex [@media(pointer:coarse)]:size-11"
+								onclick={undoEditor}
+								aria-label={editor.undoLabel
+									? m.image_editor_undo_named({ name: editor.undoLabel })
+									: m.image_editor_undo()}><ThemeIcon role="undo" /></Button
 							>
-								<ThemeIcon role="more-horizontal" />
-							</Button>
+						{/if}
+					{/snippet}
+				</IconTooltip>
+				<IconTooltip
+					label={commandMenuLabel('redo')}
+					shortcut={commandShortcut('redo')}
+					hint={!editor.canRedo ? m.image_editor_nothing_to_redo() : ''}
+				>
+					{#snippet trigger(props)}
+						{#if !editor.canRedo}
+							<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+							<span {...props} class="hidden xl:inline-flex" tabindex="0">
+								<Button
+									variant="ghost"
+									size="icon-sm"
+									class="size-8 [@media(pointer:coarse)]:size-11"
+									disabled
+									aria-label={m.image_editor_redo()}><ThemeIcon role="redo" /></Button
+								>
+							</span>
+						{:else}
+							<Button
+								{...props}
+								variant="ghost"
+								size="icon-sm"
+								class="hidden size-8 xl:inline-flex [@media(pointer:coarse)]:size-11"
+								onclick={redoEditor}
+								aria-label={editor.redoLabel
+									? m.image_editor_redo_named({ name: editor.redoLabel })
+									: m.image_editor_redo()}><ThemeIcon role="redo" /></Button
+							>
+						{/if}
+					{/snippet}
+				</IconTooltip>
+				<DropdownMenu.Root onOpenChange={() => (compactMenuSection = null)}>
+					<IconTooltip label={m.image_editor_more_actions()}>
+						{#snippet trigger(tooltipProps)}
+							<DropdownMenu.Trigger {...tooltipProps}>
+								{#snippet child({ props })}
+									<Button
+										{...props}
+										variant="ghost"
+										size="icon-sm"
+										class="size-11 md:size-8 lg:hidden [@media(pointer:coarse)]:size-11"
+										aria-label={m.image_editor_more_actions()}
+									>
+										<ThemeIcon role="more-horizontal" />
+									</Button>
+								{/snippet}
+							</DropdownMenu.Trigger>
 						{/snippet}
-					</DropdownMenu.Trigger>
+					</IconTooltip>
 					<DropdownMenu.Content
 						align="end"
 						bind:ref={compactMenuContent}
@@ -3320,21 +3008,16 @@
 										class="[@media(pointer:coarse)]:min-h-11"
 										onSelect={() => executeEditorCommand(command.id)}
 										disabled={!commandEnabled(command.id)}
-										title={commandDisabledReason(command.id) || undefined}
+										reason={commandDisabledReason(command.id) || undefined}
 									>
 										{commandMenuLabel(command.id)}
 										{#if commandShortcut(command.id)}<span
-												class="ml-auto text-xs text-muted-foreground"
+												class="ms-auto text-xs text-muted-foreground"
 												>{commandShortcut(command.id)}</span
 											>{/if}
 									</DropdownMenu.Item>
 								{/if}
 							{/each}
-							{#if compactMenuSection === 'layer'}<p
-									class="max-w-64 px-2 py-1.5 text-xs text-muted-foreground"
-								>
-									{m.image_editor_raster_help()}
-								</p>{/if}
 						{:else}
 							<div class="w-64 p-1 md:hidden">
 								<EditorTitleInput
@@ -3370,23 +3053,23 @@
 								>
 									{compactCommandCategoryLabel(category)}<ThemeIcon
 										role="chevron-right"
-										class="ml-auto"
+										class="ms-auto"
 									/>
 								</DropdownMenu.Item>
 							{/each}
 							<DropdownMenu.Item
-								class="[@media(pointer:coarse)]:min-h-11"
+								class="lg:hidden [@media(pointer:coarse)]:min-h-11"
 								onSelect={() => (mobileSheet = 'layers')}
 								>{m.image_editor_layers()}</DropdownMenu.Item
 							>
+
 							<DropdownMenu.Item
-								class="[@media(pointer:coarse)]:min-h-11"
-								onSelect={() => (mobileSheet = 'properties')}
-								>{m.image_editor_properties()}</DropdownMenu.Item
+								class="lg:hidden [@media(pointer:coarse)]:min-h-11"
+								onSelect={openProperties}>{m.image_editor_properties()}</DropdownMenu.Item
 							>
 							{#if !guestMode}
 								<DropdownMenu.Item
-									class="sm:hidden [@media(pointer:coarse)]:min-h-11"
+									class="[@media(pointer:coarse)]:min-h-11"
 									onSelect={() => ui.openFeedback()}
 								>
 									<ThemeIcon role="feedback" />
@@ -3412,7 +3095,8 @@
 					size="sm"
 					class="size-11 px-0 sm:h-8 sm:w-auto sm:px-2.5 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11"
 					aria-label={returnToken ? attachLabel : m.image_editor_export()}
-					onclick={() => openExport(returnToken && editor.canEdit ? 'attach' : 'download')}
+					onclick={() =>
+						exportDialog?.openExport(returnToken && editor.canEdit ? 'attach' : 'download')}
 				>
 					<ThemeIcon role="download" class="size-3.5" />
 					<span class="hidden sm:inline"
@@ -3431,166 +3115,6 @@
 			<span>{editor.saveMessage}</span>
 		</div>
 	{/if}
-	<div class="hidden shrink-0 border-b bg-card px-3 lg:block">
-		<EditorMenubar class="ml-1" ariaLabel={m.image_editor_menus()}>
-			<Menubar.Menu value="file">
-				<Menubar.Trigger>{m.image_editor_file()}</Menubar.Trigger>
-				<Menubar.Content class="min-w-48">
-					{#each imageEditorCommandsForCategory('file').filter(commandVisible) as command (command.id)}
-						{#if command.separatorBefore}<Menubar.Separator />{/if}
-						<Menubar.Item
-							onSelect={() => executeEditorCommand(command.id)}
-							disabled={!commandEnabled(command.id)}
-							title={commandDisabledReason(command.id) || undefined}
-						>
-							{#if command.id === 'save'}<ThemeIcon role="save" />{/if}
-							{#if command.id === 'export_design'}<ThemeIcon role="download" />{/if}
-							{commandMenuLabel(command.id)}
-							{#if commandShortcut(command.id)}
-								<Menubar.Shortcut>{commandShortcut(command.id)}</Menubar.Shortcut>
-							{/if}
-						</Menubar.Item>
-					{/each}
-				</Menubar.Content>
-			</Menubar.Menu>
-			<Menubar.Menu value="edit">
-				<Menubar.Trigger>{m.image_editor_edit()}</Menubar.Trigger>
-				<Menubar.Content class="min-w-44">
-					{#each imageEditorCommandsForCategory('edit') as command (command.id)}
-						{#if command.separatorBefore}<Menubar.Separator />{/if}
-						<Menubar.Item
-							onSelect={() => executeEditorCommand(command.id)}
-							disabled={!commandEnabled(command.id)}
-							title={commandDisabledReason(command.id) || undefined}
-						>
-							{commandMenuLabel(command.id)}
-							<Menubar.Shortcut>{commandShortcut(command.id)}</Menubar.Shortcut>
-						</Menubar.Item>
-					{/each}
-				</Menubar.Content>
-			</Menubar.Menu>
-			<Menubar.Menu value="layer">
-				<Menubar.Trigger>{m.image_editor_layer()}</Menubar.Trigger>
-				<Menubar.Content class="min-w-48">
-					{#each imageEditorCommandsForCategory('layer') as command (command.id)}
-						{#if command.separatorBefore}<Menubar.Separator />{/if}
-						<Menubar.Item
-							onSelect={() => executeEditorCommand(command.id)}
-							disabled={!commandEnabled(command.id)}
-							title={commandDisabledReason(command.id) || undefined}
-						>
-							{#if command.id === 'group'}<ProtectedIcon icon="editor-group" />{/if}
-							{#if command.id === 'ungroup'}<ProtectedIcon icon="editor-ungroup" />{/if}
-							{#if command.id === 'remove_background'}<ProtectedIcon icon="editor-effects" />{/if}
-							{commandLabel(command.id)}
-							<Menubar.Shortcut>{commandShortcut(command.id)}</Menubar.Shortcut>
-						</Menubar.Item>
-					{/each}
-					<Menubar.Separator />
-					<p class="max-w-64 px-2 py-1.5 text-xs text-muted-foreground">
-						{m.image_editor_raster_help()}
-					</p>
-				</Menubar.Content>
-			</Menubar.Menu>
-			<Menubar.Menu value="select">
-				<Menubar.Trigger>{m.image_editor_select()}</Menubar.Trigger>
-				<Menubar.Content class="min-w-48">
-					{#each imageEditorCommandsForCategory('select') as command (command.id)}
-						{#if command.separatorBefore}<Menubar.Separator />{/if}
-						<Menubar.Item
-							onSelect={() => executeEditorCommand(command.id)}
-							disabled={!commandEnabled(command.id)}
-							title={commandDisabledReason(command.id) || undefined}
-						>
-							{commandLabel(command.id)}
-							<Menubar.Shortcut>{commandShortcut(command.id)}</Menubar.Shortcut>
-						</Menubar.Item>
-					{/each}
-				</Menubar.Content>
-			</Menubar.Menu>
-			<Menubar.Menu value="tools">
-				<Menubar.Trigger>{m.image_editor_tools_menu()}</Menubar.Trigger>
-				<Menubar.Content class="min-w-52">
-					{#each imageEditorCommandsForCategory('tools') as command (command.id)}
-						<Menubar.Item
-							onSelect={() => executeEditorCommand(command.id)}
-							disabled={!commandEnabled(command.id)}
-							title={commandDisabledReason(command.id) || undefined}
-						>
-							{commandLabel(command.id)}
-							<Menubar.Shortcut>{commandShortcut(command.id)}</Menubar.Shortcut>
-						</Menubar.Item>
-					{/each}
-				</Menubar.Content>
-			</Menubar.Menu>
-			<Menubar.Menu value="view">
-				<Menubar.Trigger>{m.image_editor_view()}</Menubar.Trigger>
-				<Menubar.Content class="min-w-48">
-					{#each imageEditorCommandsForCategory('view').filter((command) => (command.menuOrder ?? 0) <= 60) as command (command.id)}
-						{#if command.separatorBefore}<Menubar.Separator />{/if}
-						<Menubar.CheckboxItem
-							checked={commandChecked(command.id)}
-							onCheckedChange={(checked) => setCommandChecked(command.id, checked)}
-						>
-							{commandLabel(command.id)}
-							{#if command.id === 'toggle_snapping'}
-								<Menubar.Shortcut>{shortcutModifier} drag</Menubar.Shortcut>
-							{/if}
-						</Menubar.CheckboxItem>
-					{/each}
-					<Menubar.Sub>
-						<Menubar.SubTrigger>{m.image_editor_grid_spacing()}</Menubar.SubTrigger>
-						<Menubar.SubContent>
-							{#each [10, 25, 50, 100, 200] as size (size)}
-								<Menubar.Item
-									onclick={() => {
-										editor.gridSize = size;
-										storeViewPreferences();
-									}}
-								>
-									{size} px{editor.gridSize === size ? ' ✓' : ''}
-								</Menubar.Item>
-							{/each}
-						</Menubar.SubContent>
-					</Menubar.Sub>
-					{#each imageEditorCommandsForCategory('view').filter((command) => (command.menuOrder ?? 0) > 60) as command (command.id)}
-						{#if command.separatorBefore}<Menubar.Separator />{/if}
-						{#if command.id === 'focus_canvas'}
-							<Menubar.CheckboxItem
-								checked={commandChecked(command.id)}
-								onCheckedChange={(checked) => setCommandChecked(command.id, checked)}
-							>
-								{commandLabel(command.id)}
-								<Menubar.Shortcut>{commandShortcut(command.id)}</Menubar.Shortcut>
-							</Menubar.CheckboxItem>
-						{:else}
-							<Menubar.Item
-								onSelect={() => executeEditorCommand(command.id)}
-								disabled={!commandEnabled(command.id)}
-								title={commandDisabledReason(command.id) || undefined}
-							>
-								{commandLabel(command.id)}
-								{#if commandShortcut(command.id)}
-									<Menubar.Shortcut>{commandShortcut(command.id)}</Menubar.Shortcut>
-								{/if}
-							</Menubar.Item>
-						{/if}
-					{/each}
-				</Menubar.Content>
-			</Menubar.Menu>
-			<Menubar.Menu value="help">
-				<Menubar.Trigger>{m.image_editor_help()}</Menubar.Trigger>
-				<Menubar.Content class="min-w-48">
-					{#each imageEditorCommandsForCategory('help') as command (command.id)}
-						<Menubar.Item onSelect={() => executeEditorCommand(command.id)}>
-							<ThemeIcon role="help" />
-							{commandLabel(command.id)}
-						</Menubar.Item>
-					{/each}
-				</Menubar.Content>
-			</Menubar.Menu>
-		</EditorMenubar>
-	</div>
 
 	{#if !editor.canEdit}
 		<div class="border-b bg-muted px-3 py-2 text-center text-xs">
@@ -3604,9 +3128,9 @@
 		>
 			<span>{recoveryError || concurrentTabWarning}</span>
 			{#if concurrentTabWarning}
-				<Button variant="ghost" size="xs" onclick={() => (concurrentTabWarning = '')}>
-					{m.common_dismiss()}
-				</Button>
+				<Button variant="ghost" size="xs" onclick={() => (concurrentTabWarning = '')}
+					>{m.common_dismiss()}</Button
+				>
 			{/if}
 		</div>
 	{/if}
@@ -3622,14 +3146,6 @@
 			<Button variant="ghost" size="xs" onclick={removeMissingMedia}>
 				{m.image_editor_remove_missing_media()}
 			</Button>
-		</div>
-	{/if}
-	{#if backgroundBusy}
-		<div class="border-b bg-primary/10 px-3 py-2 text-center text-xs" aria-live="polite">
-			{backgroundProgress || m.image_editor_background_removing()}
-			<Button variant="ghost" size="xs" class="ml-2" onclick={() => backgroundRemoval.cancel()}
-				>{m.common_cancel()}</Button
-			>
 		</div>
 	{/if}
 	{#if projectBusy}
@@ -3660,9 +3176,10 @@
 					{m.common_retry()}
 				</Button>
 			{/if}
-			<Button variant="ghost" size="xs" onclick={() => (projectError = '')}>
-				{m.common_dismiss()}
-			</Button>
+
+			<Button variant="ghost" size="xs" onclick={() => (projectError = '')}
+				>{m.common_dismiss()}</Button
+			>
 		</div>
 	{/if}
 	{#if rasterBusy}
@@ -3687,6 +3204,7 @@
 			role="alert"
 		>
 			<span>{backgroundError}</span>
+
 			<Button variant="ghost" size="xs" onclick={() => (backgroundError = '')}
 				>{m.common_dismiss()}</Button
 			>
@@ -3715,9 +3233,10 @@
 				<summary class="cursor-pointer font-medium"
 					>{m.image_editor_import_failure_details()}</summary
 				>
-				<ul class="mt-1 max-h-24 max-w-[min(32rem,85vw)] space-y-0.5 overflow-auto text-left">
+
+				<ul class="mt-1 max-h-24 max-w-[min(32rem,85vw)] space-y-0.5 overflow-auto text-start">
 					{#each externalImportItems.filter((item) => item.status === 'failed') as item (item.id)}
-						<li class="truncate" title={`${item.file.name}: ${item.error ?? ''}`}>
+						<li class="break-words">
 							<span class="font-medium">{item.file.name}</span>: {item.error}
 						</li>
 					{/each}
@@ -3759,118 +3278,42 @@
 		style:--image-editor-mobile-pages-height={pagesExpanded ? '8.75rem' : '2.75rem'}
 	>
 		<nav
-			class="no-scrollbar hidden min-h-0 flex-col items-center gap-1 overflow-y-auto border-r bg-card py-2 lg:flex"
+			class="no-scrollbar hidden min-h-0 flex-col items-center gap-1 overflow-y-auto border-e bg-card py-2 lg:flex"
 			aria-label={m.image_editor_tools()}
 		>
-			<Tooltip.Root>
-				<Tooltip.Trigger>
-					{#snippet child({ props })}
-						<Button
-							{...props}
-							bind:ref={assetOverlayTrigger}
-							variant={assetOverlayOpen ? 'secondary' : 'ghost'}
-							size="icon-sm"
-							onclick={() => {
-								if (assetOverlayOpen) closeAssetOverlay();
-								else assetOverlayOpen = true;
-							}}
-							aria-label={m.image_editor_add()}
-							aria-pressed={assetOverlayOpen}
-							title={m.image_editor_add()}
-						>
-							<ThemeIcon role="add" class="size-4" />
-						</Button>
-					{/snippet}
-				</Tooltip.Trigger>
-				<Tooltip.Content side="right">{m.image_editor_add()}</Tooltip.Content>
-			</Tooltip.Root>
-			{#each tools as tool (tool.key)}
-				{@const ToolIcon = commandIcons.get(tool.command.id) ?? fallbackToolGlyph}
-				{#if tool.key === 'select'}
-					<Tooltip.Root>
-						<Tooltip.Trigger>
-							{#snippet child({ props })}
-								<Button
-									{...props}
-									variant={editor.activeTool === 'select' ? 'secondary' : 'ghost'}
-									size="icon-sm"
-									onclick={() => executeEditorCommand(tool.command.id)}
-									aria-label={commandLabel(tool.command.id)}
-									aria-pressed={editor.activeTool === 'select'}
-									disabled={!commandEnabled(tool.command.id)}
-									title={commandDisabledReason(tool.command.id) || undefined}
-								>
-									<ProtectedIcon icon="editor-select" />
-								</Button>
-							{/snippet}
-						</Tooltip.Trigger>
-						<Tooltip.Content side="right">{commandTooltip(tool.command.id)}</Tooltip.Content>
-					</Tooltip.Root>
-				{:else if tool.key === 'marquee'}
-					{@const marqueeCommand =
-						marqueeSlotTool === 'ellipse_marquee' ? 'tool_ellipse_marquee' : 'tool_marquee'}
-					<ToolFamilyButton
-						label={commandLabel(marqueeCommand)}
-						active={isMarqueeTool(editor.activeTool)}
-						disabled={!commandEnabled(marqueeCommand)}
-						onclick={() => executeEditorCommand(marqueeCommand)}
+			<IconTooltip label={m.image_editor_add()} side="right">
+				{#snippet trigger(props)}
+					<Button
+						{...props}
+						bind:ref={assetOverlayTrigger}
+						variant={assetOverlayOpen ? 'secondary' : 'ghost'}
+						size="icon-sm"
+						onclick={() => {
+							if (assetOverlayOpen) closeAssetOverlay();
+							else assetOverlayOpen = true;
+						}}
+						aria-label={m.image_editor_add()}
+						aria-pressed={assetOverlayOpen}
 					>
-						{#snippet icon()}
-							<ProtectedIcon
-								icon={marqueeSlotTool === 'ellipse_marquee'
-									? 'editor-marquee-ellipse'
-									: 'editor-marquee'}
-							/>
-						{/snippet}
-						{#snippet menu()}
-							{#each railSlotCommands('pixel_select') as command (command.id)}
-								{@const CommandIcon = commandIcons.get(command.id) ?? fallbackToolGlyph}
-								<DropdownMenu.Item
-									onclick={() => executeEditorCommand(command.id)}
-									disabled={!commandEnabled(command.id)}
-								>
-									{@render toolGlyph(CommandIcon)}{commandLabel(command.id)}
-									<span class="ml-auto text-xs text-muted-foreground"
-										>{commandShortcut(command.id)}</span
-									>
-								</DropdownMenu.Item>
-							{/each}
-						{/snippet}
-					</ToolFamilyButton>
-				{:else if tool.key === 'lasso'}
-					{@const lassoCommand =
-						lassoSlotTool === 'polygonal_lasso' ? 'tool_polygonal_lasso' : 'tool_lasso'}
+						<ThemeIcon role="add" class="size-4" />
+					</Button>
+				{/snippet}
+			</IconTooltip>
+			{#each railSlots as railSlot (railSlot.slot)}
+				{#if railSlot.slot === 'select' || railSlot.slot === 'draw' || railSlot.slot === 'view'}
+					{@render railSlotFamily(railSlot.slot, 'rail')}
+				{:else if railSlot.slot === 'shape'}
 					<ToolFamilyButton
-						label={commandLabel(lassoCommand)}
-						active={isLassoTool(editor.activeTool)}
-						disabled={!commandEnabled(lassoCommand)}
-						onclick={() => executeEditorCommand(lassoCommand)}
-					>
-						{#snippet icon()}<ProtectedIcon icon="editor-lasso" />{/snippet}
-						{#snippet menu()}
-							{#each railSlotCommands('lasso') as command (command.id)}
-								<DropdownMenu.Item
-									onclick={() => executeEditorCommand(command.id)}
-									disabled={!commandEnabled(command.id)}
-								>
-									<ProtectedIcon icon="editor-lasso" />{commandLabel(command.id)}
-									<span class="ml-auto text-xs text-muted-foreground"
-										>{commandShortcut(command.id)}</span
-									>
-								</DropdownMenu.Item>
-							{/each}
-						{/snippet}
-					</ToolFamilyButton>
-				{:else if tool.key === 'shape'}
-					<ToolFamilyButton
-						label={commandLabel(tool.command.id)}
+						label={commandLabel(railSlot.command.id)}
 						active={editor.activeTool === 'shape'}
-						disabled={!commandEnabled(tool.command.id)}
-						onclick={() => executeEditorCommand(tool.command.id)}
+						disabled={!commandEnabled(railSlot.command.id)}
+						reason={commandDisabledReason(railSlot.command.id)}
+						shortcut={commandShortcut(railSlot.command.id)}
+						onclick={() => executeEditorCommand(railSlot.command.id)}
 					>
 						{#snippet icon()}
 							{#if shapeSlotKind === 'line'}
-								<ThemeIcon role="remove" />
+								<ProtectedIcon icon="editor-path" />
 							{:else if shapeSlotKind === 'rounded_rectangle'}
 								<ProtectedIcon icon="editor-shape-rounded-rectangle" />
 							{:else if shapeSlotKind === 'ellipse'}
@@ -3883,7 +3326,7 @@
 							<DropdownMenu.Item onclick={() => insertShape('rectangle')}>
 								<ProtectedIcon icon="editor-shape-rectangle" />
 								{m.image_editor_rectangle()}
-								<span class="ml-auto text-xs text-muted-foreground">U</span>
+								<span class="ms-auto text-xs text-muted-foreground">U</span>
 							</DropdownMenu.Item>
 							<DropdownMenu.Item onclick={() => insertShape('rounded_rectangle')}>
 								<ProtectedIcon icon="editor-shape-rounded-rectangle" />
@@ -3894,86 +3337,39 @@
 								{m.image_editor_ellipse()}
 							</DropdownMenu.Item>
 							<DropdownMenu.Item onclick={() => insertShape('line')}>
-								<ThemeIcon role="remove" />
+								<ProtectedIcon icon="editor-path" />
 								{m.image_editor_line()}
 							</DropdownMenu.Item>
 						{/snippet}
 					</ToolFamilyButton>
-				{:else if tool.key === 'bucket'}
-					{@const fillCommand = fillSlotTool === 'gradient' ? 'tool_gradient' : 'tool_bucket'}
-					<ToolFamilyButton
-						label={commandLabel(fillCommand)}
-						active={isFillTool(editor.activeTool)}
-						disabled={!commandEnabled(fillCommand)}
-						onclick={() => executeEditorCommand(fillCommand)}
-					>
-						{#snippet icon()}
-							<ProtectedIcon icon={fillSlotTool === 'gradient' ? 'editor-blend' : 'editor-fill'} />
-						{/snippet}
-						{#snippet menu()}
-							{#each railSlotCommands('fill') as command (command.id)}
-								{@const CommandIcon = commandIcons.get(command.id) ?? fallbackToolGlyph}
-								<DropdownMenu.Item
-									onclick={() => executeEditorCommand(command.id)}
-									disabled={!commandEnabled(command.id)}
-								>
-									{@render toolGlyph(CommandIcon)}{commandLabel(command.id)}
-									<span class="ml-auto text-xs text-muted-foreground"
-										>{commandShortcut(command.id)}</span
-									>
-								</DropdownMenu.Item>
-							{/each}
-						{/snippet}
-					</ToolFamilyButton>
-				{:else if tool.key === 'eraser'}
-					{@const eraseCommand =
-						eraserSlotTool === 'magic_eraser' ? 'tool_magic_eraser' : 'tool_eraser'}
-					<ToolFamilyButton
-						label={commandLabel(eraseCommand)}
-						active={isEraserTool(editor.activeTool)}
-						disabled={!commandEnabled(eraseCommand)}
-						onclick={() => executeEditorCommand(eraseCommand)}
-					>
-						{#snippet icon()}
-							<ProtectedIcon
-								icon={eraserSlotTool === 'magic_eraser' ? 'editor-effects' : 'editor-erase'}
-							/>
-						{/snippet}
-						{#snippet menu()}
-							{#each railSlotCommands('erase') as command (command.id)}
-								{@const CommandIcon = commandIcons.get(command.id) ?? fallbackToolGlyph}
-								<DropdownMenu.Item
-									onclick={() => executeEditorCommand(command.id)}
-									disabled={!commandEnabled(command.id)}
-								>
-									{@render toolGlyph(CommandIcon)}{commandLabel(command.id)}
-									<span class="ml-auto text-xs text-muted-foreground"
-										>{commandShortcut(command.id)}</span
-									>
-								</DropdownMenu.Item>
-							{/each}
-						{/snippet}
-					</ToolFamilyButton>
 				{:else}
-					<Tooltip.Root>
-						<Tooltip.Trigger>
-							{#snippet child({ props })}
-								<Button
-									{...props}
-									variant={editor.activeTool === tool.key ? 'secondary' : 'ghost'}
-									size="icon-sm"
-									onclick={() => executeEditorCommand(tool.command.id)}
-									aria-label={commandLabel(tool.command.id)}
-									aria-pressed={editor.activeTool === tool.key}
-									disabled={!commandEnabled(tool.command.id)}
-									title={commandDisabledReason(tool.command.id) || undefined}
-								>
-									{@render toolGlyph(ToolIcon)}
-								</Button>
-							{/snippet}
-						</Tooltip.Trigger>
-						<Tooltip.Content side="right">{commandTooltip(tool.command.id)}</Tooltip.Content>
-					</Tooltip.Root>
+					{@const ToolIcon = commandIcons.get(railSlot.command.id) ?? fallbackToolGlyph}
+					<Tip
+						label={commandLabel(railSlot.command.id)}
+						shortcut={commandShortcut(railSlot.command.id)}
+						hint={commandEnabled(railSlot.command.id)
+							? ''
+							: commandDisabledReason(railSlot.command.id)}
+						side="right"
+					>
+						{#snippet trigger(props)}
+							<!-- aria-disabled keeps the reason reachable on hover and focus. -->
+							<Button
+								{...props}
+								variant={editor.activeTool === commandTool(railSlot.command)
+									? 'secondary'
+									: 'ghost'}
+								size="icon-sm"
+								class="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+								onclick={() => executeEditorCommand(railSlot.command.id)}
+								aria-label={commandLabel(railSlot.command.id)}
+								aria-pressed={editor.activeTool === commandTool(railSlot.command)}
+								aria-disabled={!commandEnabled(railSlot.command.id)}
+							>
+								{@render toolGlyph(ToolIcon)}
+							</Button>
+						{/snippet}
+					</Tip>
 				{/if}
 			{/each}
 		</nav>
@@ -3981,8 +3377,22 @@
 			class="relative min-h-0 min-w-0"
 			style:--image-editor-pages-height={`${pagesPanelHeight}px`}
 		>
+			{#if backgroundBusy}
+				<!-- Floats over the canvas so the page does not jump while the model runs. -->
+				<div
+					class="absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full bg-background/95 py-1 ps-3 pe-1 text-xs shadow-md ring-1 ring-foreground/10"
+					role="status"
+					aria-live="polite"
+				>
+					<ThemeIcon role="refresh" class="size-3.5 motion-safe:animate-spin" />
+					<span>{backgroundProgress || m.image_editor_background_removing()}</span>
+					<Button variant="ghost" size="xs" onclick={() => backgroundRemoval.cancel()}
+						>{m.common_cancel()}</Button
+					>
+				</div>
+			{/if}
 			{#if assetOverlayOpen && !focusedCanvas && activeEditorWorkspace === 'edit'}
-				<div class="absolute top-2 left-2 z-40 hidden lg:block">
+				<div class="absolute start-2 top-2 z-40 hidden lg:block">
 					<AssetPanel {guestMode} mode="overlay" onclose={closeAssetOverlay} />
 				</div>
 			{/if}
@@ -4000,63 +3410,104 @@
 				/>
 			</div>
 			<div
-				class="absolute right-3 {focusedCanvas
+				class="absolute end-3 {focusedCanvas
 					? 'bottom-3'
 					: pagesExpanded
 						? 'bottom-[9.5rem] lg:bottom-[calc(var(--image-editor-pages-height)_+_0.75rem)]'
 						: 'bottom-14 lg:bottom-12'} z-10 flex items-center gap-1 rounded-lg bg-background/90 p-1 shadow ring-1 ring-black/10"
 			>
-				<Button
-					variant="ghost"
-					size="icon-xs"
-					class="size-8 md:size-8 lg:size-7 [@media(pointer:coarse)]:size-11"
-					onclick={() => (editor.zoom = Math.max(0.1, editor.zoom - 0.1))}
-					aria-label={m.image_editor_zoom_out()}>−</Button
+				<IconTooltip label={m.image_editor_zoom_out()} side="top">
+					{#snippet trigger(props)}
+						<Button
+							{...props}
+							variant="ghost"
+							size="icon-xs"
+							class="size-8 md:size-8 lg:size-7 [@media(pointer:coarse)]:size-11"
+							onclick={() => (editor.zoom = Math.max(0.1, editor.zoom - 0.1))}
+							aria-label={m.image_editor_zoom_out()}><ThemeIcon role="remove" /></Button
+						>
+					{/snippet}
+				</IconTooltip>
+				<IconTooltip
+					label={commandMenuLabel('fit_canvas')}
+					shortcut={commandShortcut('fit_canvas')}
+					side="top"
 				>
-				<button
-					type="button"
-					class="min-h-8 min-w-12 rounded px-2 text-xs md:min-h-8 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
-					onclick={() => editor.fitZoom()}
-					aria-label={`${m.image_editor_zoom()} ${Math.round(editor.zoom * 100)}%`}
-				>
-					{Math.round(editor.zoom * 100)}%
-				</button>
-				<Button
-					variant="ghost"
-					size="icon-xs"
-					class="size-8 md:size-8 lg:size-7 [@media(pointer:coarse)]:size-11"
-					onclick={() => (editor.zoom = Math.min(4, editor.zoom + 0.1))}
-					aria-label={m.image_editor_zoom_in()}>+</Button
-				>
+					{#snippet trigger(props)}
+						<Button
+							{...props}
+							variant="ghost"
+							size="icon-xs"
+							class="size-8 min-w-12 px-2 text-xs md:size-8 lg:size-7 [@media(pointer:coarse)]:size-11 [@media(pointer:coarse)]:min-w-11"
+							onclick={() => editor.fitZoom()}
+							aria-label={`${m.image_editor_zoom()} ${Math.round(editor.zoom * 100)}%`}
+						>
+							{Math.round(editor.zoom * 100)}%
+						</Button>
+					{/snippet}
+				</IconTooltip>
+				<IconTooltip label={m.image_editor_zoom_in()} side="top">
+					{#snippet trigger(props)}
+						<Button
+							{...props}
+							variant="ghost"
+							size="icon-xs"
+							class="size-8 md:size-8 lg:size-7 [@media(pointer:coarse)]:size-11"
+							onclick={() => (editor.zoom = Math.min(4, editor.zoom + 0.1))}
+							aria-label={m.image_editor_zoom_in()}><ThemeIcon role="add" /></Button
+						>
+					{/snippet}
+				</IconTooltip>
 			</div>
 			{#if !focusedCanvas}
 				<div
-					class="absolute inset-x-0 bottom-0 {pagesExpanded
+					class="absolute inset-x-0 bottom-0 flex flex-col {pagesExpanded
 						? 'h-[8.75rem] lg:h-[var(--image-editor-pages-height)]'
 						: 'h-11 lg:h-9'}"
 				>
-					<PageStrip onExternalFiles={placeExternalFiles} compact={compactPages} />
+					{#if pagesExpanded}
+						<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+						<!-- svelte-ignore a11y_no_noninteractive_element_interactions -- focusable ARIA Window Splitter -->
+						<div
+							aria-label={`${m.image_editor_resize()} ${m.image_editor_pages()}`}
+							role="separator"
+							tabindex="0"
+							aria-orientation="horizontal"
+							aria-valuemin="88"
+							aria-valuemax="480"
+							aria-valuenow={Math.round(pagesPanelHeight)}
+							class="image-editor-resize-handle hidden h-2 shrink-0 cursor-row-resize touch-none border-0 bg-transparent p-0 lg:block [@media(pointer:coarse)]:h-11"
+							onpointerdown={(event) => startPanelResize(event, 'pages')}
+							onkeydown={(event) => resizePanelWithKeyboard(event, 'pages')}
+							ondblclick={() => {
+								pagesPanelHeight = clampPanelSize(132, 88, 480, 132);
+								storePanelLayout();
+							}}
+						></div>
+					{/if}
+					<div class="min-h-0 flex-1">
+						<PageStrip onExternalFiles={placeExternalFiles} compact={compactPages} />
+					</div>
 				</div>
 			{/if}
 		</main>
-		{#if editor.rightPanelVisible && !focusedCanvas}
+		{#if desktopViewport.current && editor.rightPanelVisible && !focusedCanvas}
 			<aside
 				bind:this={inspectorElement}
-				class="image-editor-inspector relative hidden min-h-0 min-w-0 border-l bg-card lg:grid"
+				class="image-editor-inspector relative hidden min-h-0 min-w-0 border-s bg-card lg:grid"
 				style:--image-editor-layers-height={`${effectiveLayersPanelHeight}px`}
 			>
 				<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -- focusable ARIA Window Splitter -->
 				<div
 					aria-label={m.image_editor_resize_inspector_panel()}
-					title={m.image_editor_resize_inspector_panel()}
 					role="separator"
 					tabindex="0"
 					aria-orientation="vertical"
 					aria-valuemin="280"
 					aria-valuemax={panelMaximum()}
 					aria-valuenow={Math.round(inspectorPanelWidth)}
-					class="image-editor-resize-handle absolute inset-y-0 left-0 z-20 w-2 cursor-col-resize touch-none border-0 bg-transparent p-0 [@media(pointer:coarse)]:top-1/2 [@media(pointer:coarse)]:bottom-auto [@media(pointer:coarse)]:-left-5 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:-translate-y-1/2"
+					class="image-editor-resize-handle absolute inset-y-0 start-0 z-20 w-2 cursor-col-resize touch-none border-0 bg-transparent p-0 [@media(pointer:coarse)]:-start-5 [@media(pointer:coarse)]:top-1/2 [@media(pointer:coarse)]:bottom-auto [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:-translate-y-1/2"
 					onpointerdown={(event) => startPanelResize(event, 'inspector')}
 					onkeydown={(event) => resizePanelWithKeyboard(event, 'inspector')}
 					ondblclick={() => {
@@ -4069,7 +3520,6 @@
 				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -- focusable ARIA Window Splitter -->
 				<div
 					aria-label={m.image_editor_resize_layers_properties()}
-					title={m.image_editor_resize_layers_properties()}
 					role="separator"
 					tabindex="0"
 					aria-orientation="horizontal"
@@ -4086,17 +3536,29 @@
 				></div>
 				<div class="min-h-0 min-w-0 overflow-hidden">
 					<PropertiesPanel
+						onAIEdit={$auth.user && editor.canEdit
+							? () => {
+									mobileSheet = null;
+									imageAIStudio?.openFor('edit');
+								}
+							: undefined}
 						onOpenMedia={openBackgroundMediaPicker}
 						colorWorkspace={activeEditorWorkspace === 'color'}
 					/>
 				</div>
 			</aside>
 		{/if}
-		{#if activeEditorWorkspace === 'color' && !focusedCanvas}
+		{#if !desktopViewport.current && activeEditorWorkspace === 'color' && !focusedCanvas && !imageAIStudioOpen}
 			<aside
 				class="image-editor-mobile-color min-h-0 min-w-0 overflow-hidden border-t bg-card lg:hidden"
 			>
 				<PropertiesPanel
+					onAIEdit={$auth.user && editor.canEdit
+						? () => {
+								mobileSheet = null;
+								imageAIStudio?.openFor('edit');
+							}
+						: undefined}
 					onOpenMedia={openBackgroundMediaPicker}
 					onOpenLayers={() => (mobileSheet = 'layers')}
 					colorWorkspace
@@ -4107,7 +3569,7 @@
 
 	<nav
 		class="flex h-[calc(4rem+env(safe-area-inset-bottom))] shrink-0 border-t bg-background px-1 pt-1 pb-[env(safe-area-inset-bottom)] sm:hidden"
-		hidden={activeEditorWorkspace !== 'edit'}
+		hidden={activeEditorWorkspace !== 'edit' || imageAIStudioOpen}
 		aria-label={m.image_editor_tools()}
 	>
 		<Button
@@ -4143,10 +3605,10 @@
 					<DropdownMenu.Item
 						onclick={() => executeEditorCommand(command.id)}
 						disabled={!commandEnabled(command.id)}
-						title={commandDisabledReason(command.id) || undefined}
+						reason={commandDisabledReason(command.id) || undefined}
 					>
 						{@render toolGlyph(Icon)}{commandLabel(command.id)}
-						<span class="ml-auto text-xs text-muted-foreground">{commandShortcut(command.id)}</span>
+						<span class="ms-auto text-xs text-muted-foreground">{commandShortcut(command.id)}</span>
 					</DropdownMenu.Item>
 				{/each}
 			{/snippet}
@@ -4167,10 +3629,10 @@
 					<DropdownMenu.Item
 						onclick={() => executeEditorCommand(command.id)}
 						disabled={!commandEnabled(command.id)}
-						title={commandDisabledReason(command.id) || undefined}
+						reason={commandDisabledReason(command.id) || undefined}
 					>
 						{@render toolGlyph(Icon)}{commandLabel(command.id)}
-						<span class="ml-auto text-xs text-muted-foreground">{commandShortcut(command.id)}</span>
+						<span class="ms-auto text-xs text-muted-foreground">{commandShortcut(command.id)}</span>
 					</DropdownMenu.Item>
 				{/each}
 			{/snippet}
@@ -4192,19 +3654,25 @@
 					<DropdownMenu.Item
 						onclick={() => executeEditorCommand(command.id)}
 						disabled={!commandEnabled(command.id)}
-						title={commandDisabledReason(command.id) || undefined}
+						reason={commandDisabledReason(command.id) || undefined}
 					>
 						{@render toolGlyph(Icon)}{commandLabel(command.id)}
-						<span class="ml-auto text-xs text-muted-foreground">{commandShortcut(command.id)}</span>
+						<span class="ms-auto text-xs text-muted-foreground">{commandShortcut(command.id)}</span>
 					</DropdownMenu.Item>
 				{/each}
 				<DropdownMenu.Item
 					onclick={() => removeBackground()}
 					disabled={!editor.selectedLayers[0]?.image}
-					><ProtectedIcon
-						icon="editor-effects"
-					/>{m.image_editor_remove_background()}</DropdownMenu.Item
 				>
+					<ProtectedIcon icon="editor-effects" />{m.image_editor_remove_background()}
+				</DropdownMenu.Item>
+
+				<DropdownMenu.Item
+					onclick={() => removeBackground(false, true)}
+					disabled={!editor.selectedLayers[0]?.image}
+				>
+					<ProtectedIcon icon="editor-effects" />{m.image_editor_cut_out_subject()}
+				</DropdownMenu.Item>
 			{/snippet}
 		</ToolFamilyButton>
 		<Button
@@ -4234,176 +3702,74 @@
 			variant="ghost"
 			class="h-12 w-16 shrink-0 snap-start flex-col gap-0 px-0 text-xs md:h-12"
 			onclick={() => (mobileSheet = 'assets')}
+			><ThemeIcon role="layout" /> {m.image_editor_add()}</Button
 		>
-			<ThemeIcon role="layout" />
-			{m.image_editor_add()}
-		</Button>
-		{#each tools.filter( (tool) => ['select', 'marquee', 'lasso', 'magic_wand', 'crop', 'eyedropper', 'text', 'pencil', 'bucket', 'eraser', 'hand'].includes(tool.key) ) as tool (tool.key)}
-			{@const ToolIcon = commandIcons.get(tool.command.id) ?? fallbackToolGlyph}
-			{#if tool.key === 'select'}
-				<Button
-					variant={editor.activeTool === 'select' ? 'secondary' : 'ghost'}
-					class="h-12 w-16 shrink-0 snap-start flex-col gap-0 px-0 text-xs md:h-12"
-					onclick={() => executeEditorCommand(tool.command.id)}
-					aria-label={commandLabel(tool.command.id)}
-					aria-pressed={editor.activeTool === 'select'}
-					disabled={!commandEnabled(tool.command.id)}
-					title={commandDisabledReason(tool.command.id) || undefined}
+
+		{#each railSlots as railSlot (railSlot.slot)}
+			{#if railSlot.slot === 'select' || railSlot.slot === 'draw' || railSlot.slot === 'view'}
+				{@render railSlotFamily(railSlot.slot, 'bottom')}
+			{:else if railSlot.slot === 'shape'}
+				<ToolFamilyButton
+					label={commandLabel(railSlot.command.id)}
+					active={editor.activeTool === 'shape'}
+					disabled={!commandEnabled(railSlot.command.id)}
+					reason={commandDisabledReason(railSlot.command.id)}
+					layout="bottom"
+					onclick={() => executeEditorCommand(railSlot.command.id)}
 				>
-					<ProtectedIcon icon="editor-select" />
-					{m.image_editor_select()}
-				</Button>
-			{:else if tool.key === 'marquee'}
-				<DropdownMenu.Root>
-					<DropdownMenu.Trigger>
-						{#snippet child({ props })}
-							<Button
-								{...props}
-								variant={isMarqueeTool(editor.activeTool) ? 'secondary' : 'ghost'}
-								class="relative h-12 w-16 shrink-0 snap-start flex-col gap-0 px-0 text-xs md:h-12"
-								aria-label={m.image_editor_pixel_select()}
-							>
-								{#if editor.activeTool === 'marquee'}
-									<ProtectedIcon icon="editor-marquee" />
-								{:else if editor.activeTool === 'ellipse_marquee'}
-									<ProtectedIcon icon="pending" />
-								{:else}
-									<ProtectedIcon icon="editor-marquee" />
-								{/if}
-								{m.image_editor_pixels()}
-								{@render toolGroupIndicator()}
-							</Button>
-						{/snippet}
-					</DropdownMenu.Trigger>
-					<DropdownMenu.Content side="top" align="start" class="min-w-52">
-						{#each railSlotCommands('pixel_select') as command (command.id)}
-							{@const CommandIcon = commandIcons.get(command.id) ?? fallbackToolGlyph}
-							<DropdownMenu.Item
-								onclick={() => executeEditorCommand(command.id)}
-								disabled={!commandEnabled(command.id)}
-								title={commandDisabledReason(command.id) || undefined}
-							>
-								{@render toolGlyph(CommandIcon)}
-								{commandLabel(command.id)}
-							</DropdownMenu.Item>
-						{/each}
-					</DropdownMenu.Content>
-				</DropdownMenu.Root>
-			{:else if tool.key === 'lasso'}
-				<DropdownMenu.Root>
-					<DropdownMenu.Trigger>
-						{#snippet child({ props })}
-							<Button
-								{...props}
-								variant={isLassoTool(editor.activeTool) ? 'secondary' : 'ghost'}
-								class="relative h-12 w-16 shrink-0 snap-start flex-col gap-0 px-0 text-xs md:h-12"
-								aria-label={lassoSlotTool === 'polygonal_lasso'
-									? m.image_editor_polygonal_lasso_select()
-									: m.image_editor_lasso_select()}
-							>
-								<ProtectedIcon icon="editor-lasso" />
-								{m.image_editor_lasso_select()}
-								{@render toolGroupIndicator()}
-							</Button>
-						{/snippet}
-					</DropdownMenu.Trigger>
-					<DropdownMenu.Content side="top" align="start" class="min-w-52">
-						{#each railSlotCommands('lasso') as command (command.id)}
-							<DropdownMenu.Item
-								onclick={() => executeEditorCommand(command.id)}
-								disabled={!commandEnabled(command.id)}
-								title={commandDisabledReason(command.id) || undefined}
-							>
-								<ProtectedIcon icon="editor-lasso" />{commandLabel(command.id)}
-							</DropdownMenu.Item>
-						{/each}
-					</DropdownMenu.Content>
-				</DropdownMenu.Root>
-			{:else if tool.key === 'bucket'}
-				<DropdownMenu.Root>
-					<DropdownMenu.Trigger>
-						{#snippet child({ props })}
-							<Button
-								{...props}
-								variant={isFillTool(editor.activeTool) ? 'secondary' : 'ghost'}
-								class="relative h-12 w-16 shrink-0 snap-start flex-col gap-0 px-0 text-xs md:h-12"
-								disabled={!editor.canEdit}
-								aria-label={editor.activeTool === 'gradient'
-									? m.image_editor_gradient()
-									: m.image_editor_paint_bucket()}
-							>
-								{#if editor.activeTool === 'gradient'}
-									<ProtectedIcon icon="editor-blend" />
-								{:else}
-									<ProtectedIcon icon="editor-fill" />
-								{/if}
-								{m.image_editor_fill()}
-								{@render toolGroupIndicator()}
-							</Button>
-						{/snippet}
-					</DropdownMenu.Trigger>
-					<DropdownMenu.Content side="top" align="start" class="min-w-44">
-						{#each railSlotCommands('fill') as command (command.id)}
-							{@const CommandIcon = commandIcons.get(command.id) ?? fallbackToolGlyph}
-							<DropdownMenu.Item
-								onclick={() => executeEditorCommand(command.id)}
-								disabled={!commandEnabled(command.id)}
-								title={commandDisabledReason(command.id) || undefined}
-							>
-								{@render toolGlyph(CommandIcon)}
-								{commandLabel(command.id)}
-							</DropdownMenu.Item>
-						{/each}
-					</DropdownMenu.Content>
-				</DropdownMenu.Root>
-			{:else if tool.key === 'eraser'}
-				<DropdownMenu.Root>
-					<DropdownMenu.Trigger>
-						{#snippet child({ props })}
-							<Button
-								{...props}
-								variant={isEraserTool(editor.activeTool) ? 'secondary' : 'ghost'}
-								class="relative h-12 w-16 shrink-0 snap-start flex-col gap-0 px-0 text-xs md:h-12"
-								disabled={!editor.canEdit}
-								aria-label={editor.activeTool === 'magic_eraser'
-									? m.image_editor_magic_erase()
-									: m.image_editor_erase()}
-							>
-								{#if editor.activeTool === 'magic_eraser'}
-									<ProtectedIcon icon="editor-effects" />
-								{:else}
-									<ProtectedIcon icon="editor-erase" />
-								{/if}
-								{m.image_editor_erase()}
-								{@render toolGroupIndicator()}
-							</Button>
-						{/snippet}
-					</DropdownMenu.Trigger>
-					<DropdownMenu.Content side="top" align="start" class="min-w-48">
-						{#each railSlotCommands('erase') as command (command.id)}
-							{@const CommandIcon = commandIcons.get(command.id) ?? fallbackToolGlyph}
-							<DropdownMenu.Item
-								onclick={() => executeEditorCommand(command.id)}
-								disabled={!commandEnabled(command.id)}
-								title={commandDisabledReason(command.id) || undefined}
-							>
-								{@render toolGlyph(CommandIcon)}
-								{commandLabel(command.id)}
-							</DropdownMenu.Item>
-						{/each}
-					</DropdownMenu.Content>
-				</DropdownMenu.Root>
+					{#snippet icon()}
+						{#if shapeSlotKind === 'line'}
+							<ProtectedIcon icon="editor-path" />
+						{:else if shapeSlotKind === 'rounded_rectangle'}
+							<ProtectedIcon icon="editor-shape-rounded-rectangle" />
+						{:else if shapeSlotKind === 'ellipse'}
+							<ProtectedIcon icon="editor-shape-ellipse" />
+						{:else}
+							<ProtectedIcon icon="editor-shape-rectangle" />
+						{/if}
+						<span class="max-w-full truncate">{commandLabel(railSlot.command.id)}</span>
+					{/snippet}
+					{#snippet menu()}
+						<DropdownMenu.Item onclick={() => insertShape('rectangle')}>
+							<ProtectedIcon icon="editor-shape-rectangle" />
+							{m.image_editor_rectangle()}
+							<span class="ms-auto text-xs text-muted-foreground">U</span>
+						</DropdownMenu.Item>
+						<DropdownMenu.Item onclick={() => insertShape('rounded_rectangle')}>
+							<ProtectedIcon icon="editor-shape-rounded-rectangle" />
+							{m.image_editor_rounded_rectangle()}
+						</DropdownMenu.Item>
+						<DropdownMenu.Item onclick={() => insertShape('ellipse')}>
+							<ProtectedIcon icon="editor-shape-ellipse" />
+							{m.image_editor_ellipse()}
+						</DropdownMenu.Item>
+						<DropdownMenu.Item onclick={() => insertShape('line')}>
+							<ProtectedIcon icon="editor-path" />
+							{m.image_editor_line()}
+						</DropdownMenu.Item>
+					{/snippet}
+				</ToolFamilyButton>
 			{:else}
-				<Button
-					variant={editor.activeTool === tool.key ? 'secondary' : 'ghost'}
-					class="h-12 w-16 shrink-0 snap-start flex-col gap-0 px-0 text-xs md:h-12"
-					onclick={() => executeEditorCommand(tool.command.id)}
-					disabled={!commandEnabled(tool.command.id)}
-					title={commandDisabledReason(tool.command.id) || undefined}
+				{@const ToolIcon = commandIcons.get(railSlot.command.id) ?? fallbackToolGlyph}
+				<Tip
+					label={commandLabel(railSlot.command.id)}
+					hint={commandDisabledReason(railSlot.command.id)}
+					disabled={commandEnabled(railSlot.command.id)}
+					side="top"
 				>
-					{@render toolGlyph(ToolIcon)}
-					{tool.label}
-				</Button>
+					{#snippet trigger(props)}
+						<Button
+							{...props}
+							variant={editor.activeTool === commandTool(railSlot.command) ? 'secondary' : 'ghost'}
+							class="h-12 w-16 shrink-0 snap-start flex-col gap-0 px-0 text-xs aria-disabled:opacity-50 md:h-12"
+							onclick={() => executeEditorCommand(railSlot.command.id)}
+							aria-disabled={!commandEnabled(railSlot.command.id)}
+						>
+							{@render toolGlyph(ToolIcon)}
+							{commandLabel(railSlot.command.id)}
+						</Button>
+					{/snippet}
+				</Tip>
 			{/if}
 		{/each}
 		<Button
@@ -4420,13 +3786,57 @@
 			onclick={() => (mobileSheet = 'properties')}
 		>
 			<ThemeIcon role="controls" />
-			{m.image_editor_edit()}
+			{m.image_editor_properties()}
 		</Button>
 	</nav>
 </div>
 
 <Sheet.Root
-	open={mobileSheet !== null}
+	open={mobileSheet === 'properties'}
+	onOpenChange={(open) => {
+		if (open) return;
+		mobileSheet = null;
+	}}
+>
+	<Sheet.Content
+		side="bottom"
+		modal={false}
+		showCloseButton={false}
+		class="max-h-[62dvh] w-full! rounded-t-2xl p-0"
+	>
+		<Sheet.Header class="sr-only">
+			<Sheet.Title>{m.image_editor_properties()}</Sheet.Title>
+			<Sheet.Description>{m.image_editor_editing_controls()}</Sheet.Description>
+		</Sheet.Header>
+		<div class="relative max-h-[62dvh] overflow-y-auto">
+			<Sheet.Close>
+				{#snippet child({ props })}
+					<Button
+						{...props}
+						variant="ghost"
+						size="icon-sm"
+						class="absolute end-1 top-0 z-20 [@media(pointer:coarse)]:size-11"
+						aria-label={m.common_close()}
+					>
+						<ThemeIcon role="close" />
+					</Button>
+				{/snippet}
+			</Sheet.Close>
+			<PropertiesPanel
+				onAIEdit={$auth.user && editor.canEdit
+					? () => {
+							mobileSheet = null;
+							imageAIStudio?.openFor('edit');
+						}
+					: undefined}
+				onOpenMedia={openBackgroundMediaPicker}
+				colorWorkspace={activeEditorWorkspace === 'color'}
+			/>
+		</div>
+	</Sheet.Content>
+</Sheet.Root>
+<Sheet.Root
+	open={mobileSheet === 'assets' || mobileSheet === 'layers'}
 	onOpenChange={(open) => {
 		if (open) return;
 		mobileSheet = null;
@@ -4438,20 +3848,16 @@
 		showCloseButton={mobileSheet === 'layers'}
 		class={mobileSheet === 'layers'
 			? 'h-dvh! w-full! p-0 sm:max-w-sm!'
-			: 'max-h-[82dvh] w-full! rounded-t-2xl p-0'}
+			: 'max-h-[62dvh] w-full! rounded-t-2xl p-0'}
 	>
 		<Sheet.Header class="sr-only">
 			<Sheet.Title
-				>{mobileSheet === 'assets'
-					? m.image_editor_add()
-					: mobileSheet === 'layers'
-						? m.image_editor_layers()
-						: m.image_editor_properties()}</Sheet.Title
+				>{mobileSheet === 'assets' ? m.image_editor_add() : m.image_editor_layers()}</Sheet.Title
 			>
 			<Sheet.Description>{m.image_editor_editing_controls()}</Sheet.Description>
 		</Sheet.Header>
 		<div
-			class={mobileSheet === 'layers' ? 'h-full pt-14' : 'relative max-h-[82dvh] overflow-y-auto'}
+			class={mobileSheet === 'layers' ? 'h-full pt-14' : 'relative max-h-[62dvh] overflow-y-auto'}
 		>
 			{#if mobileSheet !== 'layers'}
 				<Sheet.Close>
@@ -4460,7 +3866,7 @@
 							{...props}
 							variant="ghost"
 							size="icon-sm"
-							class="absolute top-0 right-1 z-20"
+							class="absolute end-1 top-0 z-20 [@media(pointer:coarse)]:size-11"
 							aria-label={m.common_close()}
 						>
 							<ThemeIcon role="close" />
@@ -4480,11 +3886,6 @@
 				</div>
 			{:else if mobileSheet === 'layers'}
 				<LayerTree />
-			{:else if mobileSheet === 'properties'}
-				<PropertiesPanel
-					onOpenMedia={openBackgroundMediaPicker}
-					colorWorkspace={activeEditorWorkspace === 'color'}
-				/>
 			{/if}
 		</div>
 	</Sheet.Content>
@@ -4500,609 +3901,57 @@
 			<Button variant="ghost" onclick={() => (backgroundOptimizeDialogOpen = false)}
 				>{m.common_cancel()}</Button
 			>
+
 			<Button
 				onclick={() => {
 					backgroundOptimizeDialogOpen = false;
-					void removeBackground(true);
+					void removeBackground(true, backgroundKeepOriginal);
 				}}>{m.image_editor_optimize_continue()}</Button
 			>
 		</Dialog.Footer>
 	</Dialog.Content>
 </Dialog.Root>
 
-<Dialog.Root open={historyDialogOpen} onOpenChange={setHistoryDialogOpen}>
-	<Dialog.Content class="max-h-[90dvh] overflow-hidden sm:max-w-4xl">
-		<Dialog.Header>
-			<Dialog.Title>{m.image_editor_version_history()}</Dialog.Title>
-			<Dialog.Description>{m.image_editor_history_body()}</Dialog.Description>
-		</Dialog.Header>
-		<div
-			class="grid max-h-[65dvh] min-h-72 gap-4 overflow-hidden sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]"
-		>
-			<div class="space-y-2 overflow-y-auto pr-1">
-				{#if historyBusy}
-					<div class="flex min-h-32 items-center justify-center text-sm text-muted-foreground">
-						<ProtectedIcon icon="loading" class="mr-2 size-4 animate-spin" />
-						{m.image_editor_loading_history()}
-					</div>
-				{:else if revisions.length === 0}
-					<p class="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-						{m.image_editor_no_history()}
-					</p>
-				{:else}
-					{#each revisions as revision (revision.id)}
-						<Button
-							variant={revisionPreview?.summary.id === revision.id ? 'secondary' : 'outline'}
-							class="h-auto min-h-16 w-full justify-start p-3 text-left whitespace-normal"
-							disabled={revisionPreviewBusy}
-							onclick={() => void inspectRevision(revision)}
-						>
-							<div class="min-w-0 flex-1">
-								<p class="truncate text-sm font-medium">
-									{revisionLabel(revision)}
-								</p>
-								<p class="mt-0.5 text-xs font-normal text-muted-foreground">
-									{new Date(revision.created_at).toLocaleString()}
-									{#if revision.expires_at}
-										·
-										{m.image_editor_expires({
-											date: new Date(revision.expires_at).toLocaleDateString()
-										})}
-									{/if}
-								</p>
-								<p class="mt-0.5 truncate text-xs font-normal text-muted-foreground">
-									{revision.actor.is_current_user
-										? m.version_saved_by_you({ actor: revision.actor.name })
-										: m.version_saved_by({ actor: revision.actor.name })}
-								</p>
-							</div>
-						</Button>
-					{/each}
-					{#if revisionNextCursor}
-						<Button
-							variant="outline"
-							class="w-full"
-							disabled={historyPageBusy}
-							onclick={() => void loadMoreRevisions()}
-						>
-							{#if historyPageBusy}<ProtectedIcon
-									icon="loading"
-									class="mr-2 size-4 animate-spin"
-								/>{/if}
-							{m.notifications_load_more()}
-						</Button>
-					{/if}
-				{/if}
-				{#if historyError}
-					<p class="rounded-md bg-destructive/10 p-3 text-sm text-destructive" role="alert">
-						{historyError}
-					</p>
-				{/if}
-			</div>
-			<section class="min-h-0 overflow-y-auto rounded-lg border bg-muted/20 p-3" aria-live="polite">
-				{#if revisionPreviewBusy}
-					<div class="flex min-h-56 items-center justify-center text-sm text-muted-foreground">
-						<ProtectedIcon icon="loading" class="mr-2 size-4 animate-spin" />
-						{m.version_preview_loading()}
-					</div>
-				{:else if !revisionPreview}
-					<div
-						class="grid min-h-56 place-items-center px-4 text-center text-sm text-muted-foreground"
-					>
-						{m.version_preview_select()}
-					</div>
-				{:else}
-					<div class="space-y-3">
-						<div class="h-52 overflow-hidden rounded-md border bg-neutral-900">
-							<TemplatePreview
-								document={revisionPreview.document}
-								page={revisionPreview.document.pages[revisionPreviewPage]}
-								label={revisionLabel(revisionPreview.summary)}
-							/>
-						</div>
-						{#if revisionPreview.document.pages.length > 1}
-							<div class="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-								<Button
-									variant="outline"
-									size="sm"
-									disabled={revisionPreviewPage === 0}
-									onclick={() => (revisionPreviewPage = Math.max(0, revisionPreviewPage - 1))}
-									>{m.media_previous_page()}</Button
-								>
-								<span>
-									{m.version_preview_page({
-										current: revisionPreviewPage + 1,
-										total: revisionPreview.document.pages.length
-									})}
-								</span>
-								<Button
-									variant="outline"
-									size="sm"
-									disabled={revisionPreviewPage >= revisionPreview.document.pages.length - 1}
-									onclick={() =>
-										(revisionPreviewPage = Math.min(
-											revisionPreview!.document.pages.length - 1,
-											revisionPreviewPage + 1
-										))}>{m.media_next_page()}</Button
-								>
-							</div>
-						{/if}
-						<div>
-							<h3 class="text-sm font-medium">{m.version_changes()}</h3>
-							{#if revisionChanges && imageEditorRevisionHasChanges(revisionChanges)}
-								<ul class="mt-1 grid gap-1 text-xs text-muted-foreground">
-									{#if revisionChanges.titleChanged}<li>{m.version_change_title()}</li>{/if}
-									{#if revisionChanges.coverChanged}<li>{m.version_change_cover()}</li>{/if}
-									{#if revisionChanges.canvasChanged}<li>{m.version_change_canvas()}</li>{/if}
-									{#if revisionChanges.exportSettingsChanged}<li>
-											{m.version_change_export()}
-										</li>{/if}
-									{#if revisionChanges.brandKitChanged}<li>{m.version_change_brand_kit()}</li>{/if}
-									{#if revisionChanges.pagesAdded}<li>
-											{m.version_change_pages_added({ count: revisionChanges.pagesAdded })}
-										</li>{/if}
-									{#if revisionChanges.pagesRemoved}<li>
-											{m.version_change_pages_removed({ count: revisionChanges.pagesRemoved })}
-										</li>{/if}
-									{#if revisionChanges.pagesChanged}<li>
-											{m.version_change_pages_changed({ count: revisionChanges.pagesChanged })}
-										</li>{/if}
-									{#if revisionChanges.layersAdded}<li>
-											{m.version_change_layers_added({ count: revisionChanges.layersAdded })}
-										</li>{/if}
-									{#if revisionChanges.layersRemoved}<li>
-											{m.version_change_layers_removed({ count: revisionChanges.layersRemoved })}
-										</li>{/if}
-									{#if revisionChanges.layersChanged}<li>
-											{m.version_change_layers_changed({ count: revisionChanges.layersChanged })}
-										</li>{/if}
-									{#if revisionChanges.guidePagesChanged}<li>
-											{m.version_change_guides({ count: revisionChanges.guidePagesChanged })}
-										</li>{/if}
-								</ul>
-							{:else}
-								<p class="mt-1 text-xs text-muted-foreground">{m.version_no_changes()}</p>
-							{/if}
-						</div>
-						<Button
-							class="w-full"
-							disabled={!editor.canEdit ||
-								!revisionChanges ||
-								!imageEditorRevisionHasChanges(revisionChanges)}
-							onclick={() => (restoreConfirmOpen = true)}>{m.version_restore_version()}</Button
-						>
-						<CheckpointRemove
-							revision={revisionPreview.summary}
-							canEdit={editor.canEdit}
-							disabled={historyBusy || revisionPreviewBusy}
-							onremove={removeCheckpoint}
-						/>
-					</div>
-				{/if}
-			</section>
-		</div>
-		<Dialog.Footer>
-			<Button variant="outline" onclick={() => setHistoryDialogOpen(false)}
-				>{m.common_close()}</Button
-			>
-			<Button
-				onclick={() => {
-					setHistoryDialogOpen(false);
-					checkpointDialogOpen = true;
-				}}
-				disabled={!editor.canEdit}>{m.image_editor_create_checkpoint()}</Button
-			>
-		</Dialog.Footer>
-	</Dialog.Content>
-</Dialog.Root>
-
-<Dialog.Root bind:open={restoreConfirmOpen}>
-	<Dialog.Content class="sm:max-w-md">
-		<Dialog.Header>
-			<Dialog.Title>{m.version_restore_confirm_title()}</Dialog.Title>
-			<Dialog.Description>{m.version_restore_confirm_body()}</Dialog.Description>
-		</Dialog.Header>
-		{#if revisionPreview}
-			<div class="rounded-md border bg-muted/30 p-3 text-sm">
-				<p class="font-medium">{revisionLabel(revisionPreview.summary)}</p>
-				<p class="mt-1 text-xs text-muted-foreground">
-					{new Date(revisionPreview.summary.created_at).toLocaleString()}
-				</p>
-			</div>
-		{/if}
-		<Dialog.Footer>
-			<Button variant="outline" onclick={() => (restoreConfirmOpen = false)}>
-				{m.common_cancel()}
-			</Button>
-			<Button
-				disabled={historyBusy ||
-					!revisionChanges ||
-					!imageEditorRevisionHasChanges(revisionChanges)}
-				onclick={() => void restoreRevision()}
-			>
-				{#if historyBusy}<ProtectedIcon icon="loading" class="animate-spin" />{/if}
-				{m.version_restore_confirm()}
-			</Button>
-		</Dialog.Footer>
-	</Dialog.Content>
-</Dialog.Root>
-
-<Dialog.Root bind:open={checkpointDialogOpen}>
-	<Dialog.Content class="sm:max-w-md">
-		<Dialog.Header>
-			<Dialog.Title>{m.image_editor_create_checkpoint()}</Dialog.Title>
-			<Dialog.Description>{m.image_editor_checkpoint_body()}</Dialog.Description>
-		</Dialog.Header>
-		<label class="grid gap-1.5 text-sm">
-			<span class="font-medium">{m.image_editor_checkpoint_name()}</span>
-			<Input
-				bind:value={checkpointName}
-				maxlength={100}
-				placeholder={m.image_editor_checkpoint_placeholder()}
-			/>
-		</label>
-		{#if historyError}
-			<p class="rounded-md bg-destructive/10 p-3 text-sm text-destructive" role="alert">
-				{historyError}
-			</p>
-		{/if}
-		<Dialog.Footer>
-			<Button variant="ghost" onclick={() => (checkpointDialogOpen = false)}
-				>{m.common_cancel()}</Button
-			>
-			<Button onclick={createCheckpoint} disabled={!checkpointName.trim() || historyBusy}>
-				{#if historyBusy}<ProtectedIcon icon="loading" class="animate-spin" />{/if}
-				{m.image_editor_create_checkpoint()}
-			</Button>
-		</Dialog.Footer>
-	</Dialog.Content>
-</Dialog.Root>
-
-<Dialog.Root bind:open={templateDialogOpen}>
-	<Dialog.Content class="sm:max-w-md">
-		<Dialog.Header>
-			<Dialog.Title>{m.image_editor_save_template()}</Dialog.Title>
-			<Dialog.Description>{m.image_editor_template_body()}</Dialog.Description>
-		</Dialog.Header>
-		<div class="grid gap-3">
-			<label class="grid gap-1.5 text-sm">
-				<span class="font-medium">{m.image_editor_save_behavior()}</span>
-				<AppSelect
-					value={templateTargetID}
-					ariaLabel={m.image_editor_save_behavior()}
-					onValueChange={selectTemplateTarget}
-					options={[
-						{ value: 'new', label: m.image_editor_create_new_template() },
-						...workspaceTemplates.map((template) => ({
-							value: template.id,
-							label: m.image_editor_replace_named_template({ name: template.name })
-						}))
-					]}
-					class="h-10 w-full"
-				/>
-			</label>
-			<label class="grid gap-1.5 text-sm">
-				<span class="font-medium">{m.image_editor_template_name()}</span>
-				<Input bind:value={templateName} maxlength={120} />
-			</label>
-			<label class="grid gap-1.5 text-sm">
-				<span class="font-medium">{m.image_editor_category()}</span>
-				<Input bind:value={templateCategory} maxlength={80} />
-			</label>
-			{#if historyError}
-				<p class="rounded-md bg-destructive/10 p-3 text-sm text-destructive" role="alert">
-					{historyError}
-				</p>
-			{/if}
-		</div>
-		<Dialog.Footer>
-			<Button variant="ghost" onclick={() => (templateDialogOpen = false)}
-				>{m.common_cancel()}</Button
-			>
-			<Button onclick={saveAsTemplate} disabled={!templateName.trim() || historyBusy}>
-				{#if historyBusy}<ProtectedIcon icon="loading" class="animate-spin" />{/if}
-				{templateTargetID === 'new'
-					? m.image_editor_save_template_action()
-					: m.image_editor_replace_template_action()}
-			</Button>
-		</Dialog.Footer>
-	</Dialog.Content>
-</Dialog.Root>
+<ImageEditorVersionsDialogs
+	bind:this={versionsDialogs}
+	{guestMode}
+	bind:historyOpen={historyDialogOpen}
+	bind:checkpointOpen={checkpointDialogOpen}
+	bind:templateOpen={templateDialogOpen}
+	coverPreviewMediaID={() => coverPreviewMediaID}
+	saveNow={() => saveNow()}
+	captureMutationView={captureEditorMutationView}
+	mutationViewIsCurrent={editorMutationViewIsCurrent}
+	onconflict={openConflictRecovery}
+	onrestored={(response) => (coverPreviewMediaID = response.cover_preview_media_id ?? '')}
+	onannounce={(message) => (statusAnnouncement = message)}
+/>
 
 <ImageEditorResizeDialog bind:open={resizeDialogOpen} />
+{#if !guestMode}
+	<ImageEditorMagicResizeDialog bind:open={magicResizeDialogOpen} saveNow={() => saveNow()} />
+{/if}
 
 <ImageEditorGuideDialog bind:open={guideDialogOpen} />
 
-<Dialog.Root bind:open={exportDialogOpen}>
-	<Dialog.Content class="sm:max-w-2xl">
-		<Dialog.Header>
-			<Dialog.Title>{m.image_editor_export_design()}</Dialog.Title>
-			<Dialog.Description>{m.image_editor_export_body()}</Dialog.Description>
-		</Dialog.Header>
-		<div class="space-y-4">
-			<section
-				class="overflow-hidden rounded-xl border bg-muted/20"
-				aria-labelledby="export-preview-title"
-			>
-				<div class="flex min-h-11 items-center justify-between gap-3 border-b px-3 py-2">
-					<h3 id="export-preview-title" class="text-sm font-medium">
-						{m.image_editor_export_preview()}
-					</h3>
-					{#if exportPreview}
-						<p class="text-xs text-muted-foreground tabular-nums">
-							{m.image_editor_export_preview_bytes({
-								bytes: formattedExportBytes(exportPreview.totalBytes)
-							})}
-						</p>
-					{/if}
-				</div>
-				<div class="grid min-h-32 place-items-center p-3 sm:min-h-52">
-					{#if exportPreviewBusy}
-						<div
-							class="grid justify-items-center gap-2 text-sm text-muted-foreground"
-							role="status"
-						>
-							<ProtectedIcon icon="loading" class="size-5 animate-spin" />
-							<span>{exportPreviewProgress || m.image_editor_export_preview_encoding()}</span>
-						</div>
-					{:else if exportPreviewError}
-						<div class="grid max-w-sm justify-items-center gap-3 text-center">
-							<p class="text-sm text-destructive" role="alert">{exportPreviewError}</p>
-							<Button variant="outline" size="sm" onclick={retryEncodedExportPreview}>
-								{m.image_editor_export_preview_retry()}
-							</Button>
-						</div>
-					{:else if exportPreview}
-						<img
-							src={exportPreview.objectURL}
-							alt={m.image_editor_export_preview_alt()}
-							class="max-h-36 max-w-full rounded-md object-contain sm:max-h-56"
-						/>
-					{/if}
-				</div>
-			</section>
-			<div class="rounded-xl border bg-muted/35 p-3">
-				<div class="flex flex-wrap items-center justify-between gap-2">
-					<div>
-						<p class="text-sm font-semibold">
-							{exportFormat.toUpperCase()} · {exportSizeLabel}
-						</p>
-						<p class="mt-0.5 text-xs text-muted-foreground">
-							{m.image_editor_export_summary({
-								pages: exportPages.length,
-								suffix: exportPages.length === 1 ? '' : 's',
-								megapixels: (exportPixelCount / 1_000_000).toFixed(1)
-							})}
-						</p>
-					</div>
-					<span
-						class={[
-							'rounded-full border px-2 py-1 text-xs font-medium',
-							exportHasTransparency && exportSupportsTransparency
-								? 'border-primary/40 bg-primary/8'
-								: ''
-						]}
-					>
-						{exportHasTransparency && exportSupportsTransparency
-							? m.image_editor_transparency_preserved()
-							: exportHasTransparency
-								? m.image_editor_transparency_flattened()
-								: m.image_editor_opaque_output()}
-					</span>
-				</div>
-			</div>
-			{#if exportBudget && !exportBudget.allowed}
-				<p
-					class="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
-					role="alert"
-				>
-					{m.image_editor_export_budget_exceeded()}
-				</p>
-			{/if}
-			{#if Object.keys(exportSuccessfulByPage).length > 0}
-				<p class="rounded-md border border-primary/30 bg-primary/8 p-3 text-sm" role="status">
-					{m.image_editor_export_resume_ready({
-						count: Object.keys(exportSuccessfulByPage).length
-					})}
-				</p>
-			{/if}
-
-			{#if (editor.document?.pages.length ?? 0) > 1 && !(coverHandoff && exportMode === 'attach')}
-				<label class="flex min-h-11 items-center gap-2 rounded-lg border px-3">
-					<Checkbox bind:checked={exportAllPages} />
-					<span
-						>{m.image_editor_export_all_pages({ count: editor.document?.pages.length ?? 0 })}</span
-					>
-				</label>
-			{/if}
-
-			<div class="grid gap-3 sm:grid-cols-2">
-				<label class="grid gap-1.5 text-sm">
-					<span class="font-medium">{m.image_editor_format()}</span>
-					<AppSelect
-						value={editor.document?.export_defaults.format ?? 'png'}
-						ariaLabel={m.image_editor_format()}
-						disabled={!editor.canEdit}
-						onValueChange={(value) =>
-							editor.mutate('Change export format', (document) => {
-								document.export_defaults.format = value as 'png' | 'jpeg' | 'webp';
-							})}
-						options={[
-							{ value: 'png', label: 'PNG' },
-							{ value: 'jpeg', label: 'JPEG' },
-							...(!(coverHandoff && exportMode === 'attach')
-								? [{ value: 'webp', label: 'WebP' }]
-								: [])
-						]}
-						class="h-10 w-full"
-					/>
-				</label>
-				<label class="grid gap-1.5 text-sm">
-					<span class="font-medium">
-						{m.image_editor_quality({
-							quality: Math.round((editor.document?.export_defaults.quality ?? 0.92) * 100)
-						})}
-					</span>
-					<Slider
-						class="h-10"
-						min={0.5}
-						max={1}
-						step={0.01}
-						value={editor.document?.export_defaults.quality ?? 0.92}
-						disabled={!editor.canEdit || editor.document?.export_defaults.format === 'png'}
-						ariaLabel={m.image_editor_quality({
-							quality: Math.round((editor.document?.export_defaults.quality ?? 0.92) * 100)
-						})}
-						onValueChange={(quality) => {
-							if (exportFormat === 'png' || !editor.document) return;
-							const nextQuality = Number(quality.toFixed(EXPORT_QUALITY_DECIMAL_PLACES));
-							const currentQuality = Number(
-								editor.document.export_defaults.quality.toFixed(EXPORT_QUALITY_DECIMAL_PLACES)
-							);
-							if (nextQuality === currentQuality) return;
-							editor.mutate(
-								'Change export quality',
-								(document) => {
-									document.export_defaults.quality = nextQuality;
-								},
-								'export-quality'
-							);
-						}}
-					/>
-				</label>
-			</div>
-
-			{#if exportHasTransparency && !exportSupportsTransparency}
-				<div class="space-y-3 rounded-lg border border-amber-500/35 bg-amber-500/8 p-3">
-					<p class="text-sm leading-relaxed">{m.image_editor_jpeg_transparency_warning()}</p>
-					<ColorPicker
-						label={m.image_editor_jpeg_matte_color()}
-						value={editor.document?.export_defaults.matte_color ?? '#ffffff'}
-						disabled={!editor.canEdit}
-						brandColors={editor.brandKit?.colors ?? []}
-						recentColors={editor.recentColors}
-						onChange={(matteColor) =>
-							editor.mutate(
-								'Change export matte color',
-								(document) => {
-									document.export_defaults.matte_color = matteColor;
-								},
-								'export-matte-color'
-							)}
-						onCommit={(color) => editor.rememberColor(color)}
-					/>
-				</div>
-			{/if}
-
-			{#if !guestMode}
-				<div class="space-y-2">
-					<p class="text-sm font-medium">{m.image_editor_export_destination()}</p>
-					<RadioGroup.Root bind:value={exportMode} class="grid gap-2 sm:grid-cols-2">
-						<label
-							class="flex min-h-14 cursor-pointer items-start gap-2 rounded-lg border p-3 has-data-[state=checked]:border-primary has-data-[state=checked]:bg-primary/5"
-						>
-							<RadioGroup.Item value="download" aria-label={m.image_editor_download()} />
-							<span class="grid gap-0.5">
-								<span class="text-sm font-medium">{m.image_editor_download()}</span>
-								<span class="text-xs text-muted-foreground"
-									>{m.image_editor_download_description()}</span
-								>
-							</span>
-						</label>
-						<label
-							class="flex min-h-14 cursor-pointer items-start gap-2 rounded-lg border p-3 has-data-[state=checked]:border-primary has-data-[state=checked]:bg-primary/5 has-data-disabled:cursor-not-allowed has-data-disabled:opacity-50"
-						>
-							<RadioGroup.Item
-								value="media"
-								disabled={!editor.canEdit}
-								aria-label={m.image_editor_media()}
-							/>
-							<span class="grid gap-0.5">
-								<span class="text-sm font-medium">{m.image_editor_media()}</span>
-								<span class="text-xs text-muted-foreground"
-									>{m.image_editor_media_description()}</span
-								>
-							</span>
-						</label>
-						{#if returnToken}
-							<label
-								class="flex min-h-14 cursor-pointer items-start gap-2 rounded-lg border p-3 has-data-[state=checked]:border-primary has-data-[state=checked]:bg-primary/5 sm:col-span-2"
-							>
-								<RadioGroup.Item
-									value="attach"
-									disabled={!editor.canEdit}
-									aria-label={attachLabel}
-								/>
-								<span class="grid gap-0.5">
-									<span class="text-sm font-medium">{attachLabel}</span>
-									<span class="text-xs text-muted-foreground"
-										>{coverHandoff
-											? m.compose_cover_return_description()
-											: m.image_editor_attach_description()}</span
-									>
-								</span>
-							</label>
-						{/if}
-					</RadioGroup.Root>
-				</div>
-			{/if}
-			{#if exportProgress}
-				<p class="text-sm text-muted-foreground" aria-live="polite">{exportProgress}</p>
-			{/if}
-			{#if exportError}
-				<p class="rounded-md bg-destructive/10 p-3 text-sm text-destructive" role="alert">
-					{exportError}
-				</p>
-			{/if}
-		</div>
-		<Dialog.Footer>
-			<Button
-				variant="ghost"
-				onclick={() => (exportBusy ? cancelExport() : (exportDialogOpen = false))}
-			>
-				{m.common_cancel()}
-			</Button>
-			<Button
-				onclick={exportDesign}
-				disabled={exportBusy ||
-					exportPreviewBusy ||
-					!exportPreview ||
-					!editor.document ||
-					!exportBudget?.allowed}
-			>
-				{#if exportBusy}<ProtectedIcon icon="loading" class="animate-spin" />{/if}
-				{exportMode === 'download'
-					? m.image_editor_download()
-					: exportMode === 'attach'
-						? coverHandoff
-							? attachLabel
-							: m.image_editor_export_attach()
-						: m.image_editor_export_media()}
-			</Button>
-		</Dialog.Footer>
-	</Dialog.Content>
-</Dialog.Root>
-
-{#if exportToastVisible}
-	<AppToast
-		message={m.image_editor_export_downloaded()}
-		tone="success"
-		dismissLabel={m.common_dismiss()}
-		onDismiss={() => (exportToastVisible = false)}
-		actionLabel={guestMode ? m.image_editor_public_save_openpost() : undefined}
-		onAction={guestMode ? saveToOpenPost : undefined}
-	/>
-{/if}
-
-{#if firstEditHintVisible}
-	<AppToast
-		message={m.image_editor_first_edit_hint()}
-		dismissLabel={m.common_dismiss()}
-		onDismiss={dismissFirstEditHint}
-		actionLabel={firstEditActionLabel}
-		onAction={firstEditActionLabel ? openFirstEditProperties : undefined}
-	/>
-{/if}
+<ImageEditorExportDialog
+	bind:this={exportDialog}
+	bind:open={exportDialogOpen}
+	{guestMode}
+	{returnToken}
+	{coverHandoff}
+	{attachLabel}
+	isViewActive={() => editorViewActive}
+	{saveNow}
+	captureMutationView={captureEditorMutationView}
+	mutationViewIsCurrent={editorMutationViewIsCurrent}
+	onexported={(message) => {
+		suppressSavedAnnouncementUntil = Date.now() + 5_000;
+		statusAnnouncement = message;
+	}}
+	onannounce={(message) => (statusAnnouncement = message)}
+	onsaveguest={saveToOpenPost}
+/>
 
 <Dialog.Root bind:open={helpDialogOpen}>
 	<Dialog.Content class="sm:max-w-md">
@@ -5117,12 +3966,19 @@
 		</ol>
 		<div class="rounded-lg bg-muted p-3 text-sm">
 			<p class="font-medium">{m.image_editor_shortcuts()}</p>
-			<dl class="mt-2 grid max-h-72 grid-cols-[1fr_auto] gap-x-4 gap-y-1 overflow-y-auto">
-				{#each IMAGE_EDITOR_COMMANDS as command (command.id)}
-					<dt class="text-muted-foreground">{commandLabel(command.id)}</dt>
-					<dd class="text-right font-mono text-xs">{commandShortcut(command.id)}</dd>
+			<div class="mt-2 grid max-h-72 gap-3 overflow-y-auto">
+				{#each shortcutHelpGroups as group (group.category)}
+					<section>
+						<h3 class="text-xs font-medium">{compactCommandCategoryLabel(group.category)}</h3>
+						<dl class="mt-1 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
+							{#each group.commands as command (command.id)}
+								<dt class="text-muted-foreground">{commandLabel(command.id)}</dt>
+								<dd class="text-end font-mono text-xs" dir="ltr">{commandShortcut(command.id)}</dd>
+							{/each}
+						</dl>
+					</section>
 				{/each}
-			</dl>
+			</div>
 		</div>
 	</Dialog.Content>
 </Dialog.Root>
@@ -5137,14 +3993,6 @@
 			<Dialog.Description>{m.image_editor_conflict_body()}</Dialog.Description>
 		</Dialog.Header>
 		<p class="text-sm text-muted-foreground">
-			{conflictServerRevision === null
-				? m.image_editor_conflict_versions_unknown({ local: editor.revision })
-				: m.image_editor_conflict_versions({
-						local: editor.revision,
-						server: conflictServerRevision
-					})}
-		</p>
-		<p class="text-sm text-muted-foreground">
 			{m.image_editor_conflict_reload_preserves_copy()}
 		</p>
 		{#if conflictError}
@@ -5153,14 +4001,14 @@
 			</p>
 		{/if}
 		<div class="grid gap-2">
-			<Button onclick={reloadServerVersion} disabled={conflictBusy}
-				>{conflictBusy
-					? m.image_editor_conflict_preserving()
-					: m.image_editor_reload_server()}</Button
-			>
+			<Button onclick={reloadServerVersion} disabled={conflictBusy}>
+				{conflictBusy ? m.image_editor_conflict_preserving() : m.image_editor_reload_server()}
+			</Button>
+
 			<Button variant="outline" onclick={saveConflictAsCopy} disabled={conflictBusy}
 				>{m.image_editor_save_copy()}</Button
 			>
+
 			<Button variant="ghost" disabled={conflictBusy} onclick={() => (conflictDialogOpen = false)}
 				>{m.image_editor_continue_local()}</Button
 			>

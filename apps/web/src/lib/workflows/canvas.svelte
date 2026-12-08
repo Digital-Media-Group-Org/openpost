@@ -2,7 +2,6 @@
 	import {
 		SvelteFlow,
 		Background,
-		Controls,
 		MarkerType,
 		type Node,
 		type Edge,
@@ -16,11 +15,12 @@
 	const narrow = new MediaQuery('(max-width: 639px)');
 	import WorkflowNode, { type WorkflowNodeData } from './node.svelte';
 	import RevealStep from './reveal-step.svelte';
+	import CanvasControls from './canvas-controls.svelte';
 	import { workflowGraph, connectionWouldLoop, type Port } from './graph';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
 	import type { Definition, Run } from './api';
 	import type { Issue } from './validation';
-	import { m } from '$lib/paraglide/messages';
+	import { m } from '#lib/paraglide/messages.js';
 	let {
 		definition,
 		positions = {},
@@ -60,6 +60,11 @@
 		layoutVersion++;
 	}
 	const nodeTypes = { workflow: WorkflowNode };
+	// Keep the library credit visible without making it a stop between the canvas and its controls.
+	$effect(() => {
+		void layoutVersion;
+		canvasElement?.querySelector('.svelte-flow__attribution a')?.setAttribute('tabindex', '-1');
+	});
 	const graph = $derived(workflowGraph(definition, run, issues));
 	$effect(() => {
 		const ids = graph.nodes.map((node) => node.id);
@@ -94,6 +99,8 @@
 			...edge,
 			sourceHandle: edge.port,
 			type: 'smoothstep',
+			// Edges are projections of step order, never selected, so they must not cover the insert buttons.
+			interactionWidth: 0,
 			markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--muted-foreground)' },
 			style: 'stroke: var(--muted-foreground); stroke-width: 1.5'
 		}))
@@ -135,11 +142,12 @@
 
 <div
 	bind:this={canvasElement}
+	dir="ltr"
 	class="workflow-canvas relative h-full min-h-0 bg-background"
 	aria-label={m.workflows_canvas()}
 >
 	{#if connectionWarning}
-		<div class="absolute top-16 right-3 left-3 z-10 max-w-xl">
+		<div class="absolute start-3 end-3 top-16 z-10 max-w-xl">
 			<InlineNotice
 				tone="warning"
 				message={m.workflows_connection_loop()}
@@ -156,6 +164,18 @@
 					const node = selected[0];
 					if (!readonly && node && node.id !== selectedID) onselection?.(node.id);
 				})}
+			onnodeclick={({ event, node }) => {
+				// Selecting a node re-renders it, which can replace the node button
+				// between pointerdown and pointerup and swallow its click. The wrapper
+				// still receives that click, so open the inspector from here too.
+				const target = event.target;
+				if (
+					readonly ||
+					(target instanceof Element && target.closest('.nodrag, .svelte-flow__handle'))
+				)
+					return;
+				onselect(node.id);
+			}}
 			onkeydown={(event) => {
 				if (readonly || !event.defaultPrevented || !event.key.startsWith('Arrow')) return;
 				const target = event.target;
@@ -179,12 +199,15 @@
 			{nodeTypes}
 			fitView
 			fitViewOptions={{
-				padding: 0.25,
+				padding: 0.2,
 				maxZoom: 1,
-				nodes: (layoutVersion ? graph.nodes : graph.nodes.slice(0, narrow.current ? 1 : 3)).map(
-					({ id }) => ({ id })
-				)
+				minZoom: 0.55,
+				nodes: (layoutVersion || (!narrow.current && graph.nodes.length <= 8)
+					? graph.nodes
+					: graph.nodes.slice(0, narrow.current ? 2 : 5)
+				).map(({ id }) => ({ id }))
 			}}
+			proOptions={{ hideAttribution: true }}
 			minZoom={0.15}
 			maxZoom={1.75}
 			nodesDraggable={!readonly}
@@ -224,12 +247,7 @@
 				size={1}
 				patternColor="color-mix(in oklch, var(--muted-foreground) 30%, transparent)"
 			/>
-			<Controls
-				showLock={false}
-				position="bottom-left"
-				orientation="horizontal"
-				fitViewOptions={{ padding: 0.2 }}
-			/>
+			<CanvasControls />
 		</SvelteFlow>
 	{/key}
 </div>
@@ -244,6 +262,10 @@
 		--xy-controls-button-border-color: var(--border);
 		--xy-edge-label-background-color: var(--background);
 		--xy-edge-label-color: var(--foreground);
+	}
+	/* Edges only show step order; the insert buttons drawn over them must receive the click. */
+	.workflow-canvas :global(.svelte-flow__edge) {
+		pointer-events: none;
 	}
 	.workflow-canvas :global(.svelte-flow__controls-button:focus-visible) {
 		outline: 2px solid var(--ring);

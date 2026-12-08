@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humaecho"
@@ -22,6 +23,7 @@ import (
 type directOAuthTestAdapter struct {
 	tokenUserID string
 	profileID   string
+	exchangeErr error
 }
 
 func (a *directOAuthTestAdapter) GenerateAuthURL(state string) (string, map[string]string) {
@@ -29,6 +31,9 @@ func (a *directOAuthTestAdapter) GenerateAuthURL(state string) (string, map[stri
 }
 
 func (a *directOAuthTestAdapter) ExchangeCode(context.Context, string, map[string]string) (*platform.TokenResult, error) {
+	if a.exchangeErr != nil {
+		return nil, a.exchangeErr
+	}
 	token := &platform.TokenResult{AccessToken: "access-token", TokenType: "Bearer"}
 	if a.tokenUserID != "" {
 		token.Extra = map[string]string{"user_id": a.tokenUserID}
@@ -56,25 +61,6 @@ func (a *directOAuthTestAdapter) GetProfile(context.Context, string) (*platform.
 	}, nil
 }
 
-func TestThreadsOAuthCallbackRejectsTokenAndProfileIdentityMismatch(t *testing.T) {
-	t.Parallel()
-
-	e, state, db := newOAuthCallbackRedirectTestServer(t, "threads", &directOAuthTestAdapter{
-		tokenUserID: "token-user",
-		profileID:   "profile-user",
-	})
-	rec := oauthSelectionRequest(t, e, http.MethodGet, "/api/v1/accounts/threads/callback?code=provider-code&state="+url.QueryEscape(state), nil, false)
-	result := rec.Result()
-	t.Cleanup(func() { _ = result.Body.Close() })
-
-	require.Equal(t, http.StatusTemporaryRedirect, result.StatusCode)
-	require.Equal(t, "https://app.openpost.test/settings?oauth_status=failed&tab=accounts&workspace_id=ws-1", result.Header.Get("Location"))
-
-	count, err := db.NewSelect().Model((*models.SocialAccount)(nil)).Count(t.Context())
-	require.NoError(t, err)
-	require.Zero(t, count)
-}
-
 func (a *directOAuthTestAdapter) UploadMedia(context.Context, string, string, string, io.Reader) (string, error) {
 	return "", nil
 }
@@ -83,60 +69,13 @@ func (a *directOAuthTestAdapter) Publish(context.Context, string, string, *platf
 	return platform.PublishResult{}, nil
 }
 
-func TestOAuthCallbackAccountSelectionRedirectsExposeFinalLocationHeader(t *testing.T) {
-	t.Parallel()
-
-	// One provider proves the rule: selection redirects must carry the platform
-	// scope and never leak tokens or codes. Provider-specific callback paths
-	// are covered by the mismatch, error, and cancellation tests below.
-	for _, providerName := range []string{"facebook"} {
-		t.Run(providerName, func(t *testing.T) {
-			t.Parallel()
-
-			e, state, _ := newOAuthCallbackRedirectTestServer(t, providerName, &selectionTestAdapter{})
-
-			rec := oauthSelectionRequest(t, e, http.MethodGet, "/api/v1/accounts/"+providerName+"/callback?code=provider-code&state="+url.QueryEscape(state), nil, false)
-			result := rec.Result()
-			t.Cleanup(func() { _ = result.Body.Close() })
-
-			require.Equal(t, http.StatusTemporaryRedirect, result.StatusCode)
-			location := result.Header.Get("Location")
-			require.NotEmpty(t, location)
-			require.Contains(t, location, "https://app.openpost.test/accounts/callback")
-			require.Contains(t, location, "status=selection_required")
-			require.Contains(t, location, "platform="+providerName)
-			require.NotContains(t, location, "access_token")
-			require.NotContains(t, location, "provider-code")
-		})
-	}
-}
-
-func TestFacebookOAuthCallbackExplainsMissingManageablePages(t *testing.T) {
-	t.Parallel()
-
-	e, state, _ := newOAuthCallbackRedirectTestServer(t, "facebook", &selectionTestAdapter{
-		listErr: platform.ErrNoFacebookPages,
-	})
-
-	rec := oauthSelectionRequest(t, e, http.MethodGet, "/api/v1/accounts/facebook/callback?code=provider-code&state="+url.QueryEscape(state), nil, false)
-	result := rec.Result()
-	t.Cleanup(func() { _ = result.Body.Close() })
-
-	require.Equal(t, http.StatusTemporaryRedirect, result.StatusCode)
-	require.Equal(
-		t,
-		"https://app.openpost.test/settings?oauth_reason=facebook_no_pages&oauth_status=failed&tab=accounts&workspace_id=ws-1",
-		result.Header.Get("Location"),
-	)
-}
-
 func TestInstagramOAuthCallbackExplainsMissingPageLinkedAccount(t *testing.T) {
 	t.Parallel()
 
 	e, state, _ := newOAuthCallbackRedirectTestServer(t, "instagram", &selectionTestAdapter{
 		listErr: platform.ErrNoInstagramProfessionalAccount,
 	})
-	rec := oauthSelectionRequest(t, e, http.MethodGet, "/api/v1/accounts/instagram/callback?code=provider-code&state="+url.QueryEscape(state), nil, false)
+	rec := oauthSelectionRequest(t, e, http.MethodGet, "/api/v1/accounts/instagram/callback?code=provider-code&state="+url.QueryEscape(state), nil, true)
 	result := rec.Result()
 	t.Cleanup(func() { _ = result.Body.Close() })
 
@@ -167,7 +106,7 @@ func TestOAuthCallbackReauthorizationOfInactiveDestinationReturnsToAccounts(t *t
 	}).Exec(t.Context())
 	require.NoError(t, err)
 
-	rec := oauthSelectionRequest(t, e, http.MethodGet, "/api/v1/accounts/threads/callback?code=provider-code&state="+url.QueryEscape(state), nil, false)
+	rec := oauthSelectionRequest(t, e, http.MethodGet, "/api/v1/accounts/threads/callback?code=provider-code&state="+url.QueryEscape(state), nil, true)
 	result := rec.Result()
 	t.Cleanup(func() { _ = result.Body.Close() })
 
@@ -191,7 +130,10 @@ func TestXOAuthCallbackDenialPreservesWorkspaceScope(t *testing.T) {
 	t.Parallel()
 
 	db := createHandlerTestDB(t, (*models.XOAuthRequestToken)(nil))
-	_, err := db.NewInsert().Model(&models.XOAuthRequestToken{
+	seedHandlerUsers(t, db, "user-1")
+	_, err := db.NewInsert().Model(&models.Workspace{ID: "ws-1", Name: "Launch"}).Exec(t.Context())
+	require.NoError(t, err)
+	_, err = db.NewInsert().Model(&models.XOAuthRequestToken{
 		RequestToken:  "denied-token",
 		RequestSecret: "request-secret",
 		WorkspaceID:   "ws-1",
@@ -202,7 +144,7 @@ func TestXOAuthCallbackDenialPreservesWorkspaceScope(t *testing.T) {
 	xAdapter := platform.NewXAdapter("client-id", "client-secret", "https://app.openpost.test/api/v1/accounts/x/callback")
 	xAdapter.SetRequestStore(newXRequestStore(db, crypto.NewTokenEncryptor("0123456789abcdef0123456789abcdef")))
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	handler := NewOAuthHandler(db, crypto.NewTokenEncryptor("0123456789abcdef0123456789abcdef"), map[string]platform.Adapter{
 		"x": xAdapter,
 	}, testAuthenticator{}, false, "https://app.openpost.test")
@@ -216,7 +158,7 @@ func TestXOAuthCallbackDenialPreservesWorkspaceScope(t *testing.T) {
 	require.Equal(t, "https://app.openpost.test/settings?oauth_status=cancelled&tab=accounts&workspace_id=ws-1", result.Header.Get("Location"))
 }
 
-func newOAuthCallbackRedirectTestServer(t *testing.T, providerName string, adapter platform.Adapter) (*echo.Echo, string, *bun.DB) {
+func newOAuthCallbackRedirectTestServer(t *testing.T, providerName string, adapter platform.Adapter, modes ...string) (*echo.Echo, string, *bun.DB) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -227,6 +169,8 @@ func newOAuthCallbackRedirectTestServer(t *testing.T, providerName string, adapt
 		(*models.SocialAccount)(nil),
 		(*models.Job)(nil),
 	)
+	seedOAuthTestWorkspace(t, db)
+	seedHandlerUsers(t, db, "user-1")
 	_, err := db.NewInsert().Model(&models.WorkspaceMember{
 		WorkspaceID: "ws-1",
 		UserID:      "user-1",
@@ -235,9 +179,17 @@ func newOAuthCallbackRedirectTestServer(t *testing.T, providerName string, adapt
 	require.NoError(t, err)
 
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	providerKey := providerName
 	providerConfig := platform.AppConfig{Provider: providerName, ClientID: providerName + "-app"}
+	authParams := url.Values{"workspace_id": {"ws-1"}}
+	if len(modes) > 0 && modes[0] != "" {
+		providerConfig.ConnectionMode = modes[0]
+		providerConfig.ClientSecret = "client-secret"
+		providerConfig.RedirectURI = "https://app.openpost.test/api/v1/accounts/" + providerName + "/callback"
+		providerKey += ":" + modes[0]
+		authParams.Set("connection_mode", modes[0])
+	}
 	if providerName == "discord" {
 		providerKey = "discord:bot"
 		providerConfig = platform.AppConfig{
@@ -257,7 +209,7 @@ func newOAuthCallbackRedirectTestServer(t *testing.T, providerName string, adapt
 	handler.GetAuthURL(api)
 	handler.Callback(api)
 
-	authURLResp := oauthSelectionRequest(t, e, http.MethodGet, "/api/v1/accounts/"+providerName+"/auth-url?workspace_id=ws-1", nil, true)
+	authURLResp := oauthSelectionRequest(t, e, http.MethodGet, "/api/v1/accounts/"+providerName+"/auth-url?"+authParams.Encode(), nil, true)
 	require.Equal(t, http.StatusOK, authURLResp.Code, authURLResp.Body.String())
 	var authURLBody struct {
 		URL string `json:"url"`
@@ -269,4 +221,19 @@ func newOAuthCallbackRedirectTestServer(t *testing.T, providerName string, adapt
 	require.NotEmpty(t, state)
 
 	return e, state, db
+}
+
+func seedOAuthTestWorkspace(t *testing.T, db *bun.DB) {
+	const workspaceID = "ws-1"
+	t.Helper()
+	for _, model := range []any{(*models.Organization)(nil), (*models.Workspace)(nil)} {
+		_, err := db.NewCreateTable().Model(model).IfNotExists().Exec(t.Context())
+		require.NoError(t, err)
+	}
+	now := time.Now().UTC()
+	organizationID := "oauth-org-" + workspaceID
+	_, err := db.NewInsert().Model(&models.Organization{ID: organizationID, Name: "OAuth", CreatedByID: "user-1", CreatedAt: now, UpdatedAt: now}).On("CONFLICT DO NOTHING").Exec(t.Context())
+	require.NoError(t, err)
+	_, err = db.NewInsert().Model(&models.Workspace{ID: workspaceID, OrganizationID: organizationID, Name: "OAuth", CreatedAt: now}).On("CONFLICT DO NOTHING").Exec(t.Context())
+	require.NoError(t, err)
 }

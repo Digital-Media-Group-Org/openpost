@@ -1,9 +1,5 @@
-import type {
-	AiCaptionsCaptionSource,
-	TimelineItem,
-	TranscriptCaptionSource
-} from '../project/types';
-import type { SourceRange } from '../timeline/actions/range-removal';
+import type { TimelineItem, TranscriptCaptionSource } from '../project/types';
+import type { SourceRange } from '../timeline/source-range';
 
 export interface ResolvedTranscriptCaptionTiming {
 	sourceStartSeconds: number;
@@ -12,20 +8,22 @@ export interface ResolvedTranscriptCaptionTiming {
 	isReversed: boolean;
 }
 
-export interface CaptionFrameRange {
-	start: number;
-	end: number;
+/** A direct cue edit detaches a transcript caption layer so later transcript changes keep it. */
+export function detachedCaptionPatch(
+	item: TimelineItem
+): Pick<TimelineItem, 'captionSource'> | null {
+	return item.captionSource?.type === 'transcript' && !item.captionSource.detached
+		? { captionSource: { ...item.captionSource, detached: true } }
+		: null;
 }
 
 /** Generated cues use clip-local frames; imported subtitle files use sequence frames. */
 export function captionTimelineOffset(item: TimelineItem): number {
-	return item.captionSource?.type === 'transcript' || item.captionSource?.type === 'ai-captions'
-		? item.from
-		: 0;
+	return item.captionSource?.type === 'transcript' ? item.from : 0;
 }
 
 export function resolveTranscriptCaptionTiming(
-	source: TranscriptCaptionSource | AiCaptionsCaptionSource,
+	source: TranscriptCaptionSource,
 	sourceItem: TimelineItem | null | undefined,
 	timelineFps: number
 ): ResolvedTranscriptCaptionTiming {
@@ -71,23 +69,5 @@ export function captionFramesToSourceRange(
 		start:
 			timing.sourceStartSeconds + (startFrame * timing.playbackSpeed) / Math.max(1, timelineFps),
 		end: timing.sourceStartSeconds + (endFrame * timing.playbackSpeed) / Math.max(1, timelineFps)
-	};
-}
-
-export function sourceRangeToCaptionFrames(
-	range: SourceRange,
-	timing: ResolvedTranscriptCaptionTiming,
-	timelineFps: number,
-	durationInFrames: number
-): CaptionFrameRange {
-	const first = timing.isReversed
-		? ((timing.sourceEndSeconds - range.end) * timelineFps) / timing.playbackSpeed
-		: ((range.start - timing.sourceStartSeconds) * timelineFps) / timing.playbackSpeed;
-	const second = timing.isReversed
-		? ((timing.sourceEndSeconds - range.start) * timelineFps) / timing.playbackSpeed
-		: ((range.end - timing.sourceStartSeconds) * timelineFps) / timing.playbackSpeed;
-	return {
-		start: Math.max(0, Math.min(durationInFrames, Math.round(Math.min(first, second)))),
-		end: Math.max(0, Math.min(durationInFrames, Math.round(Math.max(first, second))))
 	};
 }

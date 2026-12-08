@@ -1,17 +1,20 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import { Input } from '$lib/components/ui/input';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import * as Select from '$lib/components/ui/select';
-	import { Textarea } from '$lib/components/ui/textarea';
-	import { Button } from '$lib/components/ui/button';
-	import { ImageEditorHistory } from '$lib/image-editor/history';
-	import { getCurrentLocale, onLocaleChange } from '$lib/i18n';
-	import { m } from '$lib/paraglide/messages';
-	import { getOptionalUnsavedChanges } from '$lib/unsaved-changes.svelte';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import { Textarea } from '#lib/components/ui/textarea/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import { EditorHistory } from '#lib/editor-history.ts';
+	import { getCurrentLocale, onLocaleChange } from '#lib/i18n.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { writeClipboardText } from '#lib/clipboard.ts';
+	import { getOptionalUnsavedChanges } from '#lib/unsaved-changes.svelte.ts';
 	import {
 		BUNDLED_THEME_FONTS,
 		BUNDLED_THEME_FONT_IDS,
+		DEFAULT_BUILT_IN_THEME,
 		THEME_ICON_PACK_IDS,
 		resolveBuiltInTheme,
 		type ThemeIconPackId,
@@ -22,7 +25,7 @@
 		type ThemeTypographyRole,
 		type WebResolvedTheme,
 		type WebThemeRuntime
-	} from '$lib/themes';
+	} from '#lib/themes/index.ts';
 	import ThemePreview, {
 		THEME_PREVIEW_SCENES,
 		type ThemePreviewScene,
@@ -140,7 +143,7 @@
 	let reloadDialogOpen = $state(false);
 	let removeSchemeDialogOpen = $state(false);
 	let activeLocale = $state(untrack(getCurrentLocale));
-	let history = new ImageEditorHistory<ThemeManifest>(cloneTheme, 100);
+	let history = new EditorHistory<ThemeManifest>(cloneTheme, 100);
 	const unsavedChanges = getOptionalUnsavedChanges();
 
 	const baseline = $derived(baselineTheme ?? initialTheme);
@@ -236,7 +239,7 @@
 		statusMessage = '';
 		operationError = '';
 		pendingOperation = null;
-		history = new ImageEditorHistory<ThemeManifest>(cloneTheme, 100);
+		history = new EditorHistory<ThemeManifest>(cloneTheme, 100);
 		historyVersion += 1;
 	});
 
@@ -265,7 +268,7 @@
 	): WebResolvedTheme {
 		if (forceFallback) {
 			return {
-				...resolveBuiltInTheme('workshop', requestedScheme),
+				...resolveBuiltInTheme(DEFAULT_BUILT_IN_THEME.id, requestedScheme),
 				source: 'fallback',
 				fallbackReason: 'invalid-manifest'
 			};
@@ -273,7 +276,7 @@
 		const selected = theme.schemes[requestedScheme];
 		if (!selected) {
 			return {
-				...resolveBuiltInTheme('workshop', requestedScheme),
+				...resolveBuiltInTheme(DEFAULT_BUILT_IN_THEME.id, requestedScheme),
 				source: 'fallback',
 				fallbackReason: 'unsupported-scheme'
 			};
@@ -283,7 +286,7 @@
 			[...theme.fonts, ...theme.assets].some((resource) => resource.sourceUrl.startsWith('asset:'))
 		) {
 			return {
-				...resolveBuiltInTheme('workshop', requestedScheme),
+				...resolveBuiltInTheme(DEFAULT_BUILT_IN_THEME.id, requestedScheme),
 				source: 'fallback',
 				fallbackReason: 'unsafe-resource'
 			};
@@ -439,7 +442,7 @@
 		if (!isThemeEditorSection(panel)) return;
 		const sectionBaseline = cloneTheme(baseline);
 		sectionBaseline.schemes[scheme] ??= structuredClone(
-			resolveBuiltInTheme('workshop', scheme).manifest
+			resolveBuiltInTheme(DEFAULT_BUILT_IN_THEME.id, scheme).manifest
 		);
 		applyDraft(
 			m.theme_editor_section_reset({ section: panelLabels[panel].toLowerCase() }),
@@ -472,7 +475,7 @@
 
 	function addScheme() {
 		if (draft.schemes[scheme]) return;
-		const workshop = resolveBuiltInTheme('workshop', scheme).manifest;
+		const workshop = resolveBuiltInTheme(DEFAULT_BUILT_IN_THEME.id, scheme).manifest;
 		const next = cloneTheme(draft);
 		next.schemes[scheme] = structuredClone(workshop);
 		next.supportedSchemes = (['light', 'dark'] as const).filter(
@@ -517,19 +520,19 @@
 	}
 
 	async function copyManifest() {
-		const clipboard = 'navigator' in globalThis ? globalThis.navigator.clipboard : undefined;
-		if (!clipboard) {
-			operationError = m.theme_editor_clipboard_unavailable();
-			return;
-		}
 		try {
-			await clipboard.writeText(
+			await writeClipboardText(
 				editorMode === 'manifest' ? manifestSource : serializeThemeManifest(draft)
 			);
 			operationError = '';
 			statusMessage = m.theme_editor_manifest_copied();
 		} catch {
-			operationError = m.theme_editor_manifest_copy_failed();
+			// Keep the distinct copy for a browser with no clipboard API at all;
+			// the shared helper only reaches this when its fallback also failed.
+			operationError =
+				'navigator' in globalThis && globalThis.navigator.clipboard
+					? m.theme_editor_manifest_copy_failed()
+					: m.theme_editor_clipboard_unavailable();
 		}
 	}
 
@@ -537,7 +540,7 @@
 		draft = structuredClone(theme);
 		savedFingerprint = themeEditorFingerprint(theme);
 		manifestSource = serializeThemeManifest(theme);
-		history = new ImageEditorHistory<ThemeManifest>(structuredClone, 100);
+		history = new EditorHistory<ThemeManifest>(structuredClone, 100);
 		historyVersion += 1;
 		manifestError = '';
 		operationError = '';
@@ -761,13 +764,9 @@
 		</header>
 
 		{#if operationError}
-			<div
-				class="flex flex-wrap items-center justify-between gap-3 rounded-[var(--theme-radius-md,var(--radius))] border border-destructive/35 bg-destructive/8 px-3 py-2"
-				role="alert"
-			>
-				<p class="text-sm text-destructive">{operationError}</p>
-				{#if onReload}
-					<div class="flex flex-wrap gap-2">
+			<InlineNotice tone="error" message={operationError}>
+				{#snippet actions()}
+					{#if onReload}
 						<Button
 							size="sm"
 							intent="quiet"
@@ -780,9 +779,9 @@
 							onclick={() => (reloadDialogOpen = true)}
 							disabled={editorBusy}>{m.theme_editor_reload_latest()}</Button
 						>
-					</div>
-				{/if}
-			</div>
+					{/if}
+				{/snippet}
+			</InlineNotice>
 		{/if}
 
 		<section
@@ -810,13 +809,13 @@
 		<div class="grid min-w-0 gap-4 xl:grid-cols-[10.5rem_minmax(17rem,21rem)_minmax(24rem,1fr)]">
 			{#if editorMode === 'guided'}
 				<nav
-					class="flex gap-1 overflow-x-auto border-b border-border pb-2 xl:block xl:space-y-1 xl:overflow-visible xl:border-r xl:border-b-0 xl:pr-3 xl:pb-0"
+					class="flex gap-1 overflow-x-auto border-b border-border pb-2 xl:block xl:space-y-1 xl:overflow-visible xl:border-e xl:border-b-0 xl:pe-3 xl:pb-0"
 					aria-label={m.theme_editor_sections()}
 				>
 					{#each guidedPanels as candidate (candidate)}
 						<button
 							type="button"
-							class="min-h-11 shrink-0 rounded-[var(--theme-radius-sm,var(--radius))] px-3 text-left text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-pressed:bg-accent aria-pressed:text-accent-foreground xl:w-full"
+							class="min-h-11 shrink-0 rounded-[var(--theme-radius-sm,var(--radius))] px-3 text-start text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-pressed:bg-accent aria-pressed:text-accent-foreground xl:w-full"
 							aria-pressed={panel === candidate}
 							onclick={() => (panel = candidate)}
 						>
@@ -854,7 +853,7 @@
 							>
 								{candidate === 'light' ? m.sidebar_appearance_light() : m.sidebar_appearance_dark()}
 								{#if !draft.schemes[candidate as ThemeScheme]}<span
-										class="ml-1 text-xs font-normal opacity-65">{m.theme_editor_fallback()}</span
+										class="ms-1 text-xs font-normal opacity-65">{m.theme_editor_fallback()}</span
 									>{/if}
 							</button>
 						{/each}
@@ -1074,28 +1073,30 @@
 					interactive
 					{runtime}
 				/>
-				{#if previewTheme.fallbackReason}<p
-						class="rounded-[var(--theme-radius-md,var(--radius))] border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-foreground"
-						role="status"
+				{#if previewTheme.fallbackReason}<InlineNotice
+						tone="warning"
+						size="compact"
+						message={previewFallbackMessage}
+					/>{/if}
+				{#if validationIssues.length > 0}<InlineNotice
+						tone="error"
+						size="compact"
+						label={m.theme_editor_validation_issues()}
 					>
-						{previewFallbackMessage}
-					</p>{/if}
-				{#if validationIssues.length > 0}<div
-						class="space-y-2 rounded-[var(--theme-radius-lg,var(--radius))] border border-destructive/35 bg-destructive/8 p-3"
-						role="alert"
-						aria-label={m.theme_editor_validation_issues()}
-					>
-						{#each validationIssues as issue (`${issue.path}:${issue.message}`)}<p class="text-xs">
-								<span class="font-mono font-semibold">{issue.path}</span>
-								{themeValidationIssueMessage(activeLocale)}
-							</p>{/each}
-					</div>{/if}
-				{#if localValidationError}<div
-						class="rounded-[var(--theme-radius-lg,var(--radius))] border border-destructive/35 bg-destructive/8 p-3 text-xs"
-						role="alert"
-					>
-						{m.theme_editor_draft_incomplete({ error: localValidationError })}
-					</div>{/if}
+						<div class="grid gap-1">
+							{#each validationIssues as issue (`${issue.path}:${issue.message}`)}<p
+									class="text-xs"
+								>
+									<span class="font-mono font-semibold">{issue.path}</span>
+									{themeValidationIssueMessage(activeLocale)}
+								</p>{/each}
+						</div>
+					</InlineNotice>{/if}
+				{#if localValidationError}<InlineNotice
+						tone="error"
+						size="compact"
+						message={m.theme_editor_draft_incomplete({ error: localValidationError })}
+					/>{/if}
 			</section>
 		</div>
 

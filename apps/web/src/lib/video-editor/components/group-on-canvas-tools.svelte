@@ -1,11 +1,14 @@
 <!-- Multi-item transform gizmo and compact canvas alignment controls. -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import type { TimelineItem } from '$lib/video-editor/project/types';
-	import { resolvedTransformForItem } from '$lib/video-editor/timeline/animated-properties';
-	import { ProtectedIcon, type ProtectedIconRole } from '$lib/themes/icons';
-	import { m } from '$lib/paraglide/messages';
-	import type { CanvasSnapLine } from '$lib/video-editor/preview/canvas-snapping';
+	import type { TimelineItem } from '#lib/video-editor/project/types.ts';
+	import { resolvedTransformForItem } from '#lib/video-editor/timeline/animated-properties.ts';
+	import { ProtectedIcon, type ProtectedIconRole } from '#lib/themes/icons/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { keyboardShortcuts } from '#lib/video-editor/settings/keyboard-shortcuts.svelte.ts';
+	import { formatShortcutBinding } from '@openpost/editor-shared/settings';
+	import type { CanvasSnapLine } from '#lib/video-editor/preview/canvas-snapping.ts';
 	import {
 		alignGroupItems,
 		calculateGroupBounds,
@@ -19,14 +22,14 @@
 		snapGroupScale,
 		snapGroupTranslation,
 		translateGroup
-	} from '$lib/video-editor/preview/group-transform';
+	} from '#lib/video-editor/preview/group-transform.ts';
 	import type {
 		GroupAlignment,
 		GroupBounds,
 		GroupTransform,
 		GroupTransformState,
 		Point
-	} from '$lib/video-editor/preview/group-transform';
+	} from '#lib/video-editor/preview/group-transform.ts';
 
 	type GestureMode = 'move' | 'scale' | 'rotate';
 	interface PointerSample {
@@ -373,6 +376,19 @@
 	onDestroy(cancelGesture);
 </script>
 
+{#snippet alignButton(action: CanvasAlignmentAction, props: Record<string, unknown>)}
+	<button
+		{...props}
+		type="button"
+		class="flex size-11 shrink-0 items-center justify-center rounded text-white/70 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-white disabled:opacity-30 md:size-7 [@media(pointer:coarse)]:size-11"
+		aria-label={action.label}
+		disabled={items.length < action.min}
+		onclick={() => align(action.type as GroupAlignment)}
+	>
+		<ProtectedIcon icon={action.icon} class="size-3.5" />
+	</button>
+{/snippet}
+
 <div class:opacity-60={isPlaying} class="pointer-events-none absolute inset-0 z-20">
 	<div
 		class="pointer-events-auto absolute top-2 left-1/2 flex max-w-[calc(100%_-_1rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-md border border-white/15 bg-black/85 p-1 shadow-lg backdrop-blur"
@@ -381,45 +397,59 @@
 		data-group-alignment-toolbar
 	>
 		{#each alignmentActions as action (action.type)}
-			{@const icon = action.icon}
-			<button
-				type="button"
-				class="flex size-11 shrink-0 items-center justify-center rounded text-white/70 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-white disabled:opacity-30 md:size-7 [@media(pointer:coarse)]:size-11"
-				aria-label={action.label}
-				title={action.label}
-				disabled={items.length < action.min}
-				onclick={() => align(action.type as GroupAlignment)}
+			{@const short = items.length < action.min}
+			<Tip
+				label={action.label}
+				hint={short ? m.video_editor_align_needs_layers({ count: action.min }) : ''}
 			>
-				<ProtectedIcon {icon} class="size-3.5" />
-			</button>
+				{#snippet trigger(props)}
+					{#if short}
+						<!-- A disabled button gets no pointer events, so the wrapper opens the tooltip. -->
+						<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+						<span {...props} class="inline-flex" tabindex="0">
+							{@render alignButton(action, {})}
+						</span>
+					{:else}
+						{@render alignButton(action, props)}
+					{/if}
+				{/snippet}
+			</Tip>
 		{/each}
 		<span class="mx-0.5 h-4 w-px bg-white/15"></span>
-		<button
-			type="button"
-			class={[
-				'flex size-11 shrink-0 items-center justify-center rounded text-white/70 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-white md:size-7 [@media(pointer:coarse)]:size-11',
-				snappingEnabled && 'bg-white/15 text-white'
-			]}
-			aria-label={snappingEnabled
-				? m.video_editor_canvas_snap_disable()
-				: m.video_editor_canvas_snap_enable()}
-			aria-pressed={snappingEnabled}
-			title={snappingEnabled
-				? m.video_editor_canvas_snap_disable()
-				: m.video_editor_canvas_snap_enable()}
-			onclick={ontogglesnapping}
+		<Tip
+			label={snappingEnabled
+				? m.video_editor_canvas_snap_off_tip()
+				: m.video_editor_canvas_snap_on_tip()}
+			shortcut={formatShortcutBinding(keyboardShortcuts.bindings.TOGGLE_CANVAS_SNAP)}
+			hint={m.video_editor_canvas_snap_hint()}
 		>
-			<ProtectedIcon icon="editor-snap" class="size-3.5" />
-		</button>
+			{#snippet trigger(props)}
+				<button
+					{...props}
+					type="button"
+					class={[
+						'flex size-11 shrink-0 items-center justify-center rounded text-white/70 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-white md:size-7 [@media(pointer:coarse)]:size-11',
+						snappingEnabled && 'bg-white/15 text-white'
+					]}
+					aria-label={snappingEnabled
+						? m.video_editor_canvas_snap_disable()
+						: m.video_editor_canvas_snap_enable()}
+					aria-pressed={snappingEnabled}
+					onclick={ontogglesnapping}
+				>
+					<ProtectedIcon icon="editor-snap" class="size-3.5" />
+				</button>
+			{/snippet}
+		</Tip>
 	</div>
 
 	{#each snapLines as line (`${line.type}-${line.position}`)}
 		<div
-			class="pointer-events-none absolute bg-[oklch(0.78_0.16_45)] shadow-[0_0_0_1px_black]"
+			class="pointer-events-none absolute bg-[var(--video-editor-guide)] shadow-[0_0_0_1px_black]"
 			class:top-0={line.type === 'vertical'}
 			class:h-full={line.type === 'vertical'}
 			class:w-px={line.type === 'vertical'}
-			class:left-0={line.type === 'horizontal'}
+			class:start-0={line.type === 'horizontal'}
 			class:h-px={line.type === 'horizontal'}
 			class:w-full={line.type === 'horizontal'}
 			style:left={line.type === 'vertical' ? `${(line.position / canvasWidth) * 100}%` : undefined}
@@ -431,7 +461,7 @@
 
 	<button
 		type="button"
-		class="pointer-events-auto absolute cursor-move border border-[oklch(0.78_0.16_45)] bg-transparent shadow-[0_0_0_1px_black] focus-visible:outline-2 focus-visible:outline-white"
+		class="pointer-events-auto absolute cursor-move border border-[var(--video-editor-guide)] bg-transparent shadow-[0_0_0_1px_black] focus-visible:outline-2 focus-visible:outline-white"
 		style={boxStyle(bounds)}
 		aria-label={m.video_editor_move_selected_count({ count: items.length })}
 		onpointerdown={(event) => startGesture(event, 'move')}
@@ -456,7 +486,7 @@
 	{/each}
 
 	<div
-		class="pointer-events-none absolute w-px -translate-x-1/2 bg-[oklch(0.78_0.16_45)] shadow-[0_0_0_1px_black]"
+		class="pointer-events-none absolute w-px -translate-x-1/2 bg-[var(--video-editor-guide)] shadow-[0_0_0_1px_black]"
 		style:left={`${((bounds.left + bounds.right) / 2 / canvasWidth) * 100}%`}
 		style:top={`${(bounds.top / canvasHeight) * 100}%`}
 		style:height="24px"

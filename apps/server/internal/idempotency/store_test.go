@@ -2,7 +2,6 @@ package idempotency
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"sync"
@@ -10,10 +9,9 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/sqlitedialect"
 )
 
 type testResult struct {
@@ -22,19 +20,9 @@ type testResult struct {
 
 func newStoreTestDB(t *testing.T) *bun.DB {
 	t.Helper()
-	sqldb, err := sql.Open("sqlite3", "file:"+t.Name()+"?mode=memory&cache=shared&_busy_timeout=5000")
+	db := testdb.New(t)
+	_, err := db.ExecContext(t.Context(), `CREATE TABLE effects (id TEXT PRIMARY KEY)`)
 	require.NoError(t, err)
-	sqldb.SetMaxOpenConns(1)
-	db := bun.NewDB(sqldb, sqlitedialect.New())
-	_, err = db.NewCreateTable().Model((*record)(nil)).IfNotExists().Exec(t.Context())
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `
-		CREATE UNIQUE INDEX idempotency_records_scope_key_idx
-		ON idempotency_records (principal_id, workspace_id, operation_id, idempotency_key);
-		CREATE TABLE effects (id TEXT PRIMARY KEY);
-	`)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	return db
 }
 
@@ -119,15 +107,18 @@ func TestExecuteScopesKeysByPrincipalWorkspaceAndOperation(t *testing.T) {
 		requestFor("shared-key"),
 		requestFor("shared-key"),
 		requestFor("shared-key"),
+		requestFor("shared-key"),
 	}
 	requests[1].PrincipalID = "token:token-2"
 	requests[2].WorkspaceID = "workspace-2"
+	requests[3].OperationID = "publish-publication"
 	for index, request := range requests {
 		result, err := Execute(t.Context(), db, request, func(context.Context, bun.Tx) (testResult, error) {
 			return testResult{ID: fmt.Sprintf("publication-%d", index+1)}, nil
 		})
 		require.NoError(t, err)
 		require.False(t, result.Replayed)
+		require.Equal(t, fmt.Sprintf("publication-%d", index+1), result.Value.ID)
 	}
 }
 
@@ -158,4 +149,34 @@ func TestExecuteSerializesConcurrentDuplicates(t *testing.T) {
 	require.Equal(t, int32(1), mutationCount.Load())
 	require.Equal(t, results[0].Value, results[1].Value)
 	require.NotEqual(t, results[0].Replayed, results[1].Replayed)
+}
+
+func TestExecuteTakesOverAnExpiredRecord(t *testing.T) {
+	t.Parallel()
+	db := newStoreTestDB(t)
+	mutations := 0
+	execute := func(context.Context, bun.Tx) (testResult, error) {
+		mutations++
+		return testResult{ID: fmt.Sprintf("publication-%d", mutations)}, nil
+	}
+	_, err := Execute(t.Context(), db, requestFor("event-1"), execute)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), "UPDATE idempotency_records SET expires_at = now() - interval '1 minute'")
+	require.NoError(t, err)
+
+	// An expired key runs again, even with different input, and stores the new result.
+	request := requestFor("event-1")
+	request.RequestHash = "hash-b"
+	second, err := Execute(t.Context(), db, request, execute)
+	require.NoError(t, err)
+	require.False(t, second.Replayed)
+	require.Equal(t, testResult{ID: "publication-2"}, second.Value)
+	replay, err := Execute(t.Context(), db, request, execute)
+	require.NoError(t, err)
+	require.True(t, replay.Replayed)
+	require.Equal(t, second.Value, replay.Value)
+	require.Equal(t, 2, mutations)
+	var count int
+	require.NoError(t, db.NewRaw("SELECT count(*) FROM idempotency_records").Scan(t.Context(), &count))
+	require.Equal(t, 1, count)
 }

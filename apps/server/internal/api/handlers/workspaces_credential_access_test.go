@@ -170,7 +170,7 @@ func TestAcceptWorkspaceInvitationRequiresCredentialSSOAccess(t *testing.T) {
 		Where("workspace_id = ? AND user_id = ?", workspaceCredentialTestID, workspaceCredentialInviteeUserID).
 		Count(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 1, membershipCount)
+	require.EqualValues(t, 1, membershipCount)
 }
 
 func TestListWorkspacesFiltersTokenDeniedRowsButKeepsBrowserDiscovery(t *testing.T) {
@@ -247,6 +247,7 @@ func TestCreateWorkspaceRechecksPreferredOrganizationCredentialAccess(t *testing
 			ProviderIDs: `["` + providerID + `"]`, AssuranceMaxAgeSeconds: int((12 * time.Hour).Seconds()),
 			APITokenMode: models.OrganizationSSOTokensScoped, MaxTokenLifetimeSeconds: int((30 * 24 * time.Hour).Seconds()),
 		},
+		&models.UserSession{ID: sessionID, UserID: userID, ExpiresAt: now.Add(12 * time.Hour)},
 		&models.SessionIdentityAssurance{
 			SessionID: sessionID, ProviderID: providerID, UserID: userID,
 			AuthTime: now, ExpiresAt: now.Add(12 * time.Hour), CreatedAt: now,
@@ -273,7 +274,7 @@ func TestCreateWorkspaceRechecksPreferredOrganizationCredentialAccess(t *testing
 	workspaceCount, err := server.db.NewSelect().Model((*models.Workspace)(nil)).
 		Where("organization_id = ?", orgID).Count(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 1, workspaceCount)
+	require.EqualValues(t, 1, workspaceCount)
 }
 
 func TestCredentialFilteredReadOperationsDeclareAuthorizationErrors(t *testing.T) {
@@ -281,7 +282,7 @@ func TestCredentialFilteredReadOperationsDeclareAuthorizationErrors(t *testing.T
 
 	db := createHandlerTestDB(t, (*models.Prompt)(nil))
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	NewWorkspaceHandler(db, testAuthenticator{}).ListOrganizations(api)
 	promptHandler := NewPromptHandler(db, testAuthenticator{})
 	promptHandler.ListPrompts(api)
@@ -381,7 +382,7 @@ func newWorkspaceCredentialAccessTestServer(
 		(*models.APIToken)(nil),
 	)
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	handler := NewWorkspaceHandler(db, authenticator, entitlements.NewSelfHostedService())
 	handler.SetFrontendURL("https://app.openpost.test")
 	handler.ListOrganizations(api)
@@ -470,6 +471,7 @@ func seedWorkspaceCredentialAccessFixture(t *testing.T, db *bun.DB) {
 			Name: "Invitee all workspaces", TokenHash: "workspace-invitee-unbound-hash",
 			TokenPrefix: "invitee-unbound", Scope: apitokens.ScopeCLI, ExpiresAt: now.Add(24 * time.Hour),
 		},
+		&models.UserSession{ID: workspaceCredentialInviteeSessionID, UserID: workspaceCredentialInviteeUserID, ExpiresAt: now.Add(12 * time.Hour)},
 		&models.SessionIdentityAssurance{
 			SessionID: workspaceCredentialInviteeSessionID, ProviderID: workspaceCredentialProviderID,
 			UserID: workspaceCredentialInviteeUserID, AuthTime: now,

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/openpost/backend/internal/api/middleware"
 	"github.com/openpost/backend/internal/models"
+	"github.com/openpost/backend/internal/services/workspaceaccess"
 	"github.com/uptrace/bun"
 )
 
@@ -23,28 +24,6 @@ type PostingScheduleHandler struct {
 
 func NewPostingScheduleHandler(db *bun.DB, authenticator middleware.Authenticator) *PostingScheduleHandler {
 	return &PostingScheduleHandler{db: db, auth: authenticator}
-}
-
-func (h *PostingScheduleHandler) checkWorkspaceAccess(ctx context.Context, workspaceID, userID string) error {
-	allowed, err := workspaceReadAllowed(ctx, h.db, workspaceID, userID)
-	if err != nil {
-		return huma.Error500InternalServerError(errValidateWorkspaceAccess)
-	}
-	if !allowed {
-		return huma.Error403Forbidden(errWorkspaceAccessDenied)
-	}
-	return nil
-}
-
-func (h *PostingScheduleHandler) checkWorkspaceAdminAccess(ctx context.Context, workspaceID, userID string) error {
-	allowed, err := workspaceAdminAllowed(ctx, h.db, workspaceID, userID)
-	if err != nil {
-		return huma.Error500InternalServerError(errValidateWorkspaceAccess)
-	}
-	if !allowed {
-		return huma.Error403Forbidden("workspace admin role required")
-	}
-	return nil
 }
 
 type PostingScheduleResponse struct {
@@ -81,7 +60,7 @@ func (h *PostingScheduleHandler) ListSchedules(api huma.API) {
 	}, func(ctx context.Context, input *ListPostingSchedulesInput) (*ListPostingSchedulesOutput, error) {
 		userID := middleware.GetUserID(ctx)
 
-		if err := h.checkWorkspaceAccess(ctx, input.WorkspaceID, userID); err != nil {
+		if err := requireWorkspaceLevel(ctx, h.db, input.WorkspaceID, userID, workspaceaccess.LevelRead); err != nil {
 			return nil, err
 		}
 
@@ -155,7 +134,7 @@ func (h *PostingScheduleHandler) CreateSchedule(api huma.API) {
 			return nil, huma.Error400BadRequest("day_of_week must be between 0 (Sunday) and 6 (Saturday)")
 		}
 
-		if err := h.checkWorkspaceAdminAccess(ctx, input.Body.WorkspaceID, userID); err != nil {
+		if err := requireWorkspaceLevel(ctx, h.db, input.Body.WorkspaceID, userID, workspaceaccess.LevelAdminister); err != nil {
 			return nil, err
 		}
 
@@ -246,7 +225,7 @@ func (h *PostingScheduleHandler) UpdateSchedule(api huma.API) {
 			return nil, huma.Error500InternalServerError("failed to fetch schedule")
 		}
 
-		if err := h.checkWorkspaceAdminAccess(ctx, schedule.WorkspaceID, userID); err != nil {
+		if err := requireWorkspaceLevel(ctx, h.db, schedule.WorkspaceID, userID, workspaceaccess.LevelAdminister); err != nil {
 			return nil, err
 		}
 
@@ -321,7 +300,7 @@ func (h *PostingScheduleHandler) DeleteSchedule(api huma.API) {
 			return nil, huma.Error500InternalServerError("failed to fetch schedule")
 		}
 
-		if err := h.checkWorkspaceAdminAccess(ctx, schedule.WorkspaceID, userID); err != nil {
+		if err := requireWorkspaceLevel(ctx, h.db, schedule.WorkspaceID, userID, workspaceaccess.LevelAdminister); err != nil {
 			return nil, err
 		}
 
@@ -352,12 +331,12 @@ func (h *PostingScheduleHandler) BatchDeleteSchedules(api huma.API) {
 		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
 		Errors:      []int{400, 403, 500},
 	}, func(ctx context.Context, input *BatchDeletePostingSchedulesInput) (*DeletePostingScheduleOutput, error) {
-		if err := h.checkWorkspaceAdminAccess(ctx, input.Body.WorkspaceID, middleware.GetUserID(ctx)); err != nil {
+		if err := requireWorkspaceLevel(ctx, h.db, input.Body.WorkspaceID, middleware.GetUserID(ctx), workspaceaccess.LevelAdminister); err != nil {
 			return nil, err
 		}
 		for _, id := range input.Body.IDs {
 			if id == "" {
-				return nil, huma.Error400BadRequest("schedule IDs must not be empty")
+				return nil, huma.Error400BadRequest("Select at least one posting schedule.")
 			}
 		}
 		err := h.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
@@ -390,6 +369,8 @@ type SuggestScheduleInput struct {
 	Body struct {
 		WorkspaceID string `json:"workspace_id" doc:"Workspace ID"`
 		PostsPerDay int    `json:"posts_per_day" doc:"Number of posts per day (1-10)"`
+		Days        []int  `json:"days,omitempty" maxItems:"7" doc:"Workspace-local days to fill, 0=Sunday to 6=Saturday. Omit for every day."`
+		Replace     bool   `json:"replace,omitempty" doc:"Remove the workspace's current posting times before adding the suggestion. Otherwise existing times are kept and not duplicated."`
 	}
 }
 
@@ -515,7 +496,8 @@ func findNextConfiguredScheduleSlotTime(
 				continue
 			}
 			slotTime := time.Date(dayStart.Year(), dayStart.Month(), dayStart.Day(), slot.LocalHour, slot.LocalMinute, 0, 0, loc)
-			if !slotTime.After(now) {
+			// Scheduling rejects a slot whose random delay could run it before now.
+			if !slotTime.Add(-time.Duration(max(workspaceDelayMinutes, 0)) * time.Minute).After(now) {
 				continue
 			}
 			if isSlotOccupied(scheduledPublications, slotTime, workspaceDelayMinutes) {
@@ -549,7 +531,12 @@ func (h *PostingScheduleHandler) SuggestSchedule(api huma.API) {
 			return nil, huma.Error400BadRequest("posts_per_day must be between 1 and 10")
 		}
 
-		if err := h.checkWorkspaceAccess(ctx, input.Body.WorkspaceID, userID); err != nil {
+		days, daysErr := suggestionDays(input.Body.Days)
+		if daysErr != nil {
+			return nil, daysErr
+		}
+
+		if err := requireWorkspaceLevel(ctx, h.db, input.Body.WorkspaceID, userID, workspaceaccess.LevelAdminister); err != nil {
 			return nil, err
 		}
 
@@ -560,53 +547,24 @@ func (h *PostingScheduleHandler) SuggestSchedule(api huma.API) {
 			return nil, huma.Error500InternalServerError("failed to fetch workspace")
 		}
 
-		// Define optimal posting times in local timezone
-		suggestionTemplates := map[int][]struct {
-			Hour   int
-			Minute int
-			Label  string
-		}{
-			1:  {{10, 0, postingLabelLateMorning}},
-			2:  {{8, 0, postingLabelMorning}, {18, 0, postingLabelEvening}},
-			3:  {{8, 0, postingLabelMorning}, {12, 0, postingLabelLunch}, {18, 0, postingLabelEvening}},
-			4:  {{8, 0, postingLabelMorning}, {11, 0, postingLabelLateMorning}, {14, 0, postingLabelAfternoon}, {18, 0, postingLabelEvening}},
-			5:  {{8, 0, postingLabelMorning}, {11, 0, postingLabelLateMorning}, {14, 0, postingLabelAfternoon}, {17, 0, postingLabelLateAfternoon}, {20, 0, postingLabelNight}},
-			6:  {{8, 0, postingLabelMorning}, {10, 0, postingLabelLateMorning}, {12, 0, postingLabelLunch}, {15, 0, postingLabelAfternoon}, {18, 0, postingLabelEvening}, {21, 0, postingLabelNight}},
-			7:  {{7, 0, postingLabelEarlyMorning}, {9, 0, postingLabelMorning}, {11, 0, postingLabelLateMorning}, {13, 0, postingLabelLunch}, {15, 0, postingLabelAfternoon}, {18, 0, postingLabelEvening}, {21, 0, postingLabelNight}},
-			8:  {{7, 0, postingLabelEarlyMorning}, {9, 0, postingLabelMorning}, {11, 0, postingLabelLateMorning}, {13, 0, postingLabelLunch}, {15, 0, postingLabelAfternoon}, {17, 0, postingLabelLateAfternoon}, {19, 0, postingLabelEvening}, {21, 0, postingLabelNight}},
-			9:  {{7, 0, postingLabelEarlyMorning}, {9, 0, postingLabelMorning}, {11, 0, postingLabelLateMorning}, {13, 0, postingLabelLunch}, {14, 0, postingLabelAfternoon}, {16, 0, postingLabelLateAfternoon}, {18, 0, postingLabelEvening}, {20, 0, postingLabelNight}, {22, 0, postingLabelLateNight}},
-			10: {{7, 0, postingLabelEarlyMorning}, {9, 0, postingLabelMorning}, {10, 0, postingLabelLateMorning}, {12, 0, postingLabelLunch}, {13, 0, postingLabelAfternoon}, {15, 0, postingLabelLateAfternoon}, {17, 0, postingLabelLateAfternoon}, {18, 0, postingLabelEvening}, {20, 0, postingLabelNight}, {22, 0, postingLabelLateNight}},
-		}
-
 		templates := suggestionTemplates[input.Body.PostsPerDay]
 		if templates == nil {
 			// Fallback for any value within 1-10 (should not happen due to validation)
 			templates = suggestionTemplates[3]
 		}
 
-		// Store workspace-local wall-clock times for all seven days.
-		schedules := make([]models.PostingSchedule, 0, len(templates)*7)
-		for dayOfWeek := 0; dayOfWeek <= 6; dayOfWeek++ {
-			for _, t := range templates {
-				schedules = append(schedules, models.PostingSchedule{
-					ID:          uuid.New().String(),
-					WorkspaceID: input.Body.WorkspaceID,
-					UTCHour:     t.Hour,
-					UTCMinute:   t.Minute,
-					DayOfWeek:   dayOfWeek,
-					Label:       t.Label,
-					IsActive:    true,
-					CreatedAt:   time.Now().UTC(),
-				})
-			}
-		}
-
-		// Insert in a transaction
+		// Store workspace-local wall-clock times for the chosen days.
 		tx, err := h.db.BeginTx(ctx, nil)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to begin transaction")
 		}
 		defer func() { _ = tx.Rollback() }()
+
+		existing, err := existingScheduleSlots(ctx, tx, input.Body.WorkspaceID, input.Body.Replace)
+		if err != nil {
+			return nil, err
+		}
+		schedules := buildSuggestedSchedules(input.Body.WorkspaceID, days, templates, existing)
 
 		for i := range schedules {
 			if _, err := tx.NewInsert().Model(&schedules[i]).Exec(ctx); err != nil {
@@ -628,9 +586,95 @@ func (h *PostingScheduleHandler) SuggestSchedule(api huma.API) {
 			Message   string                    `json:"message" doc:"Message about the result"`
 		}{
 			Schedules: resp,
-			Message:   fmt.Sprintf("Created %d schedule slots (%d per day, 7 days a week)", len(schedules), input.Body.PostsPerDay),
+			Message:   fmt.Sprintf("Created %d schedule slots (%d per day, %d days a week)", len(schedules), input.Body.PostsPerDay, len(days)),
 		}}, nil
 	})
+}
+
+// suggestionSlot is one suggested posting time in workspace-local wall-clock time.
+type suggestionSlot struct {
+	Hour   int
+	Minute int
+	Label  string
+}
+
+// suggestionTemplates are the suggested posting times per number of posts a day.
+var suggestionTemplates = map[int][]suggestionSlot{
+	1:  {{10, 0, postingLabelLateMorning}},
+	2:  {{8, 0, postingLabelMorning}, {18, 0, postingLabelEvening}},
+	3:  {{8, 0, postingLabelMorning}, {12, 0, postingLabelLunch}, {18, 0, postingLabelEvening}},
+	4:  {{8, 0, postingLabelMorning}, {11, 0, postingLabelLateMorning}, {14, 0, postingLabelAfternoon}, {18, 0, postingLabelEvening}},
+	5:  {{8, 0, postingLabelMorning}, {11, 0, postingLabelLateMorning}, {14, 0, postingLabelAfternoon}, {17, 0, postingLabelLateAfternoon}, {20, 0, postingLabelNight}},
+	6:  {{8, 0, postingLabelMorning}, {10, 0, postingLabelLateMorning}, {12, 0, postingLabelLunch}, {15, 0, postingLabelAfternoon}, {18, 0, postingLabelEvening}, {21, 0, postingLabelNight}},
+	7:  {{7, 0, postingLabelEarlyMorning}, {9, 0, postingLabelMorning}, {11, 0, postingLabelLateMorning}, {13, 0, postingLabelLunch}, {15, 0, postingLabelAfternoon}, {18, 0, postingLabelEvening}, {21, 0, postingLabelNight}},
+	8:  {{7, 0, postingLabelEarlyMorning}, {9, 0, postingLabelMorning}, {11, 0, postingLabelLateMorning}, {13, 0, postingLabelLunch}, {15, 0, postingLabelAfternoon}, {17, 0, postingLabelLateAfternoon}, {19, 0, postingLabelEvening}, {21, 0, postingLabelNight}},
+	9:  {{7, 0, postingLabelEarlyMorning}, {9, 0, postingLabelMorning}, {11, 0, postingLabelLateMorning}, {13, 0, postingLabelLunch}, {14, 0, postingLabelAfternoon}, {16, 0, postingLabelLateAfternoon}, {18, 0, postingLabelEvening}, {20, 0, postingLabelNight}, {22, 0, postingLabelLateNight}},
+	10: {{7, 0, postingLabelEarlyMorning}, {9, 0, postingLabelMorning}, {10, 0, postingLabelLateMorning}, {12, 0, postingLabelLunch}, {13, 0, postingLabelAfternoon}, {15, 0, postingLabelLateAfternoon}, {17, 0, postingLabelLateAfternoon}, {18, 0, postingLabelEvening}, {20, 0, postingLabelNight}, {22, 0, postingLabelLateNight}},
+}
+
+// existingScheduleSlots clears the workspace schedule when replacing, otherwise
+// returns the slots already present so suggestions never duplicate them.
+func existingScheduleSlots(ctx context.Context, tx bun.Tx, workspaceID string, replace bool) (map[[3]int]bool, error) {
+	existing := map[[3]int]bool{}
+	if replace {
+		if _, err := tx.NewDelete().Model((*models.PostingSchedule)(nil)).Where("workspace_id = ?", workspaceID).Exec(ctx); err != nil {
+			return nil, huma.Error500InternalServerError("failed to replace schedule")
+		}
+		return existing, nil
+	}
+	var current []models.PostingSchedule
+	if err := tx.NewSelect().Model(&current).Column("day_of_week", "utc_hour", "utc_minute").Where("workspace_id = ?", workspaceID).Scan(ctx); err != nil {
+		return nil, huma.Error500InternalServerError("failed to read schedule")
+	}
+	for _, slot := range current {
+		existing[[3]int{slot.DayOfWeek, slot.UTCHour, slot.UTCMinute}] = true
+	}
+	return existing, nil
+}
+
+// buildSuggestedSchedules creates the suggested slots for the chosen days,
+// skipping times that already exist.
+func buildSuggestedSchedules(workspaceID string, days []int, templates []suggestionSlot, existing map[[3]int]bool) []models.PostingSchedule {
+	schedules := make([]models.PostingSchedule, 0, len(templates)*len(days))
+	for _, dayOfWeek := range days {
+		for _, t := range templates {
+			if existing[[3]int{dayOfWeek, t.Hour, t.Minute}] {
+				continue
+			}
+			schedules = append(schedules, models.PostingSchedule{
+				ID:          uuid.New().String(),
+				WorkspaceID: workspaceID,
+				UTCHour:     t.Hour,
+				UTCMinute:   t.Minute,
+				DayOfWeek:   dayOfWeek,
+				Label:       t.Label,
+				IsActive:    true,
+				CreatedAt:   time.Now().UTC(),
+			})
+		}
+	}
+	return schedules
+}
+
+// suggestionDays returns the requested weekdays in order, or every day.
+func suggestionDays(requested []int) ([]int, error) {
+	if len(requested) == 0 {
+		return []int{0, 1, 2, 3, 4, 5, 6}, nil
+	}
+	seen := [7]bool{}
+	for _, day := range requested {
+		if day < 0 || day > 6 {
+			return nil, huma.Error400BadRequest("days must be between 0 (Sunday) and 6 (Saturday)")
+		}
+		seen[day] = true
+	}
+	days := []int{}
+	for day, chosen := range seen {
+		if chosen {
+			days = append(days, day)
+		}
+	}
+	return days, nil
 }
 
 //nolint:gocyclo
@@ -646,7 +690,7 @@ func (h *PostingScheduleHandler) GetNextAvailableSlot(api huma.API) {
 	}, func(ctx context.Context, input *NextAvailableSlotInput) (*NextAvailableSlotOutput, error) {
 		userID := middleware.GetUserID(ctx)
 
-		if err := h.checkWorkspaceAccess(ctx, input.WorkspaceID, userID); err != nil {
+		if err := requireWorkspaceLevel(ctx, h.db, input.WorkspaceID, userID, workspaceaccess.LevelRead); err != nil {
 			return nil, err
 		}
 
@@ -676,16 +720,12 @@ func (h *PostingScheduleHandler) GetNextAvailableSlot(api huma.API) {
 			return nil, huma.Error500InternalServerError("failed to fetch schedules")
 		}
 
-		if len(schedules) == 0 {
-			return &NextAvailableSlotOutput{Body: struct {
-				Slot     *PostingScheduleResponse `json:"slot,omitempty" doc:"Next available schedule slot"`
-				SlotTime string                   `json:"slot_time" doc:"The suggested time in ISO 8601 format"`
-				Message  string                   `json:"message" doc:"Message about the result"`
-			}{
-				Slot:     nil,
-				SlotTime: "",
-				Message:  "No posting schedules configured for this workspace",
-			}}, nil
+		// A workspace without a posting schedule still has a next slot: the
+		// suggested daily times, so a first post can be queued before anyone
+		// sets up a schedule.
+		suggested := len(schedules) == 0
+		if suggested {
+			schedules = suggestedPostingSchedules(input.WorkspaceID)
 		}
 
 		var scheduledPublications []models.Publication
@@ -713,20 +753,46 @@ func (h *PostingScheduleHandler) GetNextAvailableSlot(api huma.API) {
 			}}, nil
 		}
 
+		message := "Next available slot found"
+		if suggested {
+			message = "Suggested slot; this workspace has no posting schedule yet"
+		}
 		return &NextAvailableSlotOutput{Body: struct {
 			Slot     *PostingScheduleResponse `json:"slot,omitempty" doc:"Next available schedule slot"`
 			SlotTime string                   `json:"slot_time" doc:"The suggested time in ISO 8601 format"`
 			Message  string                   `json:"message" doc:"Message about the result"`
 		}{
 			Slot: func() *PostingScheduleResponse {
-				if nextSlot == nil {
+				if nextSlot == nil || suggested {
 					return nil
 				}
 				slot := postingScheduleResponseFromModel(*nextSlot)
 				return &slot
 			}(),
 			SlotTime: nextSlotTime.Format(time.RFC3339),
-			Message:  "Next available slot found",
+			Message:  message,
 		}}, nil
 	})
+}
+
+// suggestedPostingTimes are the workspace-local times offered for three posts
+// a day, the default the schedule generator suggests.
+var suggestedPostingTimes = []struct{ Hour, Minute int }{{8, 0}, {12, 0}, {18, 0}}
+
+// suggestedPostingSchedules is an unsaved weekly schedule at the suggested
+// times, used to find a next slot when a workspace has none of its own.
+func suggestedPostingSchedules(workspaceID string) []models.PostingSchedule {
+	schedules := make([]models.PostingSchedule, 0, len(suggestedPostingTimes)*7)
+	for dayOfWeek := 0; dayOfWeek <= 6; dayOfWeek++ {
+		for _, slot := range suggestedPostingTimes {
+			schedules = append(schedules, models.PostingSchedule{
+				WorkspaceID: workspaceID,
+				UTCHour:     slot.Hour,
+				UTCMinute:   slot.Minute,
+				DayOfWeek:   dayOfWeek,
+				IsActive:    true,
+			})
+		}
+	}
+	return schedules
 }

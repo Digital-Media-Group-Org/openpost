@@ -1,11 +1,12 @@
 <script lang="ts">
-	import type { components } from '$lib/api/types';
-	import { Button } from '$lib/components/ui/button';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Label } from '$lib/components/ui/label';
-	import * as Select from '$lib/components/ui/select';
-	import { m } from '$lib/paraglide/messages';
-	import { ThemeIcon } from '$lib/themes/icons';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import type { components } from '#lib/api/types.js';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
 
 	type RepostRule = components['schemas']['Rule'];
 	type RepostStage = components['schemas']['Stage'];
@@ -95,24 +96,28 @@
 
 <fieldset class="space-y-3">
 	<legend class="text-sm font-medium">{m.repost_schedule()}</legend>
-	<p class="text-sm text-muted-foreground">{m.repost_schedule_body()}</p>
 	<div class="space-y-3">
 		{#each stages as stage, index (`${index}-${stage.delay_seconds}`)}
 			<div class="rounded-lg border bg-muted/10 p-3">
 				<div class="flex items-center justify-between gap-3">
 					<Label for={`${idPrefix}-stage-${index}`}>{m.repost_stage({ count: index + 1 })}</Label>
 					{#if stages.length > 1}
-						<Button
-							type="button"
-							variant="ghost"
-							size="icon"
-							class="size-11 text-muted-foreground hover:text-destructive"
-							{disabled}
-							aria-label={m.repost_remove_stage({ count: index + 1 })}
-							onclick={() => removeStage(index)}
-						>
-							<ThemeIcon role="delete" class="size-4" />
-						</Button>
+						<Tip label={m.repost_remove_stage({ count: index + 1 })}>
+							{#snippet trigger(tipProps)}
+								<Button
+									{...tipProps}
+									type="button"
+									variant="ghost"
+									size="icon"
+									class="size-11 text-muted-foreground hover:text-destructive"
+									{disabled}
+									aria-label={m.repost_remove_stage({ count: index + 1 })}
+									onclick={() => removeStage(index)}
+								>
+									<ThemeIcon role="delete" class="size-4" />
+								</Button>
+							{/snippet}
+						</Tip>
 					{/if}
 				</div>
 				<Select.Root

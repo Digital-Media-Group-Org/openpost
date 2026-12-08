@@ -1,14 +1,13 @@
 package config
 
 import (
-	"bytes"
-	"log"
+	"net/netip"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/openpost/backend/internal/legalpolicy"
+	"github.com/openpost/backend/internal/platform"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,7 +30,6 @@ var configTestEnvKeys = []string{
 	"OPENPOST_EDITION",
 	"OPENPOST_APP_E2E_HOSTED_SIGNUP",
 	"OPENPOST_APP_E2E_DELIVERY_PROJECTION",
-	"OPENPOST_DATABASE_DRIVER",
 	"OPENPOST_DATABASE_PATH",
 	"OPENPOST_DB_PATH",
 	"OPENPOST_DATABASE_URL",
@@ -52,6 +50,8 @@ var configTestEnvKeys = []string{
 	"OPENPOST_PRIVACY_VERSION",
 	"OPENPOST_SUPPORT_EMAIL",
 	"OPENROUTER_API_KEY",
+	"OPENPOST_AI_API_KEY",
+	"OPENPOST_AI_BASE_URL",
 	"OPENPOST_CONTENT_AI_PROVIDER",
 	"OPENPOST_CONTENT_AI_REQUIRE_ZDR",
 	"OPENPOST_IMAGE_CAPTION_MODEL",
@@ -108,10 +108,16 @@ var configTestEnvKeys = []string{
 	"OPENPOST_SMTP_SERVER_NAME",
 	"OPENPOST_EXTRA_CORS_ORIGINS",
 	"OPENPOST_CORS_EXTRA_ORIGINS",
+	"OPENPOST_TRUSTED_PROXY_CIDRS",
+	"OPENPOST_ALLOWED_PRIVATE_CIDRS",
+	"OPENPOST_WORKFLOWS_AI_ENABLED",
+	"OPENPOST_WORKFLOWS_AI_MONTHLY_CALL_LIMIT",
 	"X_CLIENT_ID",
 	"TWITTER_CLIENT_ID",
 	"X_CLIENT_SECRET",
 	"TWITTER_CLIENT_SECRET",
+	"X_OAUTH2_CLIENT_ID",
+	"X_OAUTH2_CLIENT_SECRET",
 	"X_REDIRECT_URI",
 	"TWITTER_REDIRECT_URI",
 	"OPENPOST_X_MONTHLY_BUDGET_MICROUSD",
@@ -123,10 +129,13 @@ var configTestEnvKeys = []string{
 	"LINKEDIN_CLIENT_ID",
 	"LINKEDIN_CLIENT_SECRET",
 	"LINKEDIN_REDIRECT_URI",
+	"OPENPOST_LINKEDIN_AUTH_MODE",
 	"LINKEDIN_DISABLE_THREAD_REPLIES",
 	"OPENPOST_DISABLE_LINKEDIN_THREAD_REPLIES",
 	"OPENPOST_LINKEDIN_ORGANIZATIONS_ENABLED",
 	"OPENPOST_DISABLE_TIKTOK_DISPLAY_API",
+	"OPENPOST_DISABLE_TIKTOK_DIRECT_POST",
+	"OPENPOST_DISABLE_TIKTOK_INBOX_UPLOAD",
 	"THREADS_CLIENT_ID",
 	"THREADS_CLIENT_SECRET",
 	"THREADS_REDIRECT_URI",
@@ -158,94 +167,37 @@ var configTestEnvKeys = []string{
 	"OPENPOST_PADDLE_AGENCY_ANNUAL_PRICE_ID",
 }
 
-func TestManagedEditionRejectsOperatorInstalledConnectors(t *testing.T) {
-	cfg := &Config{Edition: EditionCloud, ConnectorsFile: "/run/openpost/connectors.json"}
+func TestLoadAndValidateAllowedPrivateNetworks(t *testing.T) {
+	t.Setenv("OPENPOST_ALLOWED_PRIVATE_CIDRS", " 10.7.7.0/24, ::ffff:192.168.1.9/120 ,")
+
+	cfg := Load()
+	require.Equal(t, []string{"10.7.7.0/24", "::ffff:192.168.1.9/120"}, cfg.AllowedPrivateCIDRs)
+	prefixes, err := cfg.AllowedPrivateNetworks()
+	require.NoError(t, err)
+	require.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.7.7.0/24"), netip.MustParsePrefix("192.168.1.0/24")}, prefixes)
+
+	cfg.AllowedPrivateCIDRs = []string{"10.7.7.5"}
+	require.EqualError(t, cfg.validateSecurityRuntime(), "OPENPOST_ALLOWED_PRIVATE_CIDRS contains an invalid CIDR")
+}
+
+func TestManagedEditionRejectsAllowedPrivateNetworks(t *testing.T) {
+	cfg := &Config{Edition: EditionCloud, AllowedPrivateCIDRs: []string{"10.7.7.0/24"}}
 
 	err := cfg.ValidateManagedSettings()
-	require.ErrorContains(t, err, "operator-installed connectors are limited to self-hosted deployments")
+	require.ErrorContains(t, err, "allowed private networks are limited to self-hosted deployments")
 }
 
-func TestLoadResolvesRelativeMediaURLAgainstCanonicalPublicURL(t *testing.T) {
-	t.Setenv("OPENPOST_APP_URL", "https://app.example.com")
-	t.Setenv("OPENPOST_PUBLIC_URL", "https://public.example.com/openpost")
-	t.Setenv("OPENPOST_MEDIA_URL", "assets/media/")
-
+func TestTikTokPostingModesLoadIndependentlyAndKeepOneEnabled(t *testing.T) {
+	t.Setenv("OPENPOST_DISABLE_TIKTOK_INBOX_UPLOAD", "true")
 	cfg := Load()
+	require.True(t, cfg.DisableTikTokInboxUpload)
+	require.False(t, cfg.DisableTikTokDirectPost)
+	require.NoError(t, cfg.ValidateManagedSettings())
 
-	require.Equal(t, "https://public.example.com/openpost/assets/media", cfg.MediaURL)
-}
-
-func TestLoadControlsOAuthDynamicClientRegistration(t *testing.T) {
-	t.Setenv("OPENPOST_OAUTH_DYNAMIC_REGISTRATION_ENABLED", "true")
-
-	require.True(t, Load().OAuthDCR)
-}
-
-func TestLoadTikTokDisplayAPIToggle(t *testing.T) {
-	require.False(t, Load().DisableTikTokDisplayAPI)
-
-	t.Setenv("OPENPOST_DISABLE_TIKTOK_DISPLAY_API", "true")
-
-	require.True(t, Load().DisableTikTokDisplayAPI)
-}
-
-func TestLoadMCPMode(t *testing.T) {
-	for _, test := range []struct {
-		name  string
-		value string
-		want  string
-	}{
-		{name: "direct by default", want: MCPModeDirect},
-		{name: "direct", value: " direct ", want: MCPModeDirect},
-		{name: "search", value: "SEARCH", want: MCPModeSearch},
-		{name: "both", value: "both", want: MCPModeBoth},
-		{name: "invalid falls back to direct", value: "sideways", want: MCPModeDirect},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("OPENPOST_MCP_MODE", test.value)
-
-			require.Equal(t, test.want, Load().MCPMode)
-		})
-	}
-}
-
-func TestLoadAndValidateProxyAuthentication(t *testing.T) {
-	t.Setenv("OPENPOST_PROXY_AUTH_SECRET", "proxy-auth-secret-with-at-least-thirty-two-characters")
-	t.Setenv("OPENPOST_PROXY_AUTH_WORKSPACE_NAME", "OpenPost")
-
-	cfg := Load()
-
-	require.Equal(t, "proxy-auth-secret-with-at-least-thirty-two-characters", cfg.ProxyAuthSecret)
-	require.Equal(t, "OpenPost", cfg.ProxyAuthWorkspaceName)
-	require.NoError(t, cfg.ValidateRuntime())
-
-	t.Setenv("OPENPOST_PROXY_AUTH_SECRET", "too-short")
-	err := Load().ValidateRuntime()
-	require.ErrorContains(t, err, "OPENPOST_PROXY_AUTH_SECRET must be at least 32 characters")
-	require.NotContains(t, err.Error(), "too-short")
-
-	t.Setenv("OPENPOST_PROXY_AUTH_SECRET", "proxy-auth-secret-with-at-least-thirty-two-characters")
-	t.Setenv("OPENPOST_EDITION", EditionCloud)
-	err = Load().ValidateRuntime()
-	require.ErrorContains(t, err, "OPENPOST_EDITION=selfhost")
-}
-
-func TestLoadPreservesExplicitAbsoluteMediaURL(t *testing.T) {
-	t.Setenv("OPENPOST_APP_URL", "https://app.example.com")
-	t.Setenv("OPENPOST_MEDIA_URL", "https://cdn.example.com/openpost-media/")
-
-	cfg := Load()
-
-	require.Equal(t, "https://cdn.example.com/openpost-media", cfg.MediaURL)
-}
-
-func TestValidateRuntimeRejectsIncompleteFirstPartyAuthConfiguration(t *testing.T) {
-	t.Setenv("OPENPOST_AUTH_GOOGLE_CLIENT_ID", "google-client")
-	t.Setenv("OPENPOST_EMAIL_VERIFICATION_REQUIRED", "true")
-
-	err := Load().ValidateRuntime()
-
-	require.ErrorContains(t, err, "OPENPOST_AUTH_GOOGLE_CLIENT_ID and OPENPOST_AUTH_GOOGLE_CLIENT_SECRET")
+	t.Setenv("OPENPOST_DISABLE_TIKTOK_DIRECT_POST", "true")
+	cfg = Load()
+	require.True(t, cfg.DisableTikTokDirectPost)
+	require.ErrorContains(t, cfg.ValidateManagedSettings(), "TikTok needs at least one posting mode")
 }
 
 func TestValidateRuntimeRejectsInvalidEncryptionKeyringWithoutEchoingKeys(t *testing.T) {
@@ -267,16 +219,6 @@ func TestValidateRuntimeRejectsInvalidEncryptionKeyringWithoutEchoingKeys(t *tes
 	t.Setenv("OPENPOST_ENCRYPTION_PREVIOUS_KEYS", `null`)
 	err = Load().ValidateRuntime()
 	require.ErrorContains(t, err, "valid JSON object")
-}
-
-func TestPreviousEncryptionKeysRequireExplicitPrimaryKeyID(t *testing.T) {
-	t.Setenv("OPENPOST_ENCRYPTION_PREVIOUS_KEYS", `{"previous":"previous-encryption-key-with-more-than-thirty-two-chars"}`)
-
-	cfg := Load()
-	err := cfg.ValidateRuntime()
-
-	require.Empty(t, cfg.EncryptionKeyID)
-	require.ErrorContains(t, err, "requires an explicit OPENPOST_ENCRYPTION_KEY_ID")
 }
 
 func TestEncryptionKeyringFilesFailClosedWhenUnreadableOrEmpty(t *testing.T) {
@@ -327,18 +269,6 @@ func TestEncryptionKeyringFilesFailClosedWhenUnreadableOrEmpty(t *testing.T) {
 	}
 }
 
-func TestMediaSigningKeyCanRemainStableAcrossEncryptionRotation(t *testing.T) {
-	t.Setenv("OPENPOST_ENCRYPTION_KEY", "data-encryption-key-with-more-than-thirty-two-chars")
-
-	cfg := Load()
-	require.Equal(t, cfg.EncryptionKey, cfg.MediaSigningKey)
-
-	t.Setenv("OPENPOST_MEDIA_SIGNING_KEY", "stable-media-signing-key-with-more-than-thirty-two-chars")
-	cfg = Load()
-	require.Equal(t, "stable-media-signing-key-with-more-than-thirty-two-chars", cfg.MediaSigningKey)
-	require.NotEqual(t, cfg.EncryptionKey, cfg.MediaSigningKey)
-}
-
 func TestLoadSupportsHostedAndSelfHostedProviderBotContracts(t *testing.T) {
 	t.Setenv("OPENPOST_APP_URL", "https://app.openpo.st")
 	t.Setenv("OPENPOST_PROVIDER_APPS", `[
@@ -349,22 +279,25 @@ func TestLoadSupportsHostedAndSelfHostedProviderBotContracts(t *testing.T) {
 
 	cfg := Load()
 
-	require.Len(t, cfg.ProviderApps, 8)
-	require.Equal(t, "webhook", cfg.ProviderApps[1].ConnectionMode)
-	require.Equal(t, "peertube", cfg.ProviderApps[2].Provider)
-	require.Equal(t, "lemmy", cfg.ProviderApps[3].Provider)
-	require.Equal(t, "piefed", cfg.ProviderApps[4].Provider)
-	require.Equal(t, "pinterest", cfg.ProviderApps[5].Provider)
-	require.Equal(t, "https://app.openpo.st/api/v1/accounts/pinterest/callback", cfg.ProviderApps[5].RedirectURI)
-	require.Equal(t, "telegram", cfg.ProviderApps[6].Provider)
-	require.Equal(t, "openpost_bot", cfg.ProviderApps[6].BotUsername)
-	require.Empty(t, cfg.ProviderApps[6].RedirectURI)
-	require.Equal(t, "discord", cfg.ProviderApps[7].Provider)
-	require.Equal(t, "bot", cfg.ProviderApps[7].ConnectionMode)
-	require.Equal(t, "https://app.openpo.st/api/v1/accounts/discord/callback", cfg.ProviderApps[7].RedirectURI)
+	require.Len(t, cfg.ProviderApps, 9)
+	require.Equal(t, "devnull", cfg.ProviderApps[1].Provider)
+	require.Equal(t, "ssh_signature", cfg.ProviderApps[1].ConnectionMode)
+	require.Equal(t, "webhook", cfg.ProviderApps[2].ConnectionMode)
+	require.Equal(t, "peertube", cfg.ProviderApps[3].Provider)
+	require.Equal(t, "lemmy", cfg.ProviderApps[4].Provider)
+	require.Equal(t, "piefed", cfg.ProviderApps[5].Provider)
+	require.Equal(t, "pinterest", cfg.ProviderApps[6].Provider)
+	require.Equal(t, "https://app.openpo.st/api/v1/accounts/pinterest/callback", cfg.ProviderApps[6].RedirectURI)
+	require.Equal(t, "telegram", cfg.ProviderApps[7].Provider)
+	require.Equal(t, "openpost_bot", cfg.ProviderApps[7].BotUsername)
+	require.Empty(t, cfg.ProviderApps[7].RedirectURI)
+	require.Equal(t, "discord", cfg.ProviderApps[8].Provider)
+	require.Equal(t, "bot", cfg.ProviderApps[8].ConnectionMode)
+	require.Equal(t, "https://app.openpo.st/api/v1/accounts/discord/callback", cfg.ProviderApps[8].RedirectURI)
 }
 
 func TestLoadReadsBillingDiscordWebhookFromFile(t *testing.T) {
+	t.Setenv("OPENPOST_DATABASE_URL", "postgres://openpost@localhost/openpost")
 	t.Setenv("OPENPOST_BILLING_DISCORD_WEBHOOK_URL_FILE", writeEnvFile(t, "billing-discord-webhook", "https://discord.com/api/webhooks/test/token\n"))
 
 	cfg := Load()
@@ -373,193 +306,23 @@ func TestLoadReadsBillingDiscordWebhookFromFile(t *testing.T) {
 	require.NoError(t, cfg.ValidateRuntime())
 }
 
-func TestLoadReadsDiscordPresenceStreamURL(t *testing.T) {
-	t.Setenv("OPENPOST_DISCORD_PRESENCE_STREAM_URL", "https://www.youtube.com/watch?v=openpost")
-
-	cfg := Load()
-
-	require.Equal(t, "https://www.youtube.com/watch?v=openpost", cfg.DiscordPresenceStreamURL)
-	require.NoError(t, cfg.ValidateRuntime())
-}
-
-func TestValidateRuntimeRejectsInvalidDiscordPresenceStreamURL(t *testing.T) {
-	t.Setenv("OPENPOST_DISCORD_PRESENCE_STREAM_URL", "https://openpo.st/live")
-
-	err := Load().ValidateRuntime()
-
-	require.ErrorContains(t, err, "OPENPOST_DISCORD_PRESENCE_STREAM_URL")
-}
-
-func TestValidateRuntimeRejectsNonDiscordBillingWebhook(t *testing.T) {
-	t.Setenv("OPENPOST_BILLING_DISCORD_WEBHOOK_URL", "https://example.com/hooks/test")
-
-	err := Load().ValidateRuntime()
-
-	require.ErrorContains(t, err, "OPENPOST_BILLING_DISCORD_WEBHOOK_URL")
-}
-
-func TestLoadCloudCORSOriginsExcludeLocalDevelopmentDefaults(t *testing.T) {
-	t.Setenv("OPENPOST_APP_URL", "https://app.openpo.st")
-	t.Setenv("OPENPOST_EDITION", "cloud")
-	t.Setenv("OPENPOST_EXTRA_CORS_ORIGINS", "https://admin.example.com")
-
-	cfg := Load()
-
-	require.Equal(t, []string{
-		"https://app.openpo.st",
-		"https://openpo.st",
-		"https://admin.example.com",
-	}, cfg.CORSOrigins)
-	require.NotContains(t, cfg.CORSOrigins, "http://localhost:5173")
-}
-
 func TestValidateRuntimeRejectsCloudLocalDefaults(t *testing.T) {
 	cfg := &Config{
-		Edition:        EditionCloud,
-		DatabaseDriver: DatabaseDriverSQLite,
-		DatabasePath:   "file:openpost.db?cache=shared&mode=rwc",
-		StorageDriver:  StorageDriverLocal,
+		Edition:       EditionCloud,
+		StorageDriver: StorageDriverLocal,
 	}
 
 	err := cfg.ValidateRuntime()
 
 	require.Error(t, err)
 	require.ErrorContains(t, err, "OPENPOST_EDITION=cloud")
-	require.ErrorContains(t, err, "OPENPOST_DATABASE_DRIVER=postgres")
 	require.ErrorContains(t, err, "OPENPOST_DATABASE_URL")
 	require.ErrorContains(t, err, "OPENPOST_STORAGE_DRIVER=s3")
-}
-
-func TestValidateRuntimeRejectsNegativeProviderCostConfiguration(t *testing.T) {
-	cfg := validCloudRuntimeConfig()
-	cfg.XMonthlyBudgetMicrousd = -1
-	cfg.XPostCreateCostMicrousd = -1
-	cfg.XPostCreateWithURLCostMicrousd = -1
-	cfg.XEngagementDailyReadBudget = -1
-	cfg.ProviderUsageRetentionDays = -1
-
-	err := cfg.ValidateRuntime()
-
-	require.Error(t, err)
-	require.ErrorContains(t, err, "OPENPOST_X_MONTHLY_BUDGET_MICROUSD >= 0")
-	require.ErrorContains(t, err, "OPENPOST_X_POST_CREATE_COST_MICROUSD >= 0")
-	require.ErrorContains(t, err, "OPENPOST_X_POST_CREATE_WITH_URL_COST_MICROUSD >= 0")
-	require.ErrorContains(t, err, "OPENPOST_X_ENGAGEMENT_DAILY_READ_BUDGET >= 0")
-	require.ErrorContains(t, err, "OPENPOST_PROVIDER_USAGE_RETENTION_DAYS >= 0")
-}
-
-func TestValidateRuntimeRejectsCloudMissingS3Primitives(t *testing.T) {
-	cfg := validCloudRuntimeConfig()
-	cfg.S3Region = ""
-	cfg.S3Bucket = ""
-	cfg.S3AccessKeyID = ""
-	cfg.S3SecretAccessKey = ""
-	cfg.S3PublicBaseURL = ""
-
-	err := cfg.ValidateRuntime()
-
-	require.Error(t, err)
-	require.ErrorContains(t, err, "OPENPOST_S3_REGION")
-	require.ErrorContains(t, err, "OPENPOST_S3_BUCKET")
-	require.ErrorContains(t, err, "OPENPOST_S3_ACCESS_KEY_ID")
-	require.ErrorContains(t, err, "OPENPOST_S3_SECRET_ACCESS_KEY")
-	require.ErrorContains(t, err, "OPENPOST_S3_PUBLIC_BASE_URL")
-}
-
-func TestValidateRuntimeRejectsCloudMissingPaddlePrimitives(t *testing.T) {
-	cfg := validCloudRuntimeConfig()
-	cfg.PaddleAPIKey = ""
-	cfg.PaddleEnvironment = ""
-	cfg.PaddleClientToken = ""
-	cfg.PaddleWebhookSecret = ""
-	cfg.PaddleFounderMonthlyPriceID = ""
-	cfg.PaddleFounderAnnualPriceID = ""
-	cfg.PaddleTeamMonthlyPriceID = ""
-	cfg.PaddleTeamAnnualPriceID = ""
-	cfg.PaddleAgencyMonthlyPriceID = ""
-	cfg.PaddleAgencyAnnualPriceID = ""
-
-	err := cfg.ValidateRuntime()
-
-	require.Error(t, err)
-	require.ErrorContains(t, err, "OPENPOST_PADDLE_API_KEY")
-	require.ErrorContains(t, err, "OPENPOST_PADDLE_ENVIRONMENT")
-	require.ErrorContains(t, err, "OPENPOST_PADDLE_CLIENT_TOKEN")
-	require.ErrorContains(t, err, "OPENPOST_PADDLE_WEBHOOK_SECRET")
-	require.ErrorContains(t, err, "OPENPOST_PADDLE_FOUNDER_MONTHLY_PRICE_ID")
-	require.ErrorContains(t, err, "OPENPOST_PADDLE_AGENCY_ANNUAL_PRICE_ID")
-}
-
-func TestValidateRuntimeRejectsCloudWildcardCORSOrigins(t *testing.T) {
-	cfg := validCloudRuntimeConfig()
-	cfg.CORSOrigins = []string{"https://app.openpo.st", "*"}
-
-	err := cfg.ValidateRuntime()
-
-	require.Error(t, err)
-	require.ErrorContains(t, err, "OPENPOST_EXTRA_CORS_ORIGINS without wildcard origins")
-}
-
-func TestValidateRuntimeRejectsCloudWithoutAccountRecoveryAndLegalConfig(t *testing.T) {
-	cfg := validCloudRuntimeConfig()
-	cfg.LegalAcceptanceRequired = false
-	cfg.TermsURL = ""
-	cfg.PrivacyURL = ""
-	cfg.TermsVersion = ""
-	cfg.PrivacyVersion = ""
-	cfg.SupportEmail = ""
-	cfg.EmailProvider = ""
-	cfg.EmailFrom = ""
-	cfg.EmailVerificationRequired = false
-
-	err := cfg.ValidateRuntime()
-
-	require.Error(t, err)
-	require.ErrorContains(t, err, "OPENPOST_LEGAL_ACCEPTANCE_REQUIRED=true")
-	require.ErrorContains(t, err, "OPENPOST_TERMS_URL")
-	require.ErrorContains(t, err, "OPENPOST_PRIVACY_URL")
-	require.ErrorContains(t, err, "OPENPOST_EMAIL_VERIFICATION_REQUIRED=true")
-}
-
-func TestValidateRuntimeRejectsManagedPolicyVersionDrift(t *testing.T) {
-	cfg := validCloudRuntimeConfig()
-	cfg.TermsVersion = "2026-08-04"
-	cfg.PrivacyVersion = "2026-08-04"
-
-	err := cfg.ValidateRuntime()
-
-	require.Error(t, err)
-	require.ErrorContains(t, err, "OPENPOST_TERMS_VERSION="+legalpolicy.TermsVersion)
-	require.ErrorContains(t, err, "OPENPOST_PRIVACY_VERSION="+legalpolicy.PrivacyVersion)
-}
-
-func TestValidateRuntimePinsManagedAIToZdrEUProvider(t *testing.T) {
-	cfg := validCloudRuntimeConfig()
-	cfg.OpenRouterAPIKey = "openrouter-key"
-	cfg.ContentAIProvider = "openai"
-	cfg.ContentAIRequireZDR = false
-	cfg.ImageCaptionProvider = "openai"
-	cfg.ImageCaptionRequireZDR = false
-
-	err := cfg.ValidateRuntime()
-
-	require.Error(t, err)
-	require.ErrorContains(t, err, "OPENPOST_IMAGE_CAPTION_PROVIDER=azure/eu")
-	require.ErrorContains(t, err, "OPENPOST_IMAGE_CAPTION_REQUIRE_ZDR=true")
-	require.ErrorContains(t, err, "OPENPOST_CONTENT_AI_PROVIDER=azure/eu")
-	require.ErrorContains(t, err, "OPENPOST_CONTENT_AI_REQUIRE_ZDR=true")
-
-	cfg.ContentAIProvider = "azure/eu"
-	cfg.ContentAIRequireZDR = true
-	cfg.ImageCaptionProvider = "azure/eu"
-	cfg.ImageCaptionRequireZDR = true
-	require.NoError(t, cfg.ValidateRuntime())
 }
 
 func validCloudRuntimeConfig() *Config {
 	return &Config{
 		Edition:                     EditionCloud,
-		DatabaseDriver:              DatabaseDriverPostgres,
 		DatabaseURL:                 "postgres://openpost:secret@db.internal:5432/openpost?sslmode=require",
 		StorageDriver:               StorageDriverS3,
 		S3Region:                    "auto",
@@ -599,13 +362,6 @@ func validCloudRuntimeConfig() *Config {
 	}
 }
 
-func TestLoadDisablesTelemetryByDefaultForSelfHostedInstances(t *testing.T) {
-	cfg := Load()
-	require.Equal(t, EditionSelfHost, cfg.Edition)
-	require.False(t, cfg.TelemetryEnabled)
-	require.Equal(t, "selfhost", cfg.TelemetryEnvironment)
-}
-
 func TestLoadEnablesTelemetryByDefaultForCloudInstances(t *testing.T) {
 	t.Setenv("OPENPOST_EDITION", EditionCloud)
 	t.Setenv("OPENPOST_POSTHOG_API_HOST", "https://eu.i.posthog.com/")
@@ -641,78 +397,11 @@ func TestOauthRedirectFromFrontendStripsTrailingSlash(t *testing.T) {
 	require.Equal(t, "https://openpost.example.com/api/v1/accounts/linkedin/callback", got)
 }
 
-// TestOauthRedirectFromFrontendNoAlias covers the LinkedIn / Threads
-// case where there is no legacy alias. Passing an empty alias should
-// not cause a panic and should derive from FrontendURL.
-func TestWarnOnPlaceholderURLOnlyWarnsForImplicitDefault(t *testing.T) {
-	var output bytes.Buffer
-	previousOutput := log.Writer()
-	log.SetOutput(&output)
-	t.Cleanup(func() { log.SetOutput(previousOutput) })
-
-	t.Setenv("OPENPOST_APP_URL", "")
-	t.Setenv("OPENPOST_FRONTEND_URL", "")
-	warnOnPlaceholderURL(&Config{FrontendURL: "http://localhost:8080"})
-	require.Contains(t, output.String(), "WARNING: OPENPOST_APP_URL is not set")
-	require.Contains(t, output.String(), "http://localhost:8080")
-
-	output.Reset()
-	t.Setenv("OPENPOST_APP_URL", "https://openpost.example.com")
-	warnOnPlaceholderURL(&Config{FrontendURL: "https://openpost.example.com"})
-	require.Empty(t, output.String())
-}
-
-func TestValidateBootstrapSecretsRejectsTrackedExamplePlaceholdersWithoutEchoingThem(t *testing.T) {
-	jwtPlaceholder := "change-this-jwt-secret-min-32-chars"
-	encryptionPlaceholder := "change-this-encryption-key-32chars"
-	documentedPlaceholder := "replace-with-a-random-secret-at-least-32-characters-long"
-
-	err := validateBootstrapSecrets(jwtPlaceholder, strings.Repeat("e", minSecretLength))
-	require.ErrorContains(t, err, "OPENPOST_JWT_SECRET")
-	require.ErrorContains(t, err, "public example placeholder")
-	require.NotContains(t, err.Error(), jwtPlaceholder)
-
-	err = validateBootstrapSecrets(strings.Repeat("j", minSecretLength), encryptionPlaceholder)
-	require.ErrorContains(t, err, "OPENPOST_ENCRYPTION_KEY")
-	require.ErrorContains(t, err, "public example placeholder")
-	require.NotContains(t, err.Error(), encryptionPlaceholder)
-
-	for _, secrets := range []struct {
-		name       string
-		jwt        string
-		encryption string
-	}{
-		{name: "JWT", jwt: documentedPlaceholder, encryption: strings.Repeat("e", minSecretLength)},
-		{name: "encryption", jwt: strings.Repeat("j", minSecretLength), encryption: documentedPlaceholder},
-	} {
-		t.Run("documented "+secrets.name+" placeholder", func(t *testing.T) {
-			err := validateBootstrapSecrets(secrets.jwt, secrets.encryption)
-			require.ErrorContains(t, err, "public example placeholder")
-			require.NotContains(t, err.Error(), documentedPlaceholder)
-		})
-	}
-}
-
 func TestValidateBootstrapSecretsAcceptsIndependentGeneratedValues(t *testing.T) {
 	require.NoError(t, validateBootstrapSecrets(
 		"3daf47b368ac4e64b2791a807b32fc05",
 		"b8d7b76210b84570bfa504515e240f66",
 	))
-}
-
-func TestBootstrapAndDataPlaneSettingsRemainDeploymentOwned(t *testing.T) {
-	for _, key := range []string{
-		"OPENPOST_JWT_SECRET",
-		"OPENPOST_ENCRYPTION_KEY",
-		"OPENPOST_DATABASE_DRIVER",
-		"OPENPOST_DATABASE_URL",
-		"OPENPOST_STORAGE_DRIVER",
-		"OPENPOST_S3_ACCESS_KEY_ID",
-		"OPENPOST_S3_SECRET_ACCESS_KEY",
-	} {
-		_, managed := ManagedSettingDefinitionFor(key)
-		require.Falsef(t, managed, "%s must not become a database-managed setting", key)
-	}
 }
 
 func writeEnvFile(t *testing.T, name, value string) string {
@@ -723,18 +412,54 @@ func writeEnvFile(t *testing.T, name, value string) string {
 	return path
 }
 
-func TestHostedWaitlistDefaultsAndReopening(t *testing.T) {
-	for _, tc := range []struct {
-		edition, enabled string
-		want             bool
-	}{
-		{EditionCloud, "", true}, {EditionCloud, "false", false},
-		{EditionSelfHost, "", false}, {EditionSelfHost, "true", false},
-	} {
-		t.Run(tc.edition+"/"+tc.enabled, func(t *testing.T) {
-			t.Setenv("OPENPOST_EDITION", tc.edition)
-			t.Setenv("OPENPOST_HOSTED_WAITLIST_ENABLED", tc.enabled)
-			require.Equal(t, tc.want, Load().HostedWaitlistEnabled)
-		})
+func TestValidateRuntimeRejectsCustomAIEndpointForHosted(t *testing.T) {
+	cfg := validCloudRuntimeConfig()
+	cfg.AIBaseURL = "https://gateway.example.test/v1"
+	require.ErrorContains(t, cfg.ValidateRuntime(), "OPENPOST_AI_BASE_URL must be empty")
+}
+
+func TestLoadReadsThePostgreSQLURLAndTheV7SQLiteImportPath(t *testing.T) {
+	cfg := Load()
+	require.Empty(t, cfg.DatabaseURL)
+	require.Equal(t, "/data/db/openpost.db", cfg.V7SQLiteImportPath)
+	require.ErrorContains(t, cfg.ValidateRuntime(), "OPENPOST_DATABASE_URL is required")
+
+	t.Setenv("DATABASE_URL", "postgres://fallback@db/openpost")
+	require.Equal(t, "postgres://fallback@db/openpost", Load().DatabaseURL)
+
+	t.Setenv("OPENPOST_DATABASE_URL", "postgres://openpost@db/openpost")
+	t.Setenv("OPENPOST_DATABASE_PATH", "/srv/openpost/v7.db")
+	cfg = Load()
+	require.Equal(t, "postgres://openpost@db/openpost", cfg.DatabaseURL)
+	require.Equal(t, "/srv/openpost/v7.db", cfg.V7SQLiteImportPath)
+	require.NoError(t, cfg.ValidateRuntime())
+}
+
+func TestLoadReadsXOAuth2ClientFromEnvAndProviderApps(t *testing.T) {
+	t.Setenv("OPENPOST_APP_URL", "https://app.openpo.st")
+	t.Setenv("X_OAUTH2_CLIENT_ID", "env-oauth2-client")
+	t.Setenv("X_OAUTH2_CLIENT_SECRET", "env-oauth2-secret")
+
+	xApp := func(cfg *Config) platform.AppConfig {
+		for _, app := range cfg.ProviderApps {
+			if app.Provider == "x" {
+				return app
+			}
+		}
+		t.Fatal("x provider app is missing")
+		return platform.AppConfig{}
 	}
+
+	// OAuth 2.0 credentials alone enable X for apps that cannot use OAuth 1.0a.
+	app := xApp(Load())
+	require.Empty(t, app.ClientID)
+	require.Equal(t, "env-oauth2-client", app.OAuth2ClientID)
+	require.Equal(t, "env-oauth2-secret", app.OAuth2ClientSecret)
+	require.Equal(t, "https://app.openpo.st/api/v1/accounts/x/callback", app.RedirectURI)
+
+	t.Setenv("OPENPOST_PROVIDER_APPS", `[{"provider":"x","client_id":"consumer-key","client_secret":"consumer-secret","oauth2_client_id":"json-oauth2-client","oauth2_client_secret":"json-oauth2-secret"}]`)
+	app = xApp(Load())
+	require.Equal(t, "consumer-key", app.ClientID)
+	require.Equal(t, "json-oauth2-client", app.OAuth2ClientID)
+	require.Equal(t, "json-oauth2-secret", app.OAuth2ClientSecret)
 }

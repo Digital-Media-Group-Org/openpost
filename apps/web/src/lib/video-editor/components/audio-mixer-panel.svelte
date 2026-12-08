@@ -1,17 +1,18 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
-	import { commandHistory } from '$lib/video-editor/timeline/commands/command-store.svelte';
-	import { captureSnapshot } from '$lib/video-editor/timeline/commands/snapshot.svelte';
-	import type { TimelineSnapshot } from '$lib/video-editor/timeline/commands/types';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
+	import { commandHistory } from '#lib/video-editor/timeline/commands/command-store.svelte.ts';
+	import { captureSnapshot } from '#lib/video-editor/timeline/commands/snapshot.svelte.ts';
+	import type { TimelineSnapshot } from '#lib/video-editor/timeline/commands/types.ts';
 	import {
 		activeMixerTrackIds,
 		readMixerMasterLevels,
 		readMixerTrackLevels,
 		setMixerMaster,
 		setMixerTrackPreviewGain
-	} from '$lib/video-editor/audio/audio-mixer';
+	} from '#lib/video-editor/audio/audio-mixer.ts';
 	import {
 		MIXER_MAX_DB,
 		MIXER_MIN_DB,
@@ -24,18 +25,22 @@
 		mixerFaderPercentToDb,
 		mixerGainToDb,
 		type MeterBallistics
-	} from '$lib/video-editor/audio/mixer-utils';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import { isTrackEffectivelyLocked } from '$lib/video-editor/timeline/utils/track-groups';
-	import AudioEqPanel from './audio-eq-panel.svelte';
-	import type { AudioEqSettings } from '$lib/video-editor/audio/types';
+	} from '#lib/video-editor/audio/mixer-utils.ts';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { isTrackEffectivelyLocked } from '#lib/video-editor/timeline/utils/track-groups.ts';
+	import { editorCommands } from '#lib/video-editor/commands/registry.ts';
+	import { defineEditorCommand } from '#lib/video-editor/commands/types.ts';
+	import type { AudioEqSettings } from '#lib/video-editor/audio/types.ts';
+	import { eqTargetsEqual } from '#lib/video-editor/audio/eq-target.ts';
+	import { eqWindow } from '#lib/video-editor/audio/eq-window.svelte.ts';
+	import { mediaPool } from '#lib/video-editor/media/pool.svelte.ts';
+	import type { TimelineItem } from '#lib/video-editor/project/types.ts';
 	import {
 		appendResolvedAudioEqSources,
 		isAudioEqStageActive
-	} from '$lib/video-editor/audio/audio-eq';
+	} from '#lib/video-editor/audio/audio-eq.ts';
 
 	type FaderTarget = { kind: 'track'; trackId: string } | { kind: 'master' };
-	type EqTarget = { kind: 'track'; trackId: string } | { kind: 'master' };
 	interface FaderGesture {
 		target: FaderTarget;
 		pointerId: number;
@@ -54,17 +59,38 @@
 	let faderAnimationFrame: number | null = null;
 	let meterAnimationFrame: number | null = null;
 	let lastMeterPaint = 0;
-	let eqTarget = $state<EqTarget | null>(null);
 	const meterStates = new Map<string, MeterBallistics>();
 
-	const audioTracks = $derived(
-		timelineStore.tracks.filter(
-			(track) =>
-				!track.isGroup &&
-				(track.kind === 'audio' ||
-					(track.kind === undefined &&
-						timelineStore.items.some((item) => item.trackId === track.id && item.type === 'audio')))
+	const companionKey = (item: TimelineItem) =>
+		`${item.mediaId}:${item.linkedGroupId}:${item.from}:${item.durationInFrames}`;
+	// Linked audio companions play a video's sound on their own track.
+	const companions = $derived(
+		new Set(
+			timelineStore.items
+				.filter((item) => item.type === 'audio' && item.linkedGroupId)
+				.map(companionKey)
 		)
+	);
+
+	/** A clip that plays sound on its own track. */
+	function carriesAudio(item: TimelineItem): boolean {
+		if (item.disabled) return false;
+		if (item.type === 'audio') return true;
+		if (item.type !== 'video' || item.audioDetached || !item.mediaId) return false;
+		if (item.linkedGroupId && companions.has(companionKey(item))) return false;
+		return mediaPool.get(item.mediaId)?.hasAudio !== false;
+	}
+
+	// Every track that carries audio gets a strip, so the voice in a video is mixable too.
+	const audioTracks = $derived(
+		timelineStore.tracks
+			.filter(
+				(track) =>
+					!track.isGroup &&
+					(track.kind === 'audio' ||
+						(timelineStore.itemsByTrackId.get(track.id) ?? []).some(carriesAudio))
+			)
+			.toSorted((left, right) => left.order - right.order)
 	);
 
 	function targetDb(target: FaderTarget): number {
@@ -85,6 +111,13 @@
 		const readout = root.querySelector<HTMLElement>(`[data-fader-readout="${key}"]`);
 		if (knob) knob.style.bottom = `${mixerDbToFaderPercent(db)}%`;
 		if (readout) readout.textContent = formatMixerDb(db);
+		// Pointer drags bypass Svelte's reactive aria bindings, so keep the
+		// slider semantics in sync manually like the keyboard path does.
+		const slider = knob?.parentElement;
+		if (slider?.getAttribute('role') === 'slider') {
+			slider.setAttribute('aria-valuenow', String(db));
+			slider.setAttribute('aria-valuetext', `${formatMixerDb(db)} dB`);
+		}
 	}
 
 	function previewFader(target: FaderTarget, startDb: number, db: number): void {
@@ -281,43 +314,12 @@
 		return appendResolvedAudioEqSources(undefined, settings).some(isAudioEqStageActive);
 	}
 
-	function updateTrackEq(trackId: string, settings: AudioEqSettings): void {
-		const track = timelineStore.tracks.find((candidate) => candidate.id === trackId);
-		if (!track || isTrackEffectivelyLocked(trackId, timelineStore.tracks)) return;
-		commandHistory.execute({ type: 'UPDATE_TRACK_EQ', payload: { trackId } }, () =>
-			timelineStore._setTracks(
-				timelineStore.tracks.map((candidate) =>
-					candidate.id === trackId ? { ...candidate, audioEq: { ...settings } } : candidate
-				)
-			)
-		);
+	function toggleEq(target: { kind: 'track'; trackId: string } | { kind: 'master' }): void {
+		eqWindow.toggle(target);
 	}
 
-	function updateMasterEq(settings: AudioEqSettings): void {
-		commandHistory.execute({ type: 'UPDATE_MASTER_EQ' }, () =>
-			timelineStore._setBusAudioEq(settings)
-		);
-	}
-
-	function eqTitle(target: EqTarget): string {
-		if (target.kind === 'master') {
-			return `${m.video_editor_mixer_master()} ${m.video_editor_audio_eq_title()}`;
-		}
-		const name = timelineStore.tracks.find((track) => track.id === target.trackId)?.name ?? '';
-		return `${name} ${m.video_editor_audio_eq_title()}`.trim();
-	}
-
-	function eqOwnerName(target: EqTarget): string {
-		if (target.kind === 'master') return m.video_editor_mixer_master();
-		return timelineStore.tracks.find((track) => track.id === target.trackId)?.name ?? '';
-	}
-
-	function toggleEq(target: EqTarget): void {
-		const sameTarget =
-			eqTarget?.kind === target.kind &&
-			(target.kind === 'master' ||
-				(eqTarget.kind === 'track' && eqTarget.trackId === target.trackId));
-		eqTarget = sameTarget ? null : target;
+	function eqOpen(target: { kind: 'track'; trackId: string } | { kind: 'master' }): boolean {
+		return eqTargetsEqual(eqWindow.target, target);
 	}
 
 	function paintMeter(key: string, state: MeterBallistics, now: number): void {
@@ -359,21 +361,25 @@
 		paintMeter('master', masterState, now);
 	}
 
-	function windowKeydown(event: KeyboardEvent): void {
-		if (event.key !== 'Escape') return;
-		if (eqTarget && !gesture) {
-			event.preventDefault();
-			eqTarget = null;
-			return;
+	// Escape cancels a fader drag wherever focus is (the EQ window owns its own Escape).
+	const cancelCommand = defineEditorCommand({
+		id: 'mixer.cancel',
+		label: m.common_cancel,
+		scope: 'timeline',
+		keys: ['escape'],
+		target: 'any',
+		enabled: () => gesture !== null || m.common_cancel(),
+		run: () => {
+			cancelFader();
+			return { ok: true };
 		}
-		if (!gesture) return;
-		event.preventDefault();
-		cancelFader();
-	}
+	});
 
 	onMount(() => {
+		const unregister = editorCommands.register([cancelCommand]);
 		setMixerMaster(timelineStore.masterVolumeDb, timelineStore.masterMuted);
 		meterAnimationFrame = requestAnimationFrame(meterFrame);
+		return unregister;
 	});
 
 	onDestroy(() => {
@@ -382,8 +388,6 @@
 	});
 </script>
 
-<svelte:window onkeydown={windowKeydown} />
-
 <section
 	bind:this={root}
 	class="relative h-full border-y border-[var(--video-editor-border)] bg-[var(--video-editor-panel)]"
@@ -391,10 +395,10 @@
 	data-audio-mixer
 >
 	<div class="flex h-full min-w-0 overflow-x-auto overscroll-x-contain px-2 py-2">
-		<div class="relative mr-1 w-6 shrink-0" aria-hidden="true">
+		<div class="relative me-1 w-6 shrink-0" aria-hidden="true">
 			{#each SCALE_MARKS as mark}
 				<span
-					class="absolute right-0 -translate-y-1/2 font-mono text-[8px] text-[var(--video-editor-muted)] tabular-nums"
+					class="absolute end-0 -translate-y-1/2 font-mono text-[8px] text-[var(--video-editor-muted)] tabular-nums"
 					style:bottom={`${mixerDbToFaderPercent(mark)}%`}>{mark}</span
 				>
 			{/each}
@@ -406,13 +410,22 @@
 			{@const locked = isTrackEffectivelyLocked(track.id, timelineStore.tracks)}
 			<div class="channel-strip" data-mixer-track={track.id}>
 				<div class="flex min-w-0 items-center gap-1">
-					<span class="min-w-0 flex-1 truncate text-[10px] font-medium" title={track.name}
-						>{track.name}</span
-					>
-					{#if locked}<ThemeIcon
-							role="lock"
-							class="size-3 shrink-0 text-[var(--video-editor-muted)]"
-						/>{/if}
+					<Tip label={track.name}>
+						{#snippet trigger(props)}
+							<span {...props} class="min-w-0 flex-1 truncate text-xs font-medium"
+								>{track.name}</span
+							>
+						{/snippet}
+					</Tip>
+					{#if locked}
+						<Tip label={m.video_editor_mixer_track_locked()}>
+							{#snippet trigger(props)}
+								<span {...props} class="inline-flex shrink-0">
+									<ThemeIcon role="lock" class="size-3 text-[var(--video-editor-muted)]" />
+								</span>
+							{/snippet}
+						</Tip>
+					{/if}
 				</div>
 				<div class="grid grid-cols-3 gap-1">
 					<button
@@ -441,8 +454,7 @@
 						type="button"
 						class="channel-button px-1"
 						data-active={eqIsActive(track.audioEq)}
-						aria-expanded={eqTarget?.kind === 'track' && eqTarget.trackId === track.id}
-						aria-controls="mixer-eq-panel"
+						aria-pressed={eqOpen({ kind: 'track', trackId: track.id })}
 						aria-label={`${m.video_editor_audio_eq_title()}: ${track.name}`}
 						disabled={locked}
 						onclick={() => toggleEq({ kind: 'track', trackId: track.id })}>EQ</button
@@ -487,18 +499,18 @@
 				</div>
 				<div class="flex items-center justify-center gap-1">
 					<span class="db-readout" data-fader-readout={track.id}>{formatMixerDb(db)}</span>
-					<span
-						class="clip-light"
-						data-meter-clip={track.id}
-						data-active="false"
-						title={m.video_editor_mixer_clipping()}
-					></span>
+					<Tip label={m.video_editor_mixer_clipping()}>
+						{#snippet trigger(props)}
+							<span {...props} class="clip-light" data-meter-clip={track.id} data-active="false"
+							></span>
+						{/snippet}
+					</Tip>
 				</div>
 			</div>
 		{/each}
 
 		<div class="channel-strip master-strip" data-mixer-master>
-			<div class="truncate text-[10px] font-semibold tracking-wide uppercase">
+			<div class="truncate text-xs font-semibold">
 				{m.video_editor_mixer_master()}
 			</div>
 			<div class="grid grid-cols-2 gap-1">
@@ -516,8 +528,7 @@
 					type="button"
 					class="channel-button px-1"
 					data-active={eqIsActive(timelineStore.busAudioEq)}
-					aria-expanded={eqTarget?.kind === 'master'}
-					aria-controls="mixer-eq-panel"
+					aria-pressed={eqOpen({ kind: 'master' })}
 					aria-label={`${m.video_editor_audio_eq_title()}: ${m.video_editor_mixer_master()}`}
 					onclick={() => toggleEq({ kind: 'master' })}>EQ</button
 				>
@@ -562,57 +573,14 @@
 				<span class="db-readout" data-fader-readout="master"
 					>{formatMixerDb(timelineStore.masterVolumeDb)}</span
 				>
-				<span
-					class="clip-light"
-					data-meter-clip="master"
-					data-active="false"
-					title={m.video_editor_mixer_clipping()}
-				></span>
+				<Tip label={m.video_editor_mixer_clipping()}>
+					{#snippet trigger(props)}
+						<span {...props} class="clip-light" data-meter-clip="master" data-active="false"></span>
+					{/snippet}
+				</Tip>
 			</div>
 		</div>
 	</div>
-
-	{#if eqTarget}
-		{@const target = eqTarget}
-		<aside
-			id="mixer-eq-panel"
-			class="absolute inset-y-0 right-0 z-20 w-full max-w-xs overflow-y-auto border-l border-[var(--video-editor-border)] bg-[var(--video-editor-panel)] p-2 shadow-2xl"
-			aria-label={eqTitle(target)}
-			data-mixer-eq-panel
-		>
-			<div class="mb-2 flex min-h-[25px] items-center justify-between gap-2">
-				<h3 class="truncate text-xs font-semibold text-[var(--video-editor-text)]">
-					{eqOwnerName(target)}
-				</h3>
-				<button
-					type="button"
-					class="grid size-6 shrink-0 place-items-center rounded-md border border-[var(--video-editor-border)] text-[var(--video-editor-muted)] hover:bg-[var(--video-editor-control-hover)] hover:text-[var(--video-editor-text)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] [@media(pointer:coarse)]:size-9"
-					aria-label={m.common_close()}
-					onclick={() => (eqTarget = null)}
-				>
-					<ThemeIcon role="close" class="size-4" />
-				</button>
-			</div>
-			{#if target.kind === 'master'}
-				<AudioEqPanel
-					settings={timelineStore.busAudioEq}
-					title={eqTitle(target)}
-					onsettingschange={updateMasterEq}
-					open
-				/>
-			{:else}
-				{@const eqTrack = timelineStore.tracks.find((track) => track.id === target.trackId)}
-				{#if eqTrack}
-					<AudioEqPanel
-						settings={eqTrack.audioEq}
-						title={eqTitle(target)}
-						onsettingschange={(settings) => updateTrackEq(eqTrack.id, settings)}
-						open
-					/>
-				{/if}
-			{/if}
-		</aside>
-	{/if}
 </section>
 
 <style>
@@ -687,7 +655,7 @@
 		border: 1px solid var(--video-editor-border);
 		border-radius: 0.2rem;
 		background: var(--video-editor-field-text);
-		box-shadow: 0 1px 3px rgb(0 0 0 / 0.45);
+		box-shadow: 0 1px 3px var(--video-editor-shadow);
 	}
 	.fader-knob::after {
 		position: absolute;
@@ -703,14 +671,19 @@
 		flex: 1;
 		overflow: hidden;
 		border-radius: 1px;
-		background: oklch(0.08 0.005 55);
+		background: var(--video-editor-meter-well);
 	}
 	.meter-fill {
 		position: absolute;
 		inset-inline: 0;
 		bottom: 0;
 		height: 0;
-		background: linear-gradient(to top, #22c55e 0 72%, #facc15 72% 88%, #ef4444 88%);
+		background: linear-gradient(
+			to top,
+			var(--video-editor-meter-low) 0 72%,
+			var(--video-editor-meter-mid) 72% 88%,
+			var(--video-editor-meter-high) 88%
+		);
 		mask-image: repeating-linear-gradient(to top, #000 0 3px, transparent 3px 4px);
 	}
 	.meter-peak {
@@ -718,7 +691,7 @@
 		inset-inline: 0;
 		bottom: 0;
 		height: 2px;
-		background: white;
+		background: var(--video-editor-meter-peak);
 	}
 	.db-readout {
 		min-width: 2.5rem;
@@ -732,11 +705,11 @@
 		width: 0.4rem;
 		height: 0.4rem;
 		border-radius: 999px;
-		background: oklch(0.45 0.04 25);
+		background: var(--video-editor-meter-clip-idle);
 	}
 	:global(.clip-light[data-active='true']) {
-		background: oklch(0.65 0.22 25);
-		box-shadow: 0 0 5px oklch(0.65 0.22 25);
+		background: var(--video-editor-meter-high);
+		box-shadow: 0 0 5px var(--video-editor-meter-high);
 	}
 	@media (pointer: coarse) {
 		.channel-button,

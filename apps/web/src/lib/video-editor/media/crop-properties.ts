@@ -1,5 +1,12 @@
-import { DEFAULT_PROJECT_HEIGHT, DEFAULT_PROJECT_WIDTH } from '$lib/video-editor/project/defaults';
-import type { CropSettings, KeyframeProperty, TimelineItem } from '$lib/video-editor/project/types';
+import {
+	DEFAULT_PROJECT_HEIGHT,
+	DEFAULT_PROJECT_WIDTH
+} from '#lib/video-editor/project/project-presets.ts';
+import type {
+	CropSettings,
+	KeyframeProperty,
+	TimelineItem
+} from '#lib/video-editor/project/types.ts';
 
 export type CropKeyframeProperty = Extract<
 	KeyframeProperty,
@@ -74,38 +81,6 @@ export function cropWithPropertyPixels(
 				...current,
 				softness: clampSigned01(pixels / cropSoftnessReferenceDimension(dimensions))
 			});
-	}
-}
-
-export function cropRatioValueToPixels(
-	item: TimelineItem,
-	property: CropKeyframeProperty,
-	ratio: number,
-	fallbackWidth?: number,
-	fallbackHeight?: number
-): number {
-	const dimensions = cropSourceDimensions(item, fallbackWidth, fallbackHeight);
-	const crop = cropWithRatioValue(item.crop, property, ratio);
-	return cropPropertyValuePixels(crop, property, dimensions);
-}
-
-function cropWithRatioValue(
-	crop: CropSettings | undefined,
-	property: CropKeyframeProperty,
-	value: number
-): CropSettings {
-	const current = normalizeCrop(crop);
-	switch (property) {
-		case 'cropLeft':
-			return { ...current, left: value };
-		case 'cropRight':
-			return { ...current, right: value };
-		case 'cropTop':
-			return { ...current, top: value };
-		case 'cropBottom':
-			return { ...current, bottom: value };
-		case 'cropSoftness':
-			return { ...current, softness: value };
 	}
 }
 

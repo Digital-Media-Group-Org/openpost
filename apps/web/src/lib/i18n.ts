@@ -1,4 +1,10 @@
-import { getLocale, isLocale, setLocale, type Locale } from '$lib/paraglide/runtime';
+import {
+	getLocale,
+	getTextDirection,
+	isLocale,
+	setLocale,
+	type Locale
+} from '#lib/paraglide/runtime.js';
 
 const LOCALE_CHANGED_EVENT = 'openpost:locale-changed';
 
@@ -7,12 +13,17 @@ export const localeLabels = {
 	es: 'Español',
 	fr: 'Français',
 	de: 'Deutsch',
+	it: 'Italiano',
+	pl: 'Polski',
+	sk: 'Slovenčina',
+	ru: 'Русский',
 	pt: 'Português',
 	'pt-BR': 'Português do Brasil',
 	tr: 'Türkçe',
 	ja: '日本語',
 	ko: '한국어',
-	zh: '简体中文'
+	zh: '简体中文',
+	ar: 'العربية'
 } satisfies Record<Locale, string>;
 
 export function getCurrentLocale(): Locale {
@@ -27,6 +38,14 @@ export function getLocaleTag(locale: Locale = getCurrentLocale()): string {
 			return 'fr-FR';
 		case 'de':
 			return 'de-DE';
+		case 'ru':
+			return 'ru-RU';
+		case 'it':
+			return 'it-IT';
+		case 'pl':
+			return 'pl-PL';
+		case 'sk':
+			return 'sk-SK';
 		case 'pt':
 			return 'pt-PT';
 		case 'pt-BR':
@@ -39,10 +58,24 @@ export function getLocaleTag(locale: Locale = getCurrentLocale()): string {
 			return 'ko-KR';
 		case 'zh':
 			return 'zh-CN';
+		case 'ar':
+			return 'ar-u-nu-latn';
 		case 'en':
 		default:
 			return 'en-US';
 	}
+}
+
+/** A 0..1 ratio as a whole percentage, with the sign and spacing the current locale uses. */
+export function formatPercent(ratio: number, locale: Locale = getCurrentLocale()): string {
+	return new Intl.NumberFormat(getLocaleTag(locale), {
+		style: 'percent',
+		maximumFractionDigits: 0
+	}).format(ratio);
+}
+
+export function getLocaleRegion(locale: Locale = getCurrentLocale()): string {
+	return new Intl.Locale(getLocaleTag(locale)).region ?? 'US';
 }
 
 function announceLocaleChange(locale: Locale) {
@@ -50,7 +83,14 @@ function announceLocaleChange(locale: Locale) {
 	window.dispatchEvent(new CustomEvent<Locale>(LOCALE_CHANGED_EVENT, { detail: locale }));
 }
 
+function applyDocumentLocale(locale: Locale) {
+	if (typeof document === 'undefined') return;
+	document.documentElement.lang = locale;
+	document.documentElement.dir = getTextDirection(locale);
+}
+
 export function switchLocale(locale: Locale, options?: { reload?: boolean }) {
+	applyDocumentLocale(locale);
 	const result = setLocale(locale, options);
 	if (result instanceof Promise) {
 		return result.then(() => announceLocaleChange(locale));

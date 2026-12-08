@@ -7,7 +7,7 @@ import type {
 	TransitionDirection
 } from '../project/types';
 import { getMaxTransitionDuration } from './transition-planner';
-import { transitionRegistry } from '../transitions';
+import { normalizeTransitionPresentation, transitionRegistry } from '../transitions';
 
 export const TRANSITION_DRAG_MIME = 'application/x-openpost-transition-v1';
 
@@ -23,7 +23,15 @@ export interface TransitionDropTarget {
 	edge: 'left' | 'right';
 	existingTransitionId?: string;
 	suggestedDurationInFrames: number;
+	/** Where the transition sits on the cut: 0.5 centered, 1 ending at it, 0 starting at it. */
+	alignment: number;
 }
+
+/**
+ * Centered first; a clip used to its last (or first) frame has no spare footage
+ * on that side, so the transition then sits wholly in the other clip.
+ */
+const ALIGNMENTS = [0.5, 1, 0] as const;
 
 let cachedTransitionDragData: TransitionDragData | null = null;
 
@@ -39,7 +47,7 @@ export function clearTransitionDragData(): void {
 	cachedTransitionDragData = null;
 }
 
-export function isTransitionClip(item: Pick<TimelineItem, 'type'>): boolean {
+function isTransitionClip(item: Pick<TimelineItem, 'type'>): boolean {
 	return item.type === 'video' || item.type === 'image' || item.type === 'composition';
 }
 
@@ -47,7 +55,8 @@ function touching(left: TimelineItem, right: TimelineItem): boolean {
 	return Math.abs(left.from + left.durationInFrames - right.from) <= 1;
 }
 
-function candidateForEdge(
+/** The clips meeting at one edge of `item` on its track, if any. */
+export function touchingTransitionPair(
 	item: TimelineItem,
 	edge: 'left' | 'right',
 	items: readonly TimelineItem[]
@@ -82,20 +91,27 @@ export function resolveTransitionDropTarget(params: {
 	if (!item || !isTransitionClip(item)) return null;
 	const track = tracks.find((candidate) => candidate.id === item.trackId);
 	if (!track || track.locked || track.kind === 'audio') return null;
-	const pair = candidateForEdge(item, edge, items);
+	const pair = touchingTransitionPair(item, edge, items);
 	if (!pair) return null;
 	const existing = transitions.find(
 		(transition) => transition.fromItemId === pair.from.id && transition.toItemId === pair.to.id
 	);
-	const definition = transitionRegistry.getDefinition(presentation);
+	const definition = transitionRegistry.getDefinition(
+		normalizeTransitionPresentation(presentation).presentation
+	);
 	if (!definition) return null;
-	const maximum = getMaxTransitionDuration(pair.from, pair.to, 0.5, fps);
-	if (maximum < definition.minDuration) return null;
+	const fit = ALIGNMENTS.map((alignment) => ({
+		alignment,
+		maximum: getMaxTransitionDuration(pair.from, pair.to, alignment, fps)
+	})).find((candidate) => candidate.maximum >= definition.minDuration);
+	if (!fit) return null;
+	const { alignment, maximum } = fit;
 	return {
 		fromItemId: pair.from.id,
 		toItemId: pair.to.id,
 		edge,
 		existingTransitionId: existing?.id,
+		alignment,
 		suggestedDurationInFrames: Math.min(
 			definition.maxDuration,
 			maximum,

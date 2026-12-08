@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { previewVideoFrame } from "./video-frame";
   import { previewEditing } from "./editing";
+  import { VideoPlayback } from "./video-playback.svelte";
+  import PreviewVideo from "./PreviewVideo.svelte";
   import ChevronLeft from "@lucide/svelte/icons/chevron-left";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Heart from "@lucide/svelte/icons/heart";
@@ -13,8 +14,11 @@
   import type { PreviewModel, PreviewPlatform } from "./model";
   import PreviewActions from "./PreviewActions.svelte";
   import PreviewAvatar from "./PreviewAvatar.svelte";
+  import RichText from "./RichText.svelte";
 
   const editing = previewEditing();
+  // Owned here so the player's progress line can follow it.
+  const playback = new VideoPlayback();
 
   interface Props {
     model: PreviewModel;
@@ -34,6 +38,7 @@
     Math.min(currentIndex, Math.max(0, media.length - 1)),
   );
   const activeMedia = $derived(media[safeIndex]);
+  const isPhoto = $derived(model.format === "photo");
   const handle = $derived(model.identity.handle.replace(/^@/u, ""));
   const caption = $derived(
     platform === "youtube"
@@ -65,20 +70,10 @@
 >
   <div class="vertical-media">
     {#if activeMedia?.kind === "video"}
-      {#key JSON.stringify([activeMedia.src, activeMedia.poster, activeMedia.previewFrameSeconds])}
-      <video
-        src={activeMedia.src}
-        poster={activeMedia.poster}
-        {@attach previewVideoFrame(activeMedia.previewFrameSeconds)}
-        aria-label={activeMedia.alt || "Video preview"}
-        muted
-        playsinline
-        preload="metadata"
-      ></video>
+      <!-- The id is part of the key so another slide behind the same source starts fresh. -->
+      {#key JSON.stringify([activeMedia.src, activeMedia.poster, activeMedia.previewFrameSeconds, activeMedia.id])}
+        <PreviewVideo item={activeMedia} mode="tap" {playback} />
       {/key}
-      <span class="center-play" aria-hidden="true"
-        ><Play fill="currentColor" /></span
-      >
     {:else if activeMedia}
       <img src={activeMedia.src} alt={activeMedia.alt || ""} />
     {:else}
@@ -97,6 +92,14 @@
 
   <div class="top-fade" aria-hidden="true"></div>
   <div class="bottom-fade" aria-hidden="true"></div>
+
+  {#if isPhoto && media.length > 1}
+    <div class="photo-dots" aria-hidden="true">
+      {#each media as item, index (item.id)}
+        <span class:active={index === safeIndex}></span>
+      {/each}
+    </div>
+  {/if}
 
   {#if isStory}
     <div class="story-progress" aria-hidden="true">
@@ -171,7 +174,7 @@
           <span>{platform === "youtube" ? "Subscribe" : "Follow"}</span>
         {/if}
       </div>
-      {#if platform === "youtube" && editing()?.title}<div class="editable-caption">{@render editing()!.title!(caption ?? "", segment)}</div>{:else if editing()?.text}<div class="editable-caption">{@render editing()!.text(segment)}</div>{:else}<p dir="auto">{caption || "Your caption will appear here."}</p>{/if}
+      {#if platform === "youtube" && editing()?.title}<div class="editable-caption">{@render editing()!.title!(caption ?? "", segment)}</div>{:else if editing()?.text}<div class="editable-caption">{@render editing()!.text(segment)}</div>{:else}<p dir="auto">{#if caption}<RichText text={caption} {platform} />{:else}Your caption will appear here.{/if}</p>{/if}
       <div class="audio-row">
         <Music2 aria-hidden="true" />
         <span
@@ -193,7 +196,11 @@
     </div>
   {/if}
 
-  <div class="player-progress" aria-hidden="true"><span></span></div>
+  {#if !isPhoto}
+    <div class="player-progress" aria-hidden="true">
+      <span style:width={activeMedia?.kind === "video" ? `${playback.progress * 100}%` : undefined}></span>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -214,7 +221,7 @@
 
   .vertical-media,
   .vertical-media img,
-  .vertical-media video,
+  .vertical-media :global(video),
   .empty-frame {
     position: absolute;
     inset: 0;
@@ -223,7 +230,7 @@
   }
 
   .vertical-media img,
-  .vertical-media video {
+  .vertical-media :global(video) {
     display: block;
     object-fit: cover;
   }
@@ -251,27 +258,6 @@
 
   .empty-frame span {
     font-size: 0.82rem;
-  }
-
-  .center-play {
-    position: absolute;
-    z-index: 1;
-    top: 50%;
-    left: 50%;
-    display: grid;
-    width: 4rem;
-    height: 4rem;
-    translate: -50% -50%;
-    place-items: center;
-    border-radius: 50%;
-    background: rgb(0 0 0 / 35%);
-    color: white;
-  }
-
-  .center-play :global(svg) {
-    width: 2rem;
-    height: 2rem;
-    margin-left: 0.2rem;
   }
 
   .top-fade,
@@ -534,6 +520,29 @@
     background: white;
   }
 
+  /* TikTok photo posts show one dot per slide at the bottom center
+     instead of the video progress bar. */
+  .photo-dots {
+    position: absolute;
+    z-index: 3;
+    bottom: 0.7rem;
+    left: 50%;
+    display: flex;
+    translate: -50% 0;
+    gap: 0.3rem;
+  }
+
+  .photo-dots span {
+    width: 0.3rem;
+    height: 0.3rem;
+    border-radius: 999px;
+    background: rgb(255 255 255 / 40%);
+  }
+
+  .photo-dots span.active {
+    background: white;
+  }
+
   .platform-youtube {
     --player-width: 23rem;
     border-radius: 0.75rem;
@@ -566,7 +575,7 @@
     }
   }
   .vertical-media img,
-  .vertical-media video {
+  .vertical-media :global(video) {
     object-fit: contain;
   }
   .story-heading strong,

@@ -1,6 +1,7 @@
 <script lang="ts">
 	/* oxlint-disable anti-slop/no-known-value-widening, anti-slop/require-safety-comment-for-type-assertion -- Typed EQ field descriptors build narrow patches from pointer and keyboard gestures. */
-	import { m } from '$lib/paraglide/messages';
+	import { m } from '#lib/paraglide/messages.js';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
 	import {
 		AUDIO_EQ_HIGH_CUT_FREQUENCY_HZ,
 		AUDIO_EQ_HIGH_CUT_MAX_FREQUENCY_HZ,
@@ -24,12 +25,13 @@
 		clampAudioEqGainDb,
 		resolveAudioEqSettings,
 		sampleAudioEqResponseCurve
-	} from '$lib/video-editor/audio/audio-eq';
-	import type { AudioEqSettings, ResolvedAudioEqSettings } from '$lib/video-editor/audio/types';
+	} from '#lib/video-editor/audio/audio-eq.ts';
+	import type { AudioEqSettings, ResolvedAudioEqSettings } from '#lib/video-editor/audio/types.ts';
 
 	let {
 		settings,
 		disabled = false,
+		class: className = 'h-44',
 		onbegin = () => {},
 		onlive,
 		oncommit,
@@ -37,6 +39,8 @@
 	}: {
 		settings: ResolvedAudioEqSettings;
 		disabled?: boolean;
+		/** Height of the graph (the window editor makes it taller). */
+		class?: string;
 		onbegin?: () => void;
 		onlive: (patch: Partial<AudioEqSettings>) => void;
 		oncommit: (patch: Partial<AudioEqSettings>) => void;
@@ -380,7 +384,7 @@
 
 <div
 	bind:this={root}
-	class={`relative h-44 w-full touch-none overflow-hidden rounded-md border border-white/10 bg-[oklch(0.18_0.01_50)] select-none ${disabled ? 'opacity-60' : 'cursor-move'}`}
+	class={`relative ${className} w-full touch-none overflow-hidden rounded-md border border-[var(--video-editor-border)] bg-[var(--video-editor-graph-bg)] select-none ${disabled ? 'opacity-60' : 'cursor-move'}`}
 	data-eq-curve-root
 	data-editor-protected="audio-eq-curve"
 	role="group"
@@ -389,13 +393,14 @@
 	onpointerup={finishDrag}
 	onpointercancel={cancelDrag}
 >
-	<span class="pointer-events-none absolute top-2 right-2 text-xs text-white/60"
+	<span
+		class="pointer-events-none absolute end-2 top-2 text-xs text-[var(--video-editor-ruler-text)]"
 		>{m.video_editor_audio_eq_gain()}</span
 	>
 	<svg
 		viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
 		preserveAspectRatio="none"
-		class="h-full w-full text-white"
+		class="h-full w-full text-[var(--video-editor-text)]"
 		role="img"
 		aria-label={m.video_editor_audio_eq_response()}
 	>
@@ -424,7 +429,7 @@
 		<path
 			d={responsePath}
 			fill="none"
-			stroke="oklch(0.72 0.14 45)"
+			style="stroke: var(--video-editor-curve)"
 			stroke-width="2"
 			vector-effect="non-scaling-stroke"
 		/>
@@ -432,13 +437,13 @@
 
 	{#each GRID_LEVELS_DB as level (level)}
 		<span
-			class="pointer-events-none absolute left-1.5 -translate-y-1/2 text-xs leading-none text-white/60 tabular-nums"
+			class="pointer-events-none absolute start-1.5 -translate-y-1/2 text-xs leading-none text-[var(--video-editor-ruler-text)] tabular-nums"
 			style={`top: ${(displayDbToY(level) / HEIGHT) * 100}%`}>{level}</span
 		>
 	{/each}
 	{#each LABEL_FREQUENCIES_HZ as frequencyHz (frequencyHz)}
 		<span
-			class="pointer-events-none absolute bottom-1 -translate-x-1/2 text-xs leading-none text-white/60 tabular-nums"
+			class="pointer-events-none absolute bottom-1 -translate-x-1/2 text-xs leading-none text-[var(--video-editor-ruler-text)] tabular-nums"
 			style={`left: ${(frequencyToX(frequencyHz) / WIDTH) * 100}%`}
 			>{formatFrequency(frequencyHz)}</span
 		>
@@ -446,22 +451,31 @@
 
 	{#if !disabled}
 		{#each handles.filter(enabled) as handle (handle.id)}
-			<button
-				type="button"
-				data-eq-band={handle.id}
-				class={`absolute flex size-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-black/60 bg-[oklch(0.72_0.14_45)] text-xs font-semibold text-black shadow-sm after:absolute after:-inset-3 after:content-[''] focus-visible:outline-2 focus-visible:outline-[oklch(0.78_0.14_45)] ${drag?.handleId === handle.id ? 'scale-110 bg-white' : ''}`}
-				style={`left: ${(frequencyToX(frequency(handle)) / WIDTH) * 100}%; top: ${((handle.kind === 'gain' ? gainToY(gain(handle)) : displayDbToY(NEUTRAL_GAIN_DB)) / HEIGHT) * 100}%`}
-				aria-label={`${handle.label} ${m.video_editor_audio_eq_response()}`}
-				title={`${handle.label}: ${gain(handle) >= 0 ? '+' : ''}${gain(handle).toFixed(1)} dB @ ${formatFrequency(frequency(handle))} Hz`}
-				onpointerdown={(event) => startDrag(handle, event)}
-				onkeydown={(event) => handleKeydown(handle, event)}
-				ondblclick={() => resetHandle(handle)}
+			<Tip
+				label={`${handle.label}: ${gain(handle) >= 0 ? '+' : ''}${gain(handle).toFixed(1)} dB @ ${formatFrequency(frequency(handle))} Hz`}
+				side="top"
 			>
-				{handle.number}
-			</button>
+				{#snippet trigger(props)}
+					<button
+						{...props}
+						type="button"
+						data-eq-band={handle.id}
+						class={`absolute flex size-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--video-editor-keyframe-outline)] bg-[var(--video-editor-keyframe)] text-xs font-semibold text-[var(--video-editor-accent-text)] shadow-sm after:absolute after:-inset-3 after:content-[''] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-accent-strong)] ${drag?.handleId === handle.id ? 'scale-110 bg-[var(--video-editor-keyframe-selected)]' : ''}`}
+						style={`left: ${(frequencyToX(frequency(handle)) / WIDTH) * 100}%; top: ${((handle.kind === 'gain' ? gainToY(gain(handle)) : displayDbToY(NEUTRAL_GAIN_DB)) / HEIGHT) * 100}%`}
+						aria-label={`${handle.label} ${m.video_editor_audio_eq_response()}`}
+						onpointerdown={(event) => startDrag(handle, event)}
+						onkeydown={(event) => handleKeydown(handle, event)}
+						ondblclick={() => resetHandle(handle)}
+					>
+						{handle.number}
+					</button>
+				{/snippet}
+			</Tip>
 		{/each}
 	{:else}
-		<div class="pointer-events-none absolute inset-x-0 top-2 text-center text-xs text-white/45">
+		<div
+			class="pointer-events-none absolute inset-x-0 top-2 text-center text-xs text-[var(--video-editor-ruler-text)]"
+		>
 			{m.video_editor_property_mixed()}
 		</div>
 	{/if}

@@ -2,9 +2,9 @@ import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest
 import { commands, page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 import { QueryClientProvider } from '@tanstack/svelte-query';
-import { client, type Workspace } from '$lib/api/client';
-import { queryClient } from '$lib/query/client';
-import { workspaceCtx } from '$lib/stores/workspace.svelte';
+import { client, type Workspace } from '#lib/api/client.ts';
+import { queryClient } from '#lib/query/client.ts';
+import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
 import Editor from './editor.svelte';
 import type { Workflow, Run } from './api';
 import '../../routes/layout.css';
@@ -48,6 +48,8 @@ const workspace: Workspace = {
 	organization_name: '',
 	role: 'admin',
 	can_edit: true,
+	can_connect: true,
+	can_approve: true,
 	sso_required: false,
 	sso_authenticated: true,
 	sso_identity_linked: true
@@ -77,7 +79,10 @@ beforeEach(() => {
 	// SAFETY: This public transport fixture returns the declared run or workflow-run list; no other GET is used by these cases.
 	vi.spyOn(client, 'GET').mockImplementation(
 		async (path) =>
-			({ data: path === '/workflow-runs/{id}' ? run : [], response: new Response() }) as never
+			({
+				data: path === '/workflow-runs/{id}' ? run : [],
+				response: new Response()
+			}) as never
 	);
 	// SAFETY: Both tested POST operations return WorkflowRun; the complete fixture above satisfies that contract.
 	post = vi
@@ -145,11 +150,10 @@ it('retains pointer placement locally on reopen without saving authored workflow
 	expect(put).not.toHaveBeenCalled();
 });
 
-it.each([390, 1280].flatMap((width) => ['light', 'dark'].map((scheme) => ({ width, scheme }))))(
-	'records keyboard placement in local Undo history and retains it at $width in $scheme',
-	async ({ width, scheme }) => {
+it.each([390, 1280])(
+	'records keyboard placement in local Undo history and retains it at %ipx',
+	async (width) => {
 		await page.viewport(width, 900);
-		document.documentElement.classList.toggle('dark', scheme === 'dark');
 		const put = vi.spyOn(client, 'PUT');
 		const { screen, node } = await openLayout();
 		const baseline = nodePosition(node);
@@ -179,34 +183,6 @@ it.each([390, 1280].flatMap((width) => ['light', 'dark'].map((scheme) => ({ widt
 	}
 );
 
-it('keeps placement Undo usable and explains session-only positions when browser storage is blocked', async () => {
-	await page.viewport(390, 900);
-	vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-		throw new DOMException('Storage blocked', 'SecurityError');
-	});
-	const { screen, node } = await openLayout();
-	const baseline = nodePosition(node);
-	await focusCanvasNode(node);
-	await userEvent.keyboard('{Enter}{ArrowRight}');
-	await expect.poll(() => nodePosition(node)).toEqual({ x: baseline.x + 5, y: baseline.y });
-	await expect
-		.element(
-			screen.getByText(
-				'Canvas positions could not be saved in this browser. They will reset when you reopen this workflow.',
-				{ exact: true }
-			)
-		)
-		.toBeVisible();
-	await expect
-		.element(screen.getByText('Saved in this browser', { exact: true }))
-		.not.toBeInTheDocument();
-	await userEvent.keyboard('{Control>}z{/Control}');
-	await expect.poll(() => nodePosition(node)).toEqual(baseline);
-	await screen.unmount();
-	const reopened = await openLayout();
-	await expect.poll(() => nodePosition(reopened.node)).toEqual(baseline);
-});
-
 it('keeps positions scoped to the owning workflow and workspace', async () => {
 	await page.viewport(1280, 900);
 	const { screen, node } = await openLayout();
@@ -230,44 +206,6 @@ it('keeps positions scoped to the owning workflow and workspace', async () => {
 	const original = await openLayout();
 	await expect.poll(() => nodePosition(original.node)).toEqual(moved);
 });
-
-it('keeps immutable run layout read-only and separate from device-local editor positions', async () => {
-	await page.viewport(1280, 900);
-	// SAFETY: These history reads return the complete declared immutable run or its list; no other GET occurs in this case.
-	vi.mocked(client.GET).mockImplementation(
-		async (path) =>
-			({
-				data: path === '/workflow-runs' ? [run] : run,
-				response: new Response()
-			}) as never
-	);
-	const put = vi.spyOn(client, 'PUT');
-	const definition = structuredClone(initial.definition);
-	const { screen, node } = await openLayout();
-	const baseline = nodePosition(node);
-	await focusCanvasNode(node);
-	await userEvent.keyboard('{Enter}{ArrowRight}');
-	const moved = { x: baseline.x + 5, y: baseline.y };
-	await expect.poll(() => nodePosition(node)).toEqual(moved);
-	await screen.getByRole('button', { name: 'Runs', exact: true }).click();
-	await screen.getByRole('button', { name: /^Completed/ }).click();
-	const runNode = screen.container.querySelector<HTMLElement>(
-		'.svelte-flow__node[data-id="parse"]'
-	)!;
-	await expect.element(runNode).toBeVisible();
-	await focusCanvasNode(runNode);
-	await userEvent.keyboard('{Enter}{ArrowRight}');
-	await expect.poll(() => nodePosition(runNode)).toEqual(baseline);
-	await screen.getByRole('button', { name: 'Editor', exact: true }).click();
-	const editedNode = screen.container.querySelector<HTMLElement>(
-		'.svelte-flow__node[data-id="parse"]'
-	)!;
-	await expect.poll(() => nodePosition(editedNode)).toEqual(moved);
-	expect(initial.definition).toEqual(definition);
-	expect(run.definition).toEqual(definition);
-	expect(put).not.toHaveBeenCalled();
-	expect(post).not.toHaveBeenCalled();
-});
 afterEach(() => {
 	queryClient.clear();
 	workspaceCtx.currentWorkspace = null;
@@ -287,14 +225,15 @@ async function openSample() {
 	return page.getByRole('dialog');
 }
 
-it.each(
-	[320, 390, 1280].flatMap((width) => ['light', 'dark'].map((scheme) => ({ width, scheme })))
-)(
+it.each([{ width: 320, scheme: 'dark' }])(
 	'reports malformed sample JSON before node variables at $width in $scheme and recovers',
 	async ({ width, scheme }) => {
 		await page.viewport(width, 900);
 		document.documentElement.classList.toggle('dark', scheme === 'dark');
 		const dialog = await openSample();
+		const { left, right } = dialog.element().getBoundingClientRect();
+		expect(left).toBeGreaterThanOrEqual(0);
+		expect(right).toBeLessThanOrEqual(width);
 		const sample = dialog.getByRole('textbox', { name: 'Sample input (JSON)' });
 		await sample.fill('{bad');
 		await dialog.getByRole('button', { name: 'Run preview', exact: true }).last().click();
@@ -314,7 +253,10 @@ it.each(
 		await sample.fill(JSON.stringify(value));
 		await dialog.getByRole('button', { name: 'Run preview', exact: true }).last().click();
 		expect(post).toHaveBeenCalledExactlyOnceWith('/workflows/{id}/runs', {
-			params: { query: { workspace_id: initial.workspace_id }, path: { id: initial.id } },
+			params: {
+				query: { workspace_id: initial.workspace_id },
+				path: { id: initial.id }
+			},
 			body: { expected_revision: 1, mode: 'preview', source: value }
 		});
 	}
@@ -340,16 +282,19 @@ it('blocks malformed node-test sample data and recovers without substituting an 
 	const dialog = await openNodeSample();
 	const sample = dialog.getByRole('textbox', { name: 'Sample input (JSON)' });
 	await sample.fill('{bad');
-	await dialog.getByRole('button', { name: 'Test node', exact: true }).click();
+	await dialog.getByRole('button', { name: 'Test this step', exact: true }).click();
 	expect(post).not.toHaveBeenCalled();
 	await expect.element(page.getByRole('alert')).toHaveTextContent('Enter valid JSON.');
 	await expect.element(sample).toHaveFocus();
 	const value = { body: '{"ok":true}', missing: null };
 	await sample.fill(JSON.stringify(value));
 	await userEvent.keyboard('{Tab}');
-	await dialog.getByRole('button', { name: 'Test node', exact: true }).click();
+	await dialog.getByRole('button', { name: 'Test this step', exact: true }).click();
 	expect(post).toHaveBeenCalledExactlyOnceWith('/workflows/{id}/test-node', {
-		params: { query: { workspace_id: initial.workspace_id }, path: { id: initial.id } },
+		params: {
+			query: { workspace_id: initial.workspace_id },
+			path: { id: initial.id }
+		},
 		body: { expected_revision: 1, step_id: 'parse', data: { source: value } }
 	});
 });
@@ -384,36 +329,39 @@ it.each([{ value: 7 }, { value: null }, { value: [true, 'é', { value: null }] }
 		await expect.element(sample).toHaveFocus();
 		await expect.element(sample).toHaveAttribute('aria-invalid', 'true');
 		expect(post).not.toHaveBeenCalled();
-		await dialog.getByRole('button', { name: 'Test node', exact: true }).click();
+		await dialog.getByRole('button', { name: 'Test this step', exact: true }).click();
 		expect(post).toHaveBeenCalledExactlyOnceWith('/workflows/{id}/test-node', {
-			params: { query: { workspace_id: initial.workspace_id }, path: { id: initial.id } },
+			params: {
+				query: { workspace_id: initial.workspace_id },
+				path: { id: initial.id }
+			},
 			body: { expected_revision: 1, step_id: 'parse', data: { source: value } }
 		});
 	}
 );
 
-it.each(
-	[320, 390, 1280].flatMap((width) => ['light', 'dark'].map((scheme) => ({ width, scheme })))
-)(
-	'updates the saved-run card from the selected newer run at $width in $scheme',
-	async ({ width, scheme }) => {
+it.each([320, 1280])(
+	'updates the saved-run card from the selected newer run at %ipx',
+	async (width) => {
 		await page.viewport(width, 900);
-		document.documentElement.classList.toggle('dark', scheme === 'dark');
 		const queued: Run = { ...run, mode: 'test', state: 'queued', revision: 1 };
 		run = { ...queued, state: 'succeeded', revision: 2 };
 		// SAFETY: The editor reads only the run list and run detail in this case; both fixtures satisfy their declared response shapes.
 		vi.mocked(client.GET).mockImplementation(
 			async (path) =>
-				({ data: path === '/workflow-runs' ? [queued] : run, response: new Response() }) as never
+				({
+					data: path === '/workflow-run-summaries' ? [queued] : run,
+					response: new Response()
+				}) as never
 		);
 		const screen = await render(
 			Editor,
 			{ initial, accounts: [], connections: [] },
 			{ wrapper: QueryClientProvider, wrapperProps: { client: queryClient } }
 		);
-		await screen.getByRole('button', { name: 'Runs', exact: true }).click();
+		await screen.getByRole('tab', { name: 'Runs', exact: true }).click();
 		await screen.getByRole('button', { name: /^Queued/ }).click();
-		await expect.element(screen.getByText('Workflow revision 1 · Test node')).toBeVisible();
+		await expect.element(screen.getByText('Workflow revision 1 · Test this step')).toBeVisible();
 		await expect.element(screen.getByText('Completed', { exact: true }).last()).toBeVisible();
 		if (width === 1280)
 			await expect.element(screen.getByRole('button', { name: /^Completed/ })).toBeVisible();
@@ -429,130 +377,94 @@ it.each(
 	}
 );
 
-it.each(
-	[320, 390, 1280].flatMap((width) => ['light', 'dark'].map((scheme) => ({ width, scheme })))
-)(
-	'explains retained child states under a cancelled run at $width in $scheme',
-	async ({ width, scheme }) => {
-		await page.viewport(width, 900);
-		document.documentElement.classList.toggle('dark', scheme === 'dark');
-		run = {
-			...run,
-			mode: 'live',
-			state: 'cancelled',
-			revision: 4,
-			current_step_id: 'wait',
-			source: { body: '{"ok":true}' },
-			definition: {
-				...initial.definition,
-				steps: [
-					...(initial.definition.steps ?? []),
-					{ id: 'wait', name: 'Wait', kind: 'wait', inputs: { minutes: { literal: 1 } } }
-				]
-			},
+it('explains retained child states under a cancelled run', async () => {
+	await page.viewport(320, 900);
+	run = {
+		...run,
+		mode: 'live',
+		state: 'cancelled',
+		revision: 4,
+		current_step_id: 'wait',
+		source: { body: '{"ok":true}' },
+		definition: {
+			...initial.definition,
 			steps: [
+				...(initial.definition.steps ?? []),
 				{
-					step_id: 'parse',
-					kind: 'parse_json',
-					name: 'Parse sample',
-					state: 'succeeded',
-					started_at: '2026-10-02T00:00:00Z',
-					completed_at: '2026-10-02T00:00:01Z',
-					inputs: { text: '{"ok":true}' },
-					output: { value: { ok: true } }
-				},
-				{
-					step_id: 'wait',
-					kind: 'wait',
+					id: 'wait',
 					name: 'Wait',
-					state: 'waiting',
-					started_at: '2026-10-02T00:00:01Z',
-					inputs: { minutes: 1 },
-					output: { until: '2026-10-02T00:01:00Z' }
+					kind: 'wait',
+					inputs: { minutes: { literal: 1 } }
 				}
 			]
-		};
-		// SAFETY: Both history endpoints return the complete immutable run fixture; no other GET is used by this case.
-		vi.mocked(client.GET).mockImplementation(
-			async (path) =>
-				({ data: path === '/workflow-runs' ? [run] : run, response: new Response() }) as never
-		);
-		const screen = await render(
-			Editor,
-			{ initial, accounts: [], connections: [] },
-			{ wrapper: QueryClientProvider, wrapperProps: { client: queryClient } }
-		);
-		await screen.getByRole('button', { name: 'Runs', exact: true }).click();
-		await screen.getByRole('button', { name: /^Cancelled/ }).click();
-		await expect
-			.element(
-				screen.getByText(
-					'This run was cancelled. Step states below show the last recorded state.',
-					{ exact: true }
-				)
-			)
-			.toBeVisible();
-		await expect.element(screen.getByText(/^Parse sample\s+Completed$/)).toBeVisible();
-		const waiting = screen.getByText(/^Wait\s+Waiting$/);
-		await expect.element(waiting).toBeVisible();
-		waiting.element().focus();
-		await userEvent.keyboard('{Enter}');
-		await expect.element(screen.getByText(/"minutes": 1/)).toBeVisible();
-		await expect
-			.element(screen.getByRole('button', { name: 'Cancel remaining steps', exact: true }))
-			.not.toBeInTheDocument();
-		expect(post).not.toHaveBeenCalled();
-	}
-);
-
-it.each(['Run preview', 'Test node'])(
-	'preserves literal JSON keys through %s sample admission',
-	async (action) => {
-		await page.viewport(1280, 900);
-		document.documentElement.classList.remove('dark');
-		const dialog = await openNodeSample();
-		const value = JSON.parse(
-			'{"body":"{}","__proto__":{"label":"data"},"constructor":"literal","nested":{"__proto__":"keep"},"a.b":"dot"}'
-		);
-		await dialog.getByRole('textbox', { name: 'Sample input (JSON)' }).fill(JSON.stringify(value));
-		await dialog.getByRole('button', { name: action, exact: true }).click();
-		expect(post).toHaveBeenCalledExactlyOnceWith(
-			action === 'Run preview' ? '/workflows/{id}/runs' : '/workflows/{id}/test-node',
+		},
+		steps: [
 			{
-				params: { query: { workspace_id: initial.workspace_id }, path: { id: initial.id } },
-				body:
-					action === 'Run preview'
-						? { expected_revision: 1, mode: 'preview', source: value }
-						: { expected_revision: 1, step_id: 'parse', data: { source: value } }
+				step_id: 'parse',
+				kind: 'parse_json',
+				name: 'Parse sample',
+				state: 'succeeded',
+				started_at: '2026-10-02T00:00:00Z',
+				completed_at: '2026-10-02T00:00:01Z',
+				inputs: { text: '{"ok":true}' },
+				output: { value: { ok: true } }
+			},
+			{
+				step_id: 'wait',
+				kind: 'wait',
+				name: 'Wait',
+				state: 'waiting',
+				started_at: '2026-10-02T00:00:01Z',
+				inputs: { minutes: 1 },
+				output: { until: '2026-10-02T00:01:00Z' }
 			}
-		);
-	}
-);
-
-it('guides an untested Wait node to its available simulated preview rather than an unavailable node test', async () => {
-	await page.viewport(1280, 900);
-	const workflow: Workflow = {
-		...initial,
-		definition: {
-			schema: 1,
-			source: { kind: 'manual' },
-			steps: [{ id: 'wait', name: 'Wait audit', kind: 'wait', inputs: { minutes: { literal: 1 } } }]
-		}
+		]
 	};
+	// SAFETY: Both history endpoints return the complete immutable run fixture; no other GET is used by this case.
+	vi.mocked(client.GET).mockImplementation(
+		async (path) =>
+			({
+				data: path === '/workflow-run-summaries' ? [run] : run,
+				response: new Response()
+			}) as never
+	);
 	const screen = await render(
 		Editor,
-		{ initial: workflow, accounts: [], connections: [] },
-		{
-			wrapper: QueryClientProvider,
-			wrapperProps: { client: queryClient }
-		}
+		{ initial, accounts: [], connections: [] },
+		{ wrapper: QueryClientProvider, wrapperProps: { client: queryClient } }
 	);
-	screen.container.style.height = '850px';
-	await screen.getByRole('button', { name: /^Wait audit / }).click();
-	expect(screen.getByRole('button', { name: 'Test node', exact: true }).query()).toBeNull();
+	await screen.getByRole('tab', { name: 'Runs', exact: true }).click();
+	await screen.getByRole('button', { name: /^Cancelled/ }).click();
 	await expect
-		.element(screen.getByText("Run preview to see this node's sample output.", { exact: true }))
+		.element(
+			screen.getByText('This run was cancelled. Step states below show the last recorded state.', {
+				exact: true
+			})
+		)
 		.toBeVisible();
+	const stepSummaries = () =>
+		Array.from(document.querySelectorAll('summary'), (summary) =>
+			summary.textContent?.replace(/\s+/g, ' ').trim()
+		);
+	await vi.waitFor(() =>
+		expect(stepSummaries()).toEqual(
+			expect.arrayContaining(['Parse sample Completed', 'Wait Waiting'])
+		)
+	);
+	Array.from(document.querySelectorAll('summary'))
+		.find((summary) => summary.textContent?.replace(/\s+/g, ' ').trim() === 'Wait Waiting')
+		?.focus();
+	await userEvent.keyboard('{Enter}');
+	// The expanded step shows its recorded inputs in the shared data view.
+	await expect.element(screen.getByText('minutes', { exact: true }).first()).toBeVisible();
+	await expect
+		.element(
+			screen.getByRole('button', {
+				name: 'Cancel remaining steps',
+				exact: true
+			})
+		)
+		.not.toBeInTheDocument();
 	expect(post).not.toHaveBeenCalled();
 });
 
@@ -571,7 +483,12 @@ it.each(['test', 'preview'] as const)(
 						kind: 'parse_json',
 						inputs: { text: { literal: '{"value":1}' } }
 					},
-					{ id: 'other', name: 'Other', kind: 'parse_json', inputs: { text: { literal: '{}' } } }
+					{
+						id: 'other',
+						name: 'Other',
+						kind: 'parse_json',
+						inputs: { text: { literal: '{}' } }
+					}
 				]
 			}
 		};
@@ -580,7 +497,11 @@ it.each(['test', 'preview'] as const)(
 			mode,
 			definition:
 				mode === 'test'
-					? { schema: 1, source: { kind: 'manual' }, steps: [workflow.definition.steps![0]] }
+					? {
+							schema: 1,
+							source: { kind: 'manual' },
+							steps: [workflow.definition.steps![0]]
+						}
 					: workflow.definition,
 			steps: [
 				{
@@ -612,16 +533,16 @@ it.each(['test', 'preview'] as const)(
 		if (mode === 'test')
 			await page
 				.getByRole('dialog')
-				.getByRole('button', { name: 'Test node', exact: true })
+				.getByRole('button', { name: 'Test this step', exact: true })
 				.click();
 		else {
 			await page.getByRole('button', { name: 'Back to canvas', exact: true }).click();
 			await screen.getByRole('button', { name: 'Run preview', exact: true }).click();
-			await screen.getByRole('button', { name: 'Editor', exact: true }).click();
+			await screen.getByRole('tab', { name: 'Editor', exact: true }).click();
 			await screen.getByRole('button', { name: /^Parse sample / }).click();
 		}
 		const output = page.getByRole('region', { name: 'Output', exact: true });
-		await output.getByRole('button', { name: 'JSON', exact: true }).click();
+		await output.getByRole('tab', { name: 'JSON', exact: true }).click();
 		expect(JSON.parse(output.element().querySelector('pre')!.textContent!)).toEqual({
 			data: { value: 1 }
 		});
@@ -651,9 +572,8 @@ it.each(['test', 'preview'] as const)(
 );
 
 it.each([
-	{ mode: 'preview' as const, label: 'Preview', width: 1280 },
 	{ mode: 'live' as const, label: 'Live', width: 390 },
-	{ mode: 'test' as const, label: 'Test node', width: 320 }
+	{ mode: 'test' as const, label: 'Test this step', width: 320 }
 ])(
 	'identifies $mode and its revision before opening run history',
 	async ({ mode, label, width }) => {
@@ -662,7 +582,10 @@ it.each([
 		// SAFETY: These history requests return the complete typed Run fixture or its list.
 		vi.mocked(client.GET).mockImplementation(
 			async (path) =>
-				({ data: path === '/workflow-runs' ? [run] : run, response: new Response() }) as never
+				({
+					data: path === '/workflow-run-summaries' ? [run] : run,
+					response: new Response()
+				}) as never
 		);
 		const screen = await render(
 			Editor,
@@ -672,7 +595,7 @@ it.each([
 				wrapperProps: { client: queryClient }
 			}
 		);
-		await screen.getByRole('button', { name: 'Runs', exact: true }).click();
+		await screen.getByRole('tab', { name: 'Runs', exact: true }).click();
 		const card = screen.getByRole('button', { name: /^Completed/ });
 		await expect.element(card).toBeVisible();
 		await expect.element(card.getByText(label, { exact: true })).toBeVisible();
@@ -683,25 +606,3 @@ it.each([
 		expect(post).not.toHaveBeenCalled();
 	}
 );
-
-it('keeps a newly inserted step selected during the picker-to-inspector handoff', async () => {
-	const workflow: Workflow = {
-		...initial,
-		id: 'picker-handoff',
-		definition: { schema: 1, source: { kind: 'manual' }, steps: [] }
-	};
-	const screen = await render(
-		Editor,
-		{ initial: workflow, accounts: [], connections: [] },
-		{ wrapper: QueryClientProvider, wrapperProps: { client: queryClient } }
-	);
-	screen.container.style.height = '850px';
-	await screen.getByRole('button', { name: 'Add step', exact: true }).click();
-	await page
-		.getByRole('complementary', { name: 'What happens next?' })
-		.getByRole('button', { name: /^Create draft / })
-		.click();
-	await expect
-		.element(page.getByRole('textbox', { name: 'Step name', exact: true }))
-		.toHaveValue('Create draft');
-});

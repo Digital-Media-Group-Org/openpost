@@ -1,5 +1,7 @@
 import { browserExtensions } from "./extensions.js";
 export { browserExtensions } from "./extensions.js";
+import { counterPlatforms } from "./counter-platforms.js";
+export { counterPlatforms } from "./counter-platforms.js";
 import { previewTools } from "./preview-tools.js";
 export { previewTools } from "./preview-tools.js";
 import { marketingGuides } from "./guides.js";
@@ -28,20 +30,22 @@ export function docsPath(pathname = "/") {
   return `${docsBasePath}${normalized}`;
 }
 
+function trimRoute(pathname) {
+  const path = pathname.split(/[?#]/u, 1)[0];
+  let start = 0;
+  let end = path.length;
+  while (path[start] === "/") start++;
+  while (end > start && path[end - 1] === "/") end--;
+  return path.slice(start, end);
+}
+
 export function docsSocialImageKey(route) {
   const routeWithoutBase = route?.startsWith(`${docsBasePath}/`)
     ? route.slice(docsBasePath.length)
     : route === docsBasePath
       ? "/"
       : route;
-  const normalized =
-    !routeWithoutBase || routeWithoutBase === "/"
-      ? "/"
-      : `/${routeWithoutBase
-          .split("?")[0]
-          .split("#")[0]
-          .replace(/^\/+|\/+$/g, "")}`;
-  return normalized === "/" ? "home" : normalized.slice(1).replaceAll("/", "--");
+  return trimRoute(routeWithoutBase ?? "").replaceAll("/", "--") || "home";
 }
 
 export function docsSocialImageUrlForRoute(route) {
@@ -71,6 +75,7 @@ const platformNames = [
   ["googlebusiness", "Google Business"],
   ["telegram", "Telegram"],
   ["discord", "Discord"],
+  ["devnull", "dev/null"],
 ];
 
 const toolPages = [
@@ -94,7 +99,7 @@ const toolPages = [
     slug: "multi-platform-character-counter",
     name: "Multi-platform character counter",
     title: "Free social media character counter - OpenPost",
-    description: `Check one draft against the limits and counting rules for ${platformNames.length} social networks.`,
+    description: `Check one draft against the limits and counting rules for ${counterPlatforms.length} social networks.`,
   },
   {
     slug: "post-preview-generator",
@@ -406,11 +411,14 @@ export function marketingPrerenderEntries(section) {
 const marketingByPath = new Map(marketingSocialEntries.map((entry) => [entry.path, entry]));
 
 export function normalizeMarketingPath(pathname) {
-  if (!pathname || pathname === "/") return "/";
-  return `/${pathname
-    .split("?")[0]
-    .split("#")[0]
-    .replace(/^\/+|\/+$/g, "")}`;
+  return `/${trimRoute(pathname ?? "")}`;
+}
+
+// Only catalogue-owned public paths are safe analytics dimensions. Unknown
+// paths can contain user data and must never be forwarded to analytics.
+export function marketingTelemetryPath(pathname) {
+  const path = normalizeMarketingPath(pathname);
+  return marketingByPath.has(path) ? path : "/unknown";
 }
 
 export function canonicalMarketingUrl(pathname) {
@@ -475,7 +483,8 @@ export function docsDescriptionForPage(page) {
       "Configure OpenPost storage, databases, URLs, providers, updates, and production settings.",
     Operations:
       "Operate OpenPost with clear health checks, logs, backups, upgrades, and recovery steps.",
-    "Self-hosting": "Run OpenPost as one Go service with SQLite and local media by default.",
+    "Self-hosting":
+      "Run OpenPost as one container with PostgreSQL included and local media by default.",
     "CLI guide": "Use OpenPost from a terminal, script, scheduled job, or CI workflow.",
     "MCP guide": "Connect AI tools to OpenPost without sharing social account credentials.",
     "Developer docs":
@@ -516,3 +525,16 @@ export const docsSocialEntries = Object.freeze(
     agentCorpus: entry.agentCorpus,
   })),
 );
+
+const documentationRoutes = new Set(docsSocialEntries.map((entry) => entry.route));
+
+export function documentationTelemetryPath(pathname) {
+  const path = normalizeMarketingPath(pathname);
+  const route =
+    path === docsBasePath
+      ? "/"
+      : path.startsWith(`${docsBasePath}/`)
+        ? path.slice(docsBasePath.length)
+        : path;
+  return documentationRoutes.has(route) ? docsPath(route) : `${docsBasePath}/unknown`;
+}

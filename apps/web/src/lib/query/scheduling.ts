@@ -5,8 +5,8 @@ import type {
 	SchedulingQueryAPI,
 	SchedulingPublication
 } from '@openpost/query-catalog';
-import { client } from '$lib/api/client';
-import { m } from '$lib/paraglide/messages';
+import { client } from '#lib/api/client.ts';
+import { m } from '#lib/paraglide/messages.js';
 import { queryGET } from './transport';
 
 type QueryTransport = Pick<typeof client, 'GET'>;
@@ -66,6 +66,18 @@ export function createSchedulingQueryAPI(transport: QueryTransport): SchedulingQ
 					});
 					return { ...result, data: result.error ? undefined : (result.data ?? []) };
 				}
+			});
+			return data;
+		},
+		async getNextPostingSlot(workspaceId, signal) {
+			const { data } = await queryGET({
+				signal,
+				fallback: m.compose_next_free_slot_failed(),
+				request: (requestSignal) =>
+					transport.GET('/posting-schedules/next-slot', {
+						params: { query: { workspace_id: workspaceId } },
+						signal: requestSignal
+					})
 			});
 			return data;
 		},

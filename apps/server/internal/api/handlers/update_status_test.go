@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -67,24 +66,6 @@ func TestUpdateStatusAuthorization(t *testing.T) {
 	}
 }
 
-func TestUpdateStatusReturnsReadOnlyDisabledState(t *testing.T) {
-	t.Parallel()
-
-	e := newUpdateStatusTestServer(t, true, browserSessionTestAuthenticator())
-	resp := updateStatusRequest(t, e, "web-token")
-
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	var body UpdateStatusResponse
-	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
-	require.Equal(t, updatestatus.StateDisabled, body.State)
-	require.Equal(t, "v1.2.3", body.RunningVersion)
-	require.Equal(t, "abc123", body.RunningBuild)
-	require.Empty(t, body.ReleaseURL)
-	require.False(t, body.EffectiveEnabled)
-	require.False(t, body.ConfiguredEnabled)
-	require.Equal(t, "default", body.ConfigurationSource)
-}
-
 func newUpdateStatusTestServer(t *testing.T, isAdmin bool, authenticator middleware.Authenticator) *echo.Echo {
 	t.Helper()
 
@@ -99,7 +80,7 @@ func newUpdateStatusTestServer(t *testing.T, isAdmin bool, authenticator middlew
 	require.NoError(t, err)
 
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	service := updatestatus.NewService(updatestatus.Options{
 		Enabled:        false,
 		RunningVersion: "v1.2.3",

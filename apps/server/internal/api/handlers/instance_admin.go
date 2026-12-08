@@ -21,6 +21,7 @@ import (
 	"github.com/openpost/backend/internal/services/auth"
 	"github.com/openpost/backend/internal/services/billing"
 	"github.com/openpost/backend/internal/services/sessions"
+	"github.com/openpost/backend/internal/textsearch"
 	"github.com/uptrace/bun"
 )
 
@@ -261,9 +262,9 @@ func (h *InstanceAdminHandler) getOverview(ctx context.Context, _ *struct{}) (*G
 	}
 
 	return &GetInstanceOverviewOutput{Body: InstanceOverviewResponse{
-		TotalUsers:            totalUsers,
+		TotalUsers:            int(totalUsers),
 		NewUsersLast30Days:    len(registrationTimes),
-		TotalWorkspaces:       totalWorkspaces,
+		TotalWorkspaces:       int(totalWorkspaces),
 		PublishedLast30Days:   len(publicationTimes),
 		UserRegistrationTrend: instanceDailyMetrics(start, registrationTimes),
 		PublicationTrend:      instanceDailyMetrics(start, publicationTimes),
@@ -303,8 +304,8 @@ func (h *InstanceAdminHandler) listUsers(ctx context.Context, input *ListInstanc
 	if err := query.
 		OrderExpr(orderExpr+" "+direction).
 		OrderExpr("instance_user.id ASC").
-		Limit(input.PerPage).
-		Offset((input.Page-1)*input.PerPage).
+		Limit(int64(input.PerPage)).
+		Offset(int64((input.Page-1)*input.PerPage)).
 		Scan(ctx, &rows); err != nil {
 		return nil, huma.Error500InternalServerError("failed to list users")
 	}
@@ -342,10 +343,10 @@ func (h *InstanceAdminHandler) listUsers(ctx context.Context, input *ListInstanc
 
 	totalPages := 0
 	if total > 0 {
-		totalPages = (total + input.PerPage - 1) / input.PerPage
+		totalPages = int((total + int64(input.PerPage) - 1) / int64(input.PerPage))
 	}
 	return &ListInstanceUsersOutput{Body: InstanceUserPage{
-		Users: users, Total: total, Page: input.Page, PerPage: input.PerPage, TotalPages: totalPages,
+		Users: users, Total: int(total), Page: input.Page, PerPage: input.PerPage, TotalPages: totalPages,
 	}}, nil
 }
 
@@ -420,20 +421,18 @@ func applyInstanceUserSearch(query *bun.SelectQuery, search string) *bun.SelectQ
 	if search == "" {
 		return query
 	}
-	escaped := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").
-		Replace(strings.ToLower(search))
-	pattern := "%" + escaped + "%"
+	pattern := textsearch.ContainsPattern(search)
 	return query.WhereGroup(" AND ", func(group *bun.SelectQuery) *bun.SelectQuery {
 		return group.
-			Where("LOWER(instance_user.email) LIKE ? ESCAPE '!'", pattern).
-			WhereOr("LOWER(instance_user.display_name) LIKE ? ESCAPE '!'", pattern)
+			Where(textsearch.Contains("instance_user.email"), pattern).
+			WhereOr(textsearch.Contains("instance_user.display_name"), pattern)
 	})
 }
 
 func instanceUserOrder(field, direction string) (string, string) {
 	expressions := map[string]string{
 		"created_at":        "instance_user.created_at",
-		"email":             "LOWER(instance_user.email)",
+		"email":             "instance_user.email",
 		"display_name":      "COALESCE(NULLIF(LOWER(instance_user.display_name), ''), LOWER(instance_user.email))",
 		"last_active_at":    "COALESCE((SELECT MAX(session.last_used_at) FROM user_sessions AS session WHERE session.user_id = instance_user.id), instance_user.created_at)",
 		"workspace_count":   "(SELECT COUNT(*) FROM workspace_members AS member WHERE member.user_id = instance_user.id AND member.status = 'active')",

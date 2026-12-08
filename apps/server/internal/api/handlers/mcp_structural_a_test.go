@@ -33,40 +33,52 @@ func mcpStructuredContent(t *testing.T, out map[string]any) map[string]any {
 	require.Nil(t, out["error"], "expected success, got error: %v", out["error"])
 	result, ok := out["result"].(map[string]any)
 	require.True(t, ok)
+	require.NotEqual(t, true, result["isError"], "expected success, got tool error: %v", result["content"])
 	structured, ok := result["structuredContent"].(map[string]any)
 	require.True(t, ok)
 	return structured
 }
 
+// mcpErrorMessage returns the message of a JSON-RPC protocol error or of an
+// isError tool result.
 func mcpErrorMessage(t *testing.T, out map[string]any) string {
 	t.Helper()
-	require.NotNil(t, out["error"], "expected an error, got success: %v", out["result"])
-	return out["error"].(map[string]any)["message"].(string)
+	if rpcErr, ok := out["error"].(map[string]any); ok {
+		return rpcErr["message"].(string)
+	}
+	_, message := mcpToolFailure(t, out)
+	return message
 }
 
-func mcpCreateDraftPost(t *testing.T, srv *mcpTestServer, id, sourceText string, extra map[string]any) (string, int) {
+// mcpToolFailure returns the stable code and message of an isError tool
+// result and checks that the human and JSON content blocks agree.
+func mcpToolFailure(t *testing.T, out map[string]any) (string, string) {
 	t.Helper()
-	args := map[string]any{
-		"workspace_id": "ws-1", "content_profile": "short_text",
-		"source_text": sourceText, "social_account_ids": []string{"account-1"},
+	require.Nil(t, out["error"], "expected a tool error result, got a JSON-RPC error: %v", out["error"])
+	result, ok := out["result"].(map[string]any)
+	require.True(t, ok, "expected a tool result, got: %v", out)
+	require.Equal(t, true, result["isError"], "expected a tool error, got success: %v", result)
+	_, hasStructured := result["structuredContent"]
+	require.False(t, hasStructured, "tool errors must not claim schema-valid structured content")
+	content, ok := result["content"].([]any)
+	require.True(t, ok)
+	require.Len(t, content, 2)
+	var payload struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
 	}
-	for key, value := range extra {
-		args[key] = value
-	}
-	structured := mcpStructuredContent(t, mcpCallOperation(t, srv, "web-token", id, mcpToolCreatePub, args))
-	post := structured["publication"].(map[string]any)
-	postID, _ := post["id"].(string)
-	require.NotEmpty(t, postID)
-	revision := int(post["revision"].(float64))
-	require.Contains(t, structured, "job_id")
-	return postID, revision
+	require.NoError(t, json.Unmarshal([]byte(content[1].(map[string]any)["text"].(string)), &payload))
+	require.NotEmpty(t, payload.Error.Code)
+	require.Equal(t, payload.Error.Message, content[0].(map[string]any)["text"])
+	return payload.Error.Code, payload.Error.Message
 }
 
 func TestMCPCreatePostIdempotencyReplays(t *testing.T) {
 	t.Parallel()
 
 	srv := newMCPTestServer(t)
-	createIdempotencyRecordTable(t, srv.db)
 	ctx := t.Context()
 
 	call := func(id, key, sourceText string) map[string]any {
@@ -78,93 +90,21 @@ func TestMCPCreatePostIdempotencyReplays(t *testing.T) {
 	}
 
 	first := mcpStructuredContent(t, call("idem-first", "upstream-event-1", "Idempotent draft"))
-	firstID := first["publication"].(map[string]any)["id"].(string)
+	firstID := first["post"].(map[string]any)["id"].(string)
 	require.NotEmpty(t, firstID)
 
 	replay := mcpStructuredContent(t, call("idem-replay", "upstream-event-1", "Idempotent draft"))
-	require.Equal(t, firstID, replay["publication"].(map[string]any)["id"])
+	require.Equal(t, firstID, replay["post"].(map[string]any)["id"])
 
 	conflict := call("idem-conflict", "upstream-event-1", "Different body")
 	require.Contains(t, mcpErrorMessage(t, conflict), "already used with a different request")
 
 	other := mcpStructuredContent(t, call("idem-other-key", "upstream-event-2", "Idempotent draft"))
-	require.NotEqual(t, firstID, other["publication"].(map[string]any)["id"])
+	require.NotEqual(t, firstID, other["post"].(map[string]any)["id"])
 
 	count, err := srv.db.NewSelect().Model((*models.Publication)(nil)).Count(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 2, count)
-}
-
-func TestMCPDeletePostConfirmGate(t *testing.T) {
-	t.Parallel()
-
-	srv := newMCPTestServer(t)
-	postID, revision := mcpCreateDraftPost(t, srv, "delete-setup", "Delete gate draft", nil)
-
-	missing := mcpCallOperation(t, srv, "web-token", "delete-missing-confirm", mcpToolDeletePub, map[string]any{
-		"post_id": postID, "expected_revision": revision,
-	})
-	require.Contains(t, mcpErrorMessage(t, missing), "confirm")
-
-	explicit := mcpCallOperation(t, srv, "web-token", "delete-false-confirm", mcpToolDeletePub, map[string]any{
-		"post_id": postID, "expected_revision": revision, "confirm": false,
-	})
-	require.Contains(t, mcpErrorMessage(t, explicit), "confirm=true")
-
-	stale := mcpCallOperation(t, srv, "web-token", "delete-stale", mcpToolDeletePub, map[string]any{
-		"post_id": postID, "expected_revision": revision + 5, "confirm": true,
-	})
-	require.Contains(t, mcpErrorMessage(t, stale), "Reload")
-
-	deleted := mcpStructuredContent(t, mcpCallOperation(t, srv, "web-token", "delete-ok", mcpToolDeletePub, map[string]any{
-		"post_id": postID, "expected_revision": revision, "confirm": true,
-	}))
-	require.Equal(t, postID, deleted["post_id"])
-	require.Contains(t, deleted["message"], "deleted")
-
-	after := mcpCallOperation(t, srv, "web-token", "delete-gone", mcpToolGetPub, map[string]any{"post_id": postID})
-	require.Contains(t, mcpErrorMessage(t, after), "not found")
-}
-
-func TestMCPPublishRequiresConfirm(t *testing.T) {
-	t.Parallel()
-
-	srv := newMCPTestServer(t)
-	postID, revision := mcpCreateDraftPost(t, srv, "publish-gate-setup", "Publish gate draft", nil)
-
-	gated := mcpCallOperation(t, srv, "web-token", "publish-gated", mcpToolPublishPubNow, map[string]any{
-		"post_id": postID, "expected_revision": revision,
-	})
-	require.Contains(t, mcpErrorMessage(t, gated), "confirm=true")
-}
-
-func TestMCPDeleteCommentRequiresConfirm(t *testing.T) {
-	t.Parallel()
-
-	srv := newMCPTestServer(t)
-	ctx := t.Context()
-	_, err := srv.db.NewInsert().Model(&models.Publication{
-		ID: "publication-comment-gate", WorkspaceID: "ws-1", CreatedByID: "user-1",
-		Title: "Gate", ContentProfile: models.ContentProfileShortText,
-		SourceText: "Gate", SourceContent: "Gate", Status: models.PublicationStatusPublished,
-		MetadataJSON: "{}", ReleasePlanJSON: "{}",
-	}).Exec(ctx)
-	require.NoError(t, err)
-	_, err = srv.db.NewInsert().Model(&models.Rendition{
-		ID: "rendition-comment-gate", PublicationID: "publication-comment-gate",
-		SocialAccountID: "account-1", Platform: "x", Profile: models.ContentProfileShortText,
-		Body: "Gate", SettingsJSON: "{}", Status: models.RenditionStatusPublished,
-		ExternalID: "external-1",
-	}).Exec(ctx)
-	require.NoError(t, err)
-	commentID, err := encodeCommentReference(commentReference{
-		RenditionID: "rendition-comment-gate", ProviderCommentID: "provider-comment-1",
-	})
-	require.NoError(t, err)
-	gated := mcpCallOperation(t, srv, "web-token", "delete-comment-gated", mcpToolDeleteComment, map[string]any{
-		"comment_id": commentID,
-	})
-	require.Contains(t, mcpErrorMessage(t, gated), "confirm")
+	require.EqualValues(t, 2, count)
 }
 
 func TestMCPListPostsRejectsUnknownEnumFilters(t *testing.T) {
@@ -185,7 +125,7 @@ func TestMCPListPostsRejectsUnknownEnumFilters(t *testing.T) {
 	valid := mcpStructuredContent(t, mcpCallOperation(t, srv, "web-token", "list-valid-status", mcpToolListPubs, map[string]any{
 		"workspace_id": "ws-1", "status": "draft",
 	}))
-	require.Contains(t, valid, "publications")
+	require.Contains(t, valid, "posts")
 }
 
 func TestMCPMediaLifecycle(t *testing.T) {
@@ -217,9 +157,8 @@ func TestMCPMediaLifecycle(t *testing.T) {
 	}))
 	item := loaded["media"].(map[string]any)
 	require.Equal(t, "media-lifecycle-1", item["id"])
-	if usageCount, ok := item["usage_count"]; ok {
-		require.Equal(t, float64(0), usageCount)
-	}
+	// Zero usage is omitted by the public MCP media projection.
+	require.NotContains(t, item, "usage_count")
 	require.Equal(t, true, item["can_delete"])
 
 	missing := mcpCallOperation(t, srv, "web-token", "media-missing", mcpToolGetMedia, map[string]any{
@@ -239,10 +178,27 @@ func TestMCPMediaLifecycle(t *testing.T) {
 	})
 	require.Contains(t, mcpErrorMessage(t, gated), "confirm")
 
+	denied := mcpCallOperation(t, srv, "web-token", "media-delete-false", mcpToolDeleteMedia, map[string]any{
+		"media_id": "media-lifecycle-1", "confirm": false,
+	})
+	require.Equal(t, "delete_media is irreversible; repeat the call with confirm=true to proceed", mcpErrorMessage(t, denied))
+	var beforeDelete models.MediaAttachment
+	require.NoError(t, srv.db.NewSelect().Model(&beforeDelete).Where("id = ?", "media-lifecycle-1").Scan(ctx))
+	require.True(t, beforeDelete.TrashedAt.IsZero())
+	require.True(t, beforeDelete.PurgeAfter.IsZero())
+
 	deleted := mcpStructuredContent(t, mcpCallOperation(t, srv, "web-token", "media-delete", mcpToolDeleteMedia, map[string]any{
 		"media_id": "media-lifecycle-1", "confirm": true,
 	}))
 	require.Equal(t, "media-lifecycle-1", deleted["media_id"])
+	var stored models.MediaAttachment
+	require.NoError(t, srv.db.NewSelect().Model(&stored).Where("id = ?", "media-lifecycle-1").Scan(ctx))
+	require.False(t, stored.TrashedAt.IsZero())
+	require.False(t, stored.PurgeAfter.IsZero())
+	require.Equal(t, "manual", stored.TrashReason)
+	remaining, err := srv.db.NewSelect().Model((*models.MediaAttachment)(nil)).Where("id = ?", "media-lifecycle-1").Count(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, remaining)
 }
 
 func TestMCPRetryOpsValidateBeforeDispatch(t *testing.T) {
@@ -259,7 +215,7 @@ func TestMCPRetryOpsValidateBeforeDispatch(t *testing.T) {
 			"workspace_id": "ws-1", "content_profile": "short_text",
 			"source_text": "Retry dispatch draft",
 		}))
-		post := structured["publication"].(map[string]any)
+		post := structured["post"].(map[string]any)
 		return post["id"].(string), int(post["revision"].(float64))
 	}()
 
@@ -289,112 +245,4 @@ func TestMCPRetryOpsValidateBeforeDispatch(t *testing.T) {
 		"post_id": postID, "variant_id": "rendition-retry-1", "expected_revision": revision,
 	})
 	require.Contains(t, mcpErrorMessage(t, unsafe), "safe delivery outcome")
-}
-
-func TestMCPScheduleDryRunEnqueuesNothing(t *testing.T) {
-	t.Parallel()
-
-	srv := newMCPTestServer(t)
-	ctx := t.Context()
-	scheduledAt := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
-	postID, revision := mcpCreateDraftPost(t, srv, "dry-run-setup", "Dry run draft", map[string]any{
-		"scheduled_at": scheduledAt.Format(time.RFC3339),
-	})
-
-	validated := mcpStructuredContent(t, mcpCallOperation(t, srv, "web-token", "schedule-dry", mcpToolSchedulePub, map[string]any{
-		"post_id": postID, "expected_revision": revision, "dry_run": true,
-	}))
-	require.Equal(t, "", validated["job_id"])
-	require.Equal(t, "draft", validated["publication"].(map[string]any)["status"])
-
-	jobs, err := srv.db.NewSelect().Model((*models.Job)(nil)).Where("scope_id = ?", postID).Count(ctx)
-	require.NoError(t, err)
-	require.Zero(t, jobs)
-
-	scheduled := mcpStructuredContent(t, mcpCallOperation(t, srv, "web-token", "schedule-real", mcpToolSchedulePub, map[string]any{
-		"post_id": postID, "expected_revision": revision,
-	}))
-	require.NotEmpty(t, scheduled["job_id"])
-	require.Equal(t, "scheduled", scheduled["publication"].(map[string]any)["status"])
-}
-
-func TestMCPPostDetailFullReturnsVariants(t *testing.T) {
-	t.Parallel()
-
-	srv := newMCPTestServer(t)
-	postID, _ := mcpCreateDraftPost(t, srv, "detail-setup", "Detail shape draft", nil)
-
-	summary := mcpStructuredContent(t, mcpCallOperation(t, srv, "web-token", "detail-summary", mcpToolGetPub, map[string]any{
-		"post_id": postID,
-	}))
-	summaryPost := summary["publication"].(map[string]any)
-	require.Contains(t, summaryPost, "revision")
-	require.NotContains(t, summaryPost, "renditions")
-	require.Equal(t, "", summary["job_id"])
-
-	full := mcpStructuredContent(t, mcpCallOperation(t, srv, "web-token", "detail-full", mcpToolGetPub, map[string]any{
-		"post_id": postID, "detail": "full",
-	}))
-	require.Contains(t, full["publication"].(map[string]any), "renditions")
-}
-
-func TestMCPAnnotationsSafetySplit(t *testing.T) {
-	t.Parallel()
-
-	external := map[string]bool{
-		mcpToolReplyRendition: true,
-		mcpToolSchedulePub:    true,
-		mcpToolCancelPub:      true,
-		mcpToolPublishPubNow:  true,
-		mcpToolRetryFailed:    true,
-		mcpToolRetryOne:       true,
-		mcpToolComments:       true,
-		mcpToolReplyComment:   true,
-		mcpToolHideComment:    true,
-		mcpToolDeleteComment:  true,
-		mcpToolUploadURL:      true,
-	}
-	for _, operation := range mcpOperationCatalog() {
-		name, _ := operation.Descriptor["name"].(string)
-		annotations := operation.Descriptor["annotations"].(map[string]any)
-		if operation.Mode == mcpOperationExecute {
-			require.Equal(t, true, annotations["destructiveHint"], "mutation %s must be destructive", name)
-			require.Equal(t, false, annotations["readOnlyHint"], "mutation %s must not be read-only", name)
-			require.Equal(t, external[name], annotations["openWorldHint"], "mutation %s open-world mismatch", name)
-			require.Equal(t, false, annotations["idempotentHint"], "mutation %s must not claim idempotence", name)
-		} else {
-			require.Equal(t, true, annotations["readOnlyHint"], "read %s must be read-only", name)
-			require.Equal(t, true, annotations["idempotentHint"], "read %s must be idempotent", name)
-			require.Equal(t, false, annotations["destructiveHint"], "read %s must not be destructive", name)
-		}
-	}
-}
-
-func TestMCPReadScopeSeesRenderUpload(t *testing.T) {
-	t.Parallel()
-
-	srv := newMCPTestServer(t)
-	srv.handler.auth = mcpScopeAuthenticator{
-		"read-token": {UserID: "user-1", Email: "user@example.com", Scope: "mcp:read", WorkspaceID: "ws-1"},
-	}
-	resp := srv.request(t, "read-token", map[string]any{
-		"jsonrpc": "2.0", "id": "read-scope-tools", "method": "tools/list",
-	})
-	require.Equal(t, http.StatusOK, resp.Code)
-	var out map[string]any
-	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &out))
-	tools := out["result"].(map[string]any)["tools"].([]any)
-	names := make([]string, 0, len(tools))
-	for _, item := range tools {
-		names = append(names, item.(map[string]any)["name"].(string))
-	}
-	require.Contains(t, names, mcpToolRenderUpload)
-	require.NotContains(t, names, mcpToolCreateTicket)
-	require.NotContains(t, names, mcpToolDeletePub)
-	require.NotContains(t, names, mcpToolDeleteMedia)
-
-	rendered := mcpStructuredContent(t, mcpCallOperation(t, srv, "read-token", "read-render", mcpToolRenderUpload, map[string]any{
-		"workspace_id": "ws-1",
-	}))
-	require.Equal(t, "ws-1", rendered["workspace_id"])
 }

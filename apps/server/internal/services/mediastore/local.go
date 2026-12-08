@@ -2,11 +2,13 @@ package mediastore
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,6 +21,12 @@ type BlobStorage interface {
 	Delete(context.Context, string) error
 	GetURL(id string) string
 	Open(context.Context, string) (io.ReadCloser, error)
+}
+
+// SeekableBlobStorage opens objects that can answer HTTP byte ranges. Browsers
+// need ranges to seek, and Safari does not play video without them.
+type SeekableBlobStorage interface {
+	OpenSeeker(context.Context, string) (io.ReadSeekCloser, error)
 }
 
 // RangeBlobStorage is an optional extension for provider resumable uploads.
@@ -37,8 +45,10 @@ type ReadinessStorage interface {
 type Config struct {
 	Driver string
 
-	LocalPath string
-	BaseURL   string
+	// LocalSnapshotMu coordinates local writes and deletions with instance backups.
+	LocalSnapshotMu *sync.RWMutex
+	LocalPath       string
+	BaseURL         string
 
 	S3 S3Config
 }
@@ -49,7 +59,9 @@ func New(ctx context.Context, cfg Config) (BlobStorage, error) {
 		if err := os.MkdirAll(filepath.Clean(cfg.LocalPath), 0755); err != nil {
 			return nil, err
 		}
-		return NewLocalStorage(cfg.LocalPath, cfg.BaseURL), nil
+		storage := NewLocalStorage(cfg.LocalPath, cfg.BaseURL)
+		storage.snapshotMu = cfg.LocalSnapshotMu
+		return storage, nil
 	case "s3":
 		return NewS3Storage(ctx, cfg.S3)
 	default:
@@ -58,8 +70,9 @@ func New(ctx context.Context, cfg Config) (BlobStorage, error) {
 }
 
 type LocalStorage struct {
-	baseDir string
-	baseURL string
+	snapshotMu *sync.RWMutex
+	baseDir    string
+	baseURL    string
 }
 
 func NewLocalStorage(baseDir string, baseURL string) *LocalStorage {
@@ -74,23 +87,39 @@ func (s *LocalStorage) Driver() string {
 }
 
 func (s *LocalStorage) Save(ctx context.Context, id string, reader io.Reader) (string, error) {
+	if s.snapshotMu != nil {
+		s.snapshotMu.RLock()
+		defer s.snapshotMu.RUnlock()
+	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	path, err := s.resolvePath(id)
+	key, err := localStorageKey(id)
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return "", err
-	}
-
-	outFile, err := os.CreateTemp(filepath.Dir(path), ".openpost-upload-*")
+	baseDir, err := filepath.Abs(s.baseDir)
 	if err != nil {
 		return "", err
 	}
-	temporaryPath := outFile.Name()
-	defer os.Remove(temporaryPath)
+	if err := os.MkdirAll(baseDir, 0755); err != nil {
+		return "", err
+	}
+	root, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	dir := filepath.Dir(key)
+	if err := root.MkdirAll(dir, 0755); err != nil {
+		return "", err
+	}
+	temporaryKey := filepath.Join(dir, ".openpost-upload-"+rand.Text())
+	outFile, err := root.OpenFile(temporaryKey, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Remove(temporaryKey) }()
 
 	if _, err := io.Copy(outFile, contextReader{ctx: ctx, reader: reader}); err != nil {
 		_ = outFile.Close()
@@ -107,11 +136,11 @@ func (s *LocalStorage) Save(ctx context.Context, id string, reader io.Reader) (s
 	if err := outFile.Close(); err != nil {
 		return "", err
 	}
-	if err := os.Rename(temporaryPath, path); err != nil {
+	if err := root.Rename(temporaryKey, key); err != nil {
 		return "", err
 	}
 
-	return path, nil
+	return filepath.Join(baseDir, key), nil
 }
 
 // DeleteForCleanup completes a compensating delete after its request was
@@ -123,18 +152,29 @@ func DeleteForCleanup(ctx context.Context, storage BlobStorage, id string) error
 }
 
 func (s *LocalStorage) Delete(ctx context.Context, id string) error {
+	if s.snapshotMu != nil {
+		s.snapshotMu.RLock()
+		defer s.snapshotMu.RUnlock()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	path, err := s.resolvePath(id)
+	key, err := localStorageKey(id)
 	if err != nil {
 		return err
 	}
-	err = os.Remove(path)
+	root, err := os.OpenRoot(filepath.Clean(s.baseDir))
 	if os.IsNotExist(err) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Remove(key); !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 // GetURL returns the accessible URL for the media asset.
@@ -144,32 +184,46 @@ func (s *LocalStorage) GetURL(id string) string {
 }
 
 func (s *LocalStorage) Open(ctx context.Context, id string) (io.ReadCloser, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	path, err := s.resolvePath(id)
+	file, err := s.openFile(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.Open(path)
+	return file, nil
+}
+
+func (s *LocalStorage) openFile(ctx context.Context, id string) (*contextFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	key, err := localStorageKey(id)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(filepath.Clean(s.baseDir))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	file, err := root.Open(key)
 	if err != nil {
 		return nil, err
 	}
 	return &contextFile{File: file, ctx: ctx}, nil
 }
 
+func (s *LocalStorage) OpenSeeker(ctx context.Context, id string) (io.ReadSeekCloser, error) {
+	file, err := s.openFile(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return file, nil
+}
+
 func (s *LocalStorage) OpenRange(ctx context.Context, id string, offset int64) (io.ReadCloser, error) {
 	if offset < 0 {
 		return nil, fmt.Errorf("invalid media offset %d", offset)
 	}
-	path, err := s.resolvePath(id)
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	file, err := os.Open(path)
+	file, err := s.openFile(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +231,7 @@ func (s *LocalStorage) OpenRange(ctx context.Context, id string, offset int64) (
 		_ = file.Close()
 		return nil, err
 	}
-	return &contextFile{File: file, ctx: ctx}, nil
+	return file, nil
 }
 
 type contextFile struct {
@@ -209,22 +263,13 @@ func (r contextReader) Read(buffer []byte) (int, error) {
 	return r.reader.Read(buffer)
 }
 
-func (s *LocalStorage) resolvePath(id string) (string, error) {
+func localStorageKey(id string) (string, error) {
 	if strings.TrimSpace(id) == "" || filepath.IsAbs(id) {
 		return "", fmt.Errorf("invalid local storage key %q", id)
 	}
 	cleaned := filepath.Clean(filepath.FromSlash(id))
-	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+	if cleaned == "." || !filepath.IsLocal(cleaned) {
 		return "", fmt.Errorf("invalid local storage key %q", id)
 	}
-	baseDir, err := filepath.Abs(s.baseDir)
-	if err != nil {
-		return "", fmt.Errorf("resolve local storage directory: %w", err)
-	}
-	path := filepath.Join(baseDir, cleaned)
-	relative, err := filepath.Rel(baseDir, path)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("invalid local storage key %q", id)
-	}
-	return path, nil
+	return cleaned, nil
 }

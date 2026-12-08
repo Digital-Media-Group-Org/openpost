@@ -1,5 +1,5 @@
 /** Crop layout and feather geometry ported from FreeCut (MIT). */
-import type { CropSettings } from '$lib/video-editor/project/types';
+import type { CropSettings } from '#lib/video-editor/project/types.ts';
 
 export interface Rect {
 	x: number;
@@ -17,7 +17,6 @@ export interface CropInsets {
 
 export interface MediaCropLayout {
 	mediaRect: Rect;
-	cropViewportRect: Rect;
 	viewportRect: Rect;
 	featherPixels: CropInsets;
 }
@@ -96,7 +95,6 @@ export function calculateMediaCropLayout(
 	);
 	return {
 		mediaRect,
-		cropViewportRect,
 		viewportRect,
 		featherPixels: { left, right, top, bottom }
 	};

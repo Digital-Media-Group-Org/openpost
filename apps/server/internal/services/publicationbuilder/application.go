@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -18,8 +19,8 @@ import (
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/sourcecontext"
 	"github.com/openpost/backend/internal/services/workspaceaccess"
+	"github.com/openpost/backend/internal/telemetry"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect"
 )
 
 const (
@@ -90,6 +91,7 @@ type AssetLoader interface {
 type StoredAuthorityFunc func(context.Context, workspaceaccess.StoredAuthority) error
 
 type ApplicationConfig struct {
+	Telemetry       telemetry.Recorder
 	Model           string
 	Now             func() time.Time
 	SourceLoader    SourceLoader
@@ -99,6 +101,7 @@ type ApplicationConfig struct {
 }
 
 type Application struct {
+	telemetry       telemetry.Recorder
 	db              *bun.DB
 	builder         PackageBuilder
 	model           string
@@ -107,9 +110,13 @@ type Application struct {
 	assetLoader     AssetLoader
 	authorizeStored StoredAuthorityFunc
 	leaseDuration   time.Duration
+	visuals         VisualRenderer
 }
 
 type CreateBuildRequest struct {
+	recordID       string
+	seriesOrigin   *SeriesOrigin
+	sourceSnapshot *seriesSourceSnapshot
 	WorkspaceID    string                          `json:"workspace_id"`
 	CreatedByID    string                          `json:"created_by_id"`
 	IdempotencyKey string                          `json:"-"`
@@ -134,7 +141,7 @@ type BuildRecord struct {
 	IdempotencyKey     string     `bun:",notnull"`
 	RequestFingerprint string     `bun:",notnull"`
 	AuthorityJSON      string     `bun:",notnull,default:'{}'"`
-	RequestJSON        string     `bun:",notnull"`
+	RequestJSON        string     `bun:",notnull,default:'{}'"`
 	VoiceSnapshotJSON  string     `bun:",notnull,default:'{}'"`
 	ResultJSON         string     `bun:",notnull,default:'{}'"`
 	Model              string     `bun:",notnull,default:''"`
@@ -151,30 +158,37 @@ type BuildRecord struct {
 }
 
 type Build struct {
-	ID             string       `json:"id"`
-	WorkspaceID    string       `json:"workspace_id"`
-	PublicationID  string       `json:"publication_id,omitempty"`
-	State          string       `json:"state"`
-	Phase          string       `json:"phase"`
-	Revision       int          `json:"revision"`
-	Input          BuildInput   `json:"input"`
-	ContextURLs    []string     `json:"context_urls,omitempty"`
-	Assets         []BuildAsset `json:"assets,omitempty"`
-	SocialSetID    string       `json:"social_set_id,omitempty"`
-	VoiceProfileID string       `json:"voice_profile_id,omitempty"`
-	Result         *BuildResult `json:"result,omitempty"`
-	ErrorCode      string       `json:"error_code,omitempty"`
-	ErrorMessage   string       `json:"error_message,omitempty"`
-	CreatedAt      time.Time    `json:"created_at"`
-	UpdatedAt      time.Time    `json:"updated_at"`
+	SeriesOrigin   *SeriesOrigin `json:"series_origin,omitempty"`
+	ID             string        `json:"id"`
+	WorkspaceID    string        `json:"workspace_id"`
+	PublicationID  string        `json:"publication_id,omitempty"`
+	State          string        `json:"state"`
+	Phase          string        `json:"phase"`
+	Revision       int           `json:"revision"`
+	Input          BuildInput    `json:"input"`
+	ContextURLs    []string      `json:"context_urls,omitempty"`
+	Assets         []BuildAsset  `json:"assets,omitempty"`
+	SocialSetID    string        `json:"social_set_id,omitempty"`
+	VoiceProfileID string        `json:"voice_profile_id,omitempty"`
+	Result         *BuildResult  `json:"result,omitempty"`
+	ErrorCode      string        `json:"error_code,omitempty"`
+	ErrorMessage   string        `json:"error_message,omitempty"`
+	CreatedAt      time.Time     `json:"created_at"`
+	UpdatedAt      time.Time     `json:"updated_at"`
+}
+
+type seriesSourceSnapshot struct {
+	Sources []SourceMaterial `json:"sources"`
 }
 
 type persistedBuildRequest struct {
-	Input          BuildInput   `json:"input"`
-	ContextURLs    []string     `json:"context_urls,omitempty"`
-	Assets         []BuildAsset `json:"assets,omitempty"`
-	SocialSetID    string       `json:"social_set_id,omitempty"`
-	VoiceProfileID string       `json:"voice_profile_id,omitempty"`
+	SeriesOrigin   *SeriesOrigin         `json:"series_origin,omitempty"`
+	SourceSnapshot *seriesSourceSnapshot `json:"source_snapshot,omitempty"`
+	Input          BuildInput            `json:"input"`
+	ContextURLs    []string              `json:"context_urls,omitempty"`
+	Assets         []BuildAsset          `json:"assets,omitempty"`
+	SocialSetID    string                `json:"social_set_id,omitempty"`
+	VoiceProfileID string                `json:"voice_profile_id,omitempty"`
 }
 
 type buildAssetRecord struct {
@@ -218,7 +232,7 @@ func NewApplication(db *bun.DB, builder PackageBuilder, config ApplicationConfig
 		}
 	}
 	return &Application{
-		db: db, builder: builder, model: strings.TrimSpace(config.Model), now: now,
+		telemetry: config.Telemetry, db: db, builder: builder, model: strings.TrimSpace(config.Model), now: now,
 		sourceLoader: config.SourceLoader, assetLoader: config.AssetLoader, authorizeStored: authorize,
 		leaseDuration: leaseDuration,
 	}, nil
@@ -250,6 +264,7 @@ func (application *Application) Enqueue(ctx context.Context, request CreateBuild
 	}
 	persisted := persistedBuildRequest{
 		Input: request.Input, ContextURLs: request.ContextURLs, Assets: assets,
+		SeriesOrigin: request.seriesOrigin, SourceSnapshot: request.sourceSnapshot,
 		SocialSetID:    strings.TrimSpace(request.SocialSetID),
 		VoiceProfileID: strings.TrimSpace(request.VoiceProfileID),
 	}
@@ -274,9 +289,12 @@ func (application *Application) Enqueue(ctx context.Context, request CreateBuild
 		VoiceSnapshotJSON: voiceSnapshotJSON, ResultJSON: "{}", UsageJSON: "{}", Model: application.model,
 		CreatedAt: now, UpdatedAt: now,
 	}
+	if request.recordID != "" {
+		record.ID = request.recordID
+	}
 	var existing *BuildRecord
 	err = application.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
-		if lockErr := lockBuildAdmission(txCtx, tx, application.db.Dialect().Name(), request.WorkspaceID); lockErr != nil {
+		if lockErr := lockBuildAdmission(txCtx, tx, request.WorkspaceID); lockErr != nil {
 			return lockErr
 		}
 		prior, loadErr := loadByIdempotencyKey(txCtx, tx, request.WorkspaceID, request.CreatedByID, request.IdempotencyKey)
@@ -330,6 +348,9 @@ func (application *Application) Enqueue(ctx context.Context, request CreateBuild
 		return build, false, decodeErr
 	}
 	build, err := decodeBuild(*record)
+	if err == nil {
+		application.captureTelemetry(ctx, telemetry.EventPublicationBuildQueued, record, map[string]any{"destination_count": len(request.Input.Destinations), "option_count": request.Input.OptionCount})
+	}
 	return build, true, err
 }
 
@@ -364,7 +385,28 @@ func GetStoredBuild(ctx context.Context, db *bun.DB, userID, buildID string) (Bu
 	if err != nil {
 		return Build{}, fmt.Errorf("load publication build: %w", err)
 	}
-	return decodeBuild(record)
+	build, err := decodeBuild(record)
+	if err != nil || build.State != BuildStateFailed || (build.Input.OptionCount != 4 && build.Input.SeriesCount == 0 && build.SeriesOrigin == nil) {
+		return build, err
+	}
+	// A failed generation attempt is not a terminal build while its durable job
+	// is processing or waiting to retry. Keep readers polling until that settles.
+	identity, err := jobregistry.PublicationBuildIdentity(build.ID)
+	if err != nil {
+		return Build{}, err
+	}
+	active, err := db.NewSelect().Model((*models.Job)(nil)).
+		Where("type = ? AND scope_id = ? AND dedupe_key = ?", jobregistry.TypePublicationBuild, identity.ScopeID, identity.DedupeKey).
+		Where("status IN (?, ?)", jobregistry.StatusPending, jobregistry.StatusProcessing).Exists(ctx)
+	if err != nil {
+		return Build{}, fmt.Errorf("inspect publication build retry: %w", err)
+	}
+	if active {
+		build.State = BuildStateQueued
+		build.Phase = BuildPhaseQueued
+		build.ErrorCode, build.ErrorMessage = "", ""
+	}
+	return build, nil
 }
 
 //nolint:gocyclo // Lease fencing and durable phase transitions stay visible in the job execution boundary.
@@ -437,7 +479,17 @@ func (application *Application) HandleJob(ctx context.Context, jobType, payload 
 		}
 		return application.fail(ctx, &record, leaseToken, trace, "generation_failed", "OpenPost could not build this post. You can retry it.", err)
 	}
+	if request.SeriesOrigin != nil && len(result.Options) == 0 {
+		result.Options = []PostOption{{ID: "post", Label: "Post", CanonicalText: result.CanonicalText, Direction: result.Direction, Destinations: result.Destinations, ReviewFlags: result.ReviewFlags}}
+	}
 	result.Sources = resolvedSourceIndex(input)
+	if input.SeriesCount > 0 {
+		request.SourceSnapshot = &seriesSourceSnapshot{Sources: input.Sources}
+	}
+	persistedJSON, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
 	resultJSON, err := json.Marshal(result)
 	if err != nil {
 		return application.fail(ctx, &record, leaseToken, trace, "result_encoding_failed", "OpenPost could not save the generated post.", err)
@@ -451,6 +503,7 @@ func (application *Application) HandleJob(ctx context.Context, jobType, payload 
 		Set("state = ?", BuildStateReady).
 		Set("phase = ?", BuildPhaseReady).
 		Set("result_json = ?", string(resultJSON)).
+		Set("request_json = ?", string(persistedJSON)).
 		Set("model = ?", model).
 		Set("provider_request_id = ?", providerRequestID).
 		Set("usage_json = ?", usageJSON).
@@ -470,6 +523,7 @@ func (application *Application) HandleJob(ctx context.Context, jobType, payload 
 	if rows == 0 {
 		return nil
 	}
+	application.captureTelemetry(ctx, telemetry.EventPublicationBuildCompleted, &record, map[string]any{"destination_count": len(result.Destinations)})
 	return nil
 }
 
@@ -488,6 +542,7 @@ func resolvedSourceIndex(input BuildInput) []ResolvedSource {
 		resolved = append(resolved, ResolvedSource{
 			ID:          source.ID,
 			Kind:        source.Kind,
+			MIMEType:    source.MIMEType,
 			Label:       source.Label,
 			Publishable: source.Publishable,
 		})
@@ -531,7 +586,7 @@ func (application *Application) Retry(ctx context.Context, userID, buildID strin
 	}
 	now := application.now().UTC()
 	err := application.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
-		if lockErr := lockBuildAdmission(txCtx, tx, application.db.Dialect().Name(), target.WorkspaceID); lockErr != nil {
+		if lockErr := lockBuildAdmission(txCtx, tx, target.WorkspaceID); lockErr != nil {
 			return lockErr
 		}
 		var current BuildRecord
@@ -547,7 +602,7 @@ func (application *Application) Retry(ctx context.Context, userID, buildID strin
 		if current.State == BuildStateQueued {
 			return ensureBuildJob(txCtx, tx, buildID, now)
 		}
-		if current.State != BuildStateFailed {
+		if current.State != BuildStateFailed && current.State != BuildStateCancelled {
 			return ErrBuildNotRetryable
 		}
 		active, countErr := countActiveBuilds(txCtx, tx, current.WorkspaceID, userID)
@@ -560,9 +615,10 @@ func (application *Application) Retry(ctx context.Context, userID, buildID strin
 		result, updateErr := tx.NewUpdate().Model((*BuildRecord)(nil)).
 			Set("state = ?", BuildStateQueued).Set("phase = ?", BuildPhaseQueued).
 			Set("error_code = ''").Set("error_message = ''").Set("updated_at = ?", now).
+			Set("cancelled_at = NULL").
 			Set("lease_token = ''").Set("lease_expires_at = NULL").
 			Set("revision = revision + 1").
-			Where("id = ? AND created_by_id = ? AND state = ?", buildID, userID, BuildStateFailed).
+			Where("id = ? AND created_by_id = ? AND state = ?", buildID, userID, current.State).
 			Exec(txCtx)
 		if updateErr != nil {
 			return updateErr
@@ -591,7 +647,7 @@ func (application *Application) claim(
 	leaseToken := uuid.NewString()
 	claimed := false
 	err := application.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
-		if lockErr := lockBuildAdmission(txCtx, tx, application.db.Dialect().Name(), workspaceID); lockErr != nil {
+		if lockErr := lockBuildAdmission(txCtx, tx, workspaceID); lockErr != nil {
 			return lockErr
 		}
 		var current BuildRecord
@@ -673,10 +729,16 @@ func (application *Application) setPhase(ctx context.Context, buildID, leaseToke
 }
 
 func (application *Application) resolveSources(ctx context.Context, workspaceID string, request persistedBuildRequest, input *BuildInput) error {
-	if len(request.ContextURLs) > 0 && application.sourceLoader == nil {
+	if request.SourceSnapshot != nil {
+		input.Sources = append([]SourceMaterial(nil), request.SourceSnapshot.Sources...)
+	}
+	if request.SourceSnapshot == nil && len(request.ContextURLs) > 0 && application.sourceLoader == nil {
 		return &sourceResolutionError{kind: "link", index: 1, cause: errors.New("public source loading is not configured")}
 	}
 	for index, rawURL := range request.ContextURLs {
+		if request.SourceSnapshot != nil {
+			break
+		}
 		document, err := application.sourceLoader.Load(ctx, rawURL)
 		if err != nil {
 			return &sourceResolutionError{kind: "link", index: index + 1, cause: err}
@@ -699,7 +761,9 @@ func (application *Application) resolveSources(ctx context.Context, workspaceID 
 		}
 		return &sourceResolutionError{kind: "asset", index: 1, cause: err}
 	}
-	input.Sources = append(input.Sources, loaded.Sources...)
+	if request.SourceSnapshot == nil {
+		input.Sources = append(input.Sources, loaded.Sources...)
+	}
 	input.Parts = append(input.Parts, loaded.Parts...)
 	input.Images = append(input.Images, loaded.Images...)
 	input.Files = append(input.Files, loaded.Files...)
@@ -767,6 +831,18 @@ func (application *Application) fail(
 	var generation *generationFailure
 	if errors.As(cause, &generation) {
 		code = generation.code
+	} else if code == "generation_failed" && errors.Is(cause, context.DeadlineExceeded) {
+		code = "generation_timeout"
+	}
+	// Operators need the failure code, and the provider's rejection when there
+	// is one, to diagnose a failed build. The stored message stays generic and
+	// telemetry carries only the status.
+	var providerFailure *ai.ProviderError
+	if errors.As(cause, &providerFailure) {
+		slog.WarnContext(ctx, "Publication build generation failed",
+			"build_id", record.ID, "error_code", code, "http_status", providerFailure.StatusCode, "provider_detail", providerFailure.Detail)
+	} else {
+		slog.WarnContext(ctx, "Publication build failed", "build_id", record.ID, "error_code", code)
 	}
 	now := application.now().UTC()
 	model, providerRequestID, usageJSON := trace.encoded()
@@ -793,6 +869,12 @@ func (application *Application) fail(
 	if rows == 0 {
 		return nil
 	}
+	status := 0
+	var provider *ai.ProviderError
+	if errors.As(cause, &provider) {
+		status = provider.StatusCode
+	}
+	application.captureTelemetry(ctx, telemetry.EventPublicationBuildFailed, record, map[string]any{"error_code": code, "http_status": status})
 	return &safeBuildJobError{code: code, message: message}
 }
 
@@ -831,30 +913,16 @@ func ensureBuildJob(ctx context.Context, db bun.IDB, buildID string, runAt time.
 	if err != nil {
 		return err
 	}
-	job, err := jobregistry.NewJob(jobregistry.TypePublicationBuild, payload, runAt)
+	job, created, err := jobregistry.Enqueue(ctx, db, jobregistry.Spec{
+		Type: jobregistry.TypePublicationBuild, Payload: payload, RunAt: runAt, Coalesce: true,
+	})
 	if err != nil {
-		return err
-	}
-	identity, err := jobregistry.PublicationBuildIdentity(buildID)
-	if err != nil {
-		return err
-	}
-	job.ScopeID = identity.ScopeID
-	job.DedupeKey = identity.DedupeKey
-	active, err := db.NewSelect().Model((*models.Job)(nil)).
-		Where("type = ? AND scope_id = ? AND dedupe_key = ?", job.Type, job.ScopeID, job.DedupeKey).
-		Where("status IN (?, ?)", jobregistry.StatusPending, jobregistry.StatusProcessing).
-		Exists(ctx)
-	if err != nil {
-		return fmt.Errorf("inspect active publication build job: %w", err)
-	}
-	if active {
-		return nil
-	}
-	if _, err = db.NewInsert().Model(job).On("CONFLICT DO NOTHING").Exec(ctx); err != nil {
 		return fmt.Errorf("enqueue publication build job: %w", err)
 	}
-	active, err = db.NewSelect().Model((*models.Job)(nil)).
+	if created {
+		return nil
+	}
+	active, err := db.NewSelect().Model((*models.Job)(nil)).
 		Where("type = ? AND scope_id = ? AND dedupe_key = ?", job.Type, job.ScopeID, job.DedupeKey).
 		Where("status IN (?, ?)", jobregistry.StatusPending, jobregistry.StatusProcessing).
 		Exists(ctx)
@@ -934,38 +1002,24 @@ func loadByIdempotencyKey(ctx context.Context, db bun.IDB, workspaceID, userID, 
 	return record, err
 }
 
-func countActiveBuilds(ctx context.Context, db bun.IDB, workspaceID, userID string) (int, error) {
+func countActiveBuilds(ctx context.Context, db bun.IDB, workspaceID, userID string) (int64, error) {
 	return db.NewSelect().Model((*BuildRecord)(nil)).
 		Where("workspace_id = ? AND created_by_id = ?", workspaceID, userID).
 		Where("state IN (?, ?)", BuildStateQueued, BuildStateBuilding).
 		Count(ctx)
 }
 
-func lockBuildAdmission(ctx context.Context, tx bun.Tx, dialectName dialect.Name, workspaceID string) error {
-	if dialectName == dialect.PG {
-		var lockedID string
-		err := tx.NewSelect().Table("workspaces").Column("id").
-			Where("id = ?", workspaceID).
-			For("UPDATE").
-			Scan(ctx, &lockedID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return errors.New("publication build workspace is unavailable")
-		}
-		if err != nil {
-			return fmt.Errorf("lock publication build admission: %w", err)
-		}
-		return nil
+func lockBuildAdmission(ctx context.Context, tx bun.Tx, workspaceID string) error {
+	var lockedID string
+	err := tx.NewSelect().Table("workspaces").Column("id").
+		Where("id = ?", workspaceID).
+		For("NO KEY UPDATE").
+		Scan(ctx, &lockedID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("publication build workspace is unavailable")
 	}
-	result, err := tx.ExecContext(ctx, "UPDATE workspaces SET id = id WHERE id = ?", workspaceID)
 	if err != nil {
 		return fmt.Errorf("lock publication build admission: %w", err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("inspect publication build admission lock: %w", err)
-	}
-	if rows != 1 {
-		return errors.New("publication build workspace is unavailable")
 	}
 	return nil
 }
@@ -988,7 +1042,8 @@ func decodeBuild(record BuildRecord) (Build, error) {
 		publicationID = *record.PublicationID
 	}
 	return Build{
-		ID: record.ID, WorkspaceID: record.WorkspaceID, PublicationID: publicationID,
+		SeriesOrigin: request.SeriesOrigin,
+		ID:           record.ID, WorkspaceID: record.WorkspaceID, PublicationID: publicationID,
 		State: record.State, Phase: record.Phase, Revision: record.Revision,
 		Input: request.Input, ContextURLs: request.ContextURLs, Assets: request.Assets,
 		SocialSetID: request.SocialSetID, VoiceProfileID: request.VoiceProfileID,

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openpost/backend/internal/textutil"
+
 	"github.com/openpost/backend/internal/providerlimits"
 )
 
@@ -63,7 +65,6 @@ func (y *YouTubeAdapter) GenerateAuthURL(state string) (string, map[string]strin
 	params.Set("state", state)
 	params.Set("access_type", "offline")
 	params.Set("prompt", "consent")
-	params.Set("include_granted_scopes", "true")
 	return googleOAuthURL + "?" + params.Encode(), nil
 }
 
@@ -103,7 +104,20 @@ func (y *YouTubeAdapter) exchangeToken(ctx context.Context, values map[string]st
 }
 
 func (y *YouTubeAdapter) GetProfile(ctx context.Context, accessToken string) (*UserProfile, error) {
-	return fetchGoogleUserProfile(ctx, accessToken, "youtube google profile")
+	// YouTube grants request YouTube scopes only. Resolve the connected identity
+	// from the authorized channel list instead of Google UserInfo, which needs
+	// separate OpenID profile scopes that this integration intentionally omits.
+	channels, err := y.listChannels(ctx, accessToken)
+	if err != nil {
+		return nil, err
+	}
+	channel := channels[0]
+	return &UserProfile{
+		ID:          channel.ID,
+		Username:    textutil.FirstNonEmpty(channel.Snippet.CustomURL, channel.Snippet.Title, channel.ID),
+		DisplayName: channel.Snippet.Title,
+		AvatarURL:   channel.Snippet.Thumbnails.Default.URL,
+	}, nil
 }
 
 func (y *YouTubeAdapter) RefreshAccountMetadata(ctx context.Context, accessToken string, input AccountMetadataRequest) (*UserProfile, error) {
@@ -117,7 +131,7 @@ func (y *YouTubeAdapter) RefreshAccountMetadata(ctx context.Context, accessToken
 			continue
 		}
 		return &UserProfile{
-			ID: channel.ID, Username: firstNonEmptyString(channel.Snippet.CustomURL, channel.Snippet.Title, channel.ID),
+			ID: channel.ID, Username: textutil.FirstNonEmpty(channel.Snippet.CustomURL, channel.Snippet.Title, channel.ID),
 			DisplayName: channel.Snippet.Title, AvatarURL: channel.Snippet.Thumbnails.Default.URL,
 		}, nil
 	}
@@ -133,7 +147,7 @@ func (y *YouTubeAdapter) ListAccountSelections(ctx context.Context, token *Token
 	for _, channel := range channels {
 		options = append(options, AccountSelectionOption{
 			ID:          channel.ID,
-			Username:    firstNonEmptyString(channel.Snippet.CustomURL, channel.Snippet.Title, channel.ID),
+			Username:    textutil.FirstNonEmpty(channel.Snippet.CustomURL, channel.Snippet.Title, channel.ID),
 			DisplayName: channel.Snippet.Title,
 			AvatarURL:   channel.Snippet.Thumbnails.Default.URL,
 			Description: youtubeSubscriberDescription(channel.Statistics.SubscriberCount),
@@ -161,7 +175,7 @@ func (y *YouTubeAdapter) SelectAccount(ctx context.Context, token *TokenResult, 
 
 		return &SelectedAccount{
 			AccountID:        channel.ID,
-			AccountUsername:  firstNonEmptyString(channel.Snippet.CustomURL, channel.Snippet.Title, channel.ID),
+			AccountUsername:  textutil.FirstNonEmpty(channel.Snippet.CustomURL, channel.Snippet.Title, channel.ID),
 			AccountAvatarURL: channel.Snippet.Thumbnails.Default.URL,
 			Token:            &selectedToken,
 		}, nil
@@ -211,6 +225,18 @@ func (y *YouTubeAdapter) ListDestinationOptions(ctx context.Context, accessToken
 		"youtube_playlists":  playlists,
 		"youtube_categories": categories,
 	}, nil
+}
+
+func (y *YouTubeAdapter) AccountCapabilityKeyInput(input AccountCapabilityInput) string {
+	regionCode := strings.ToUpper(strings.TrimSpace(input.RegionCode))
+	if len(regionCode) != 2 {
+		regionCode = "US"
+	}
+	language := strings.TrimSpace(localeLanguageCode(input.Locale))
+	if language == "" {
+		language = "en"
+	}
+	return language + "\x1f" + regionCode
 }
 
 func (y *YouTubeAdapter) ResolveAccountPublishingCapabilities(ctx context.Context, accessToken string, input AccountCapabilityInput) (AccountCapabilityResult, error) {
@@ -430,8 +456,8 @@ func prepareYouTubeUpload(req UploadMediaRequest) (youtubeVideoInsertRequest, er
 	if title == "" {
 		return youtubeVideoInsertRequest{}, fmt.Errorf("youtube upload requires an explicit title")
 	}
-	if strings.ContainsAny(firstNonEmptyString(settingString(req.Settings, "title"), strings.TrimSpace(req.Title)), "<>") {
-		return youtubeVideoInsertRequest{}, fmt.Errorf("youtube titles cannot contain <> characters")
+	if err := providerlimits.ValidateYouTubeTitleCharacters(textutil.FirstNonEmpty(settingString(req.Settings, "title"), strings.TrimSpace(req.Title))); err != nil {
+		return youtubeVideoInsertRequest{}, err
 	}
 	if err := providerlimits.ValidateYouTubeDescription(req.Description); err != nil {
 		return youtubeVideoInsertRequest{}, err
@@ -441,6 +467,17 @@ func prepareYouTubeUpload(req UploadMediaRequest) (youtubeVideoInsertRequest, er
 	case "public", "unlisted", "private":
 	default:
 		return youtubeVideoInsertRequest{}, fmt.Errorf("youtube upload requires an explicit supported privacy setting")
+	}
+	publishAt := settingString(req.Settings, "publish_at")
+	if publishAt != "" {
+		at, err := time.Parse(time.RFC3339, publishAt)
+		if err != nil {
+			return youtubeVideoInsertRequest{}, fmt.Errorf("youtube publish_at must be an RFC 3339 time")
+		}
+		if privacy != "private" {
+			return youtubeVideoInsertRequest{}, fmt.Errorf("youtube publish_at requires private privacy")
+		}
+		publishAt = at.UTC().Format(time.RFC3339Nano)
 	}
 	categoryID := settingString(req.Settings, "category_id")
 	if categoryID == "" {
@@ -455,10 +492,11 @@ func prepareYouTubeUpload(req UploadMediaRequest) (youtubeVideoInsertRequest, er
 		},
 		Status: youtubeVideoStatus{
 			PrivacyStatus:           privacy,
-			License:                 firstNonEmptyString(settingString(req.Settings, "license"), "youtube"),
+			PublishAt:               publishAt,
+			License:                 textutil.FirstNonEmpty(settingString(req.Settings, "license"), "youtube"),
 			Embeddable:              settingBoolDefault(req.Settings, "embeddable", true),
-			SelfDeclaredMadeForKids: settingBool(req.Settings, "self_declared_made_for_kids"),
-			ContainsSyntheticMedia:  settingBool(req.Settings, "contains_synthetic_media"),
+			SelfDeclaredMadeForKids: settingBoolPtr(req.Settings, "self_declared_made_for_kids"),
+			ContainsSyntheticMedia:  settingBoolPtr(req.Settings, "contains_synthetic_media"),
 		},
 		PaidProductPlacementDetails: youtubePaidProductPlacementDetails{
 			HasPaidProductPlacement: settingBool(req.Settings, "paid_placement"),
@@ -529,6 +567,47 @@ func (y *YouTubeAdapter) ensureYouTubeVideoUploaded(
 	return videoID, nil
 }
 
+var (
+	youtubeShortsThumbnailPollInterval = 5 * time.Second
+	youtubeShortsThumbnailMaxPolls     = 6
+)
+
+func isYouTubeShortUpload(req UploadMediaRequest) bool {
+	return req.Profile == "short_video" || req.OutputProfile == "youtube.short"
+}
+
+func (y *YouTubeAdapter) RevokeAuthorization(ctx context.Context, accessToken string) error {
+	return revokeGoogleOAuthToken(ctx, accessToken, "youtube")
+}
+
+func (y *YouTubeAdapter) waitForYouTubeShortProcessing(ctx context.Context, accessToken, videoID string) error {
+	for attempt := range youtubeShortsThumbnailMaxPolls {
+		ready, err := y.checkYouTubeProcessingStatus(ctx, accessToken, videoID)
+		if err != nil {
+			return err
+		}
+		if ready {
+			return nil
+		}
+		if attempt == youtubeShortsThumbnailMaxPolls-1 {
+			break
+		}
+		if youtubeShortsThumbnailPollInterval > 0 {
+			timer := time.NewTimer(youtubeShortsThumbnailPollInterval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	return &MediaUploadError{
+		RetryClassification: MediaRetrySafeResume,
+		Err:                 fmt.Errorf("youtube short video %s is still processing before thumbnail application", videoID),
+	}
+}
+
 func (y *YouTubeAdapter) finalizeYouTubeUpload(
 	ctx context.Context,
 	accessToken string,
@@ -540,6 +619,11 @@ func (y *YouTubeAdapter) finalizeYouTubeUpload(
 	checkpoint MediaUploadCheckpoint,
 ) error {
 	if req.ThumbnailReader != nil && !providerState.ThumbnailApplied {
+		if isYouTubeShortUpload(req) {
+			if err := y.waitForYouTubeShortProcessing(ctx, accessToken, videoID); err != nil {
+				return err
+			}
+		}
 		if err := y.setYouTubeThumbnail(ctx, accessToken, videoID, req); err != nil {
 			return err
 		}
@@ -548,18 +632,22 @@ func (y *YouTubeAdapter) finalizeYouTubeUpload(
 			return err
 		}
 	}
-	if err := y.finalizeYouTubePlaylist(ctx, accessToken, videoID, settingString(req.Settings, "playlist_id"), resuming, providerState, state, checkpoint); err != nil {
+	if err := y.finalizeYouTubePlaylist(ctx, accessToken, videoID, settingString(req.Settings, "playlist_id"), req, resuming, providerState, state, checkpoint); err != nil {
 		return err
 	}
 	if err := y.finalizeYouTubeCaption(ctx, accessToken, videoID, req, resuming, providerState, state, checkpoint); err != nil {
 		return err
 	}
-	return y.checkYouTubeProcessingStatus(ctx, accessToken, videoID)
+	// The upload receipt is durable even while processing continues. Publication
+	// owns positive readiness confirmation and its subsequent reconciliation.
+	_, err := y.checkYouTubeProcessingStatus(ctx, accessToken, videoID)
+	return err
 }
 
 func (y *YouTubeAdapter) finalizeYouTubePlaylist(
 	ctx context.Context,
 	accessToken, videoID, playlistID string,
+	req UploadMediaRequest,
 	resuming bool,
 	providerState *youtubeResumableUploadState,
 	state *ResumableMediaUploadState,
@@ -577,6 +665,9 @@ func (y *YouTubeAdapter) finalizeYouTubePlaylist(
 			providerState.PlaylistApplied = true
 			return checkpointYouTubeProviderState(state, *providerState, checkpoint)
 		}
+	}
+	if err := checkUploadWrite(ctx, req); err != nil {
+		return err
 	}
 	if err := y.insertYouTubePlaylistItem(ctx, accessToken, playlistID, videoID); err != nil {
 		return err
@@ -651,7 +742,7 @@ func (y *YouTubeAdapter) youtubeCaptionExists(ctx context.Context, accessToken, 
 	if language == "" {
 		return false, fmt.Errorf("youtube caption_language is required when a caption file is attached")
 	}
-	name := firstNonEmptyString(req.CaptionFilename, language)
+	name := textutil.FirstNonEmpty(req.CaptionFilename, language)
 	pageToken := ""
 	for {
 		params := url.Values{}
@@ -686,6 +777,9 @@ func (y *YouTubeAdapter) youtubeCaptionExists(ctx context.Context, accessToken, 
 }
 
 func (y *YouTubeAdapter) insertYouTubeCaption(ctx context.Context, accessToken, videoID string, req UploadMediaRequest) error {
+	if err := checkUploadWrite(ctx, req); err != nil {
+		return err
+	}
 	body, contentType, err := buildYouTubeCaptionRequest(videoID, req)
 	if err != nil {
 		return err
@@ -724,7 +818,7 @@ func buildYouTubeCaptionRequest(videoID string, req UploadMediaRequest) (*bytes.
 		"snippet": map[string]interface{}{
 			"videoId":  videoID,
 			"language": language,
-			"name":     firstNonEmptyString(req.CaptionFilename, language),
+			"name":     textutil.FirstNonEmpty(req.CaptionFilename, language),
 			"isDraft":  false,
 		},
 	}
@@ -744,7 +838,7 @@ func buildYouTubeCaptionRequest(videoID string, req UploadMediaRequest) (*bytes.
 		return nil, "", fmt.Errorf("writing youtube caption metadata: %w", err)
 	}
 	captionHeader := textproto.MIMEHeader{}
-	captionHeader.Set(headerContentType, firstNonEmptyString(req.CaptionMimeType, "text/vtt"))
+	captionHeader.Set(headerContentType, textutil.FirstNonEmpty(req.CaptionMimeType, "text/vtt"))
 	captionPart, err := writer.CreatePart(captionHeader)
 	if err != nil {
 		return nil, "", fmt.Errorf("creating youtube caption media part: %w", err)
@@ -759,20 +853,29 @@ func buildYouTubeCaptionRequest(videoID string, req UploadMediaRequest) (*bytes.
 }
 
 func youtubeErrorReason(body []byte) string {
+	reason, _ := youtubeErrorDetail(body)
+	return reason
+}
+
+func youtubeErrorDetail(body []byte) (string, string) {
 	var payload struct {
 		Error struct {
 			Errors []struct {
 				Reason string `json:"reason"`
+				Domain string `json:"domain"`
 			} `json:"errors"`
 		} `json:"error"`
 	}
 	if json.Unmarshal(body, &payload) != nil || len(payload.Error.Errors) == 0 {
-		return ""
+		return "", ""
 	}
-	return strings.TrimSpace(payload.Error.Errors[0].Reason)
+	return strings.TrimSpace(payload.Error.Errors[0].Reason), strings.TrimSpace(payload.Error.Errors[0].Domain)
 }
 
 func (y *YouTubeAdapter) setYouTubeThumbnail(ctx context.Context, accessToken, videoID string, req UploadMediaRequest) error {
+	if err := checkUploadWrite(ctx, req); err != nil {
+		return err
+	}
 	thumbnailBytes, err := io.ReadAll(req.ThumbnailReader)
 	if err != nil {
 		return fmt.Errorf("reading youtube thumbnail: %w", err)
@@ -788,15 +891,24 @@ func (y *YouTubeAdapter) setYouTubeThumbnail(ctx context.Context, accessToken, v
 	endpoint := youtubeUploadBaseURL + "/thumbnails/set?" + params.Encode()
 	resp, err := doYouTubeRequest(ctx, http.MethodPost, endpoint, bytes.NewReader(thumbnailBytes), map[string]string{
 		headerAuthorization: bearerPrefix + accessToken,
-		headerContentType:   firstNonEmptyString(req.ThumbnailMimeType, "image/jpeg"),
+		headerContentType:   textutil.FirstNonEmpty(req.ThumbnailMimeType, "image/jpeg"),
 	})
 	if err != nil {
 		return fmt.Errorf("youtube thumbnail upload: %w", err)
+	}
+	if resp.statusCode < 200 || resp.statusCode >= 300 {
+		_, domain := youtubeErrorDetail(resp.body)
+		if domain == "youtube.thumbnail" {
+			return &HTTPError{StatusCode: resp.statusCode, Code: "youtube:thumbnail_channel_verification_required"}
+		}
 	}
 	return youtubeAPIError(resp)
 }
 
 func (y *YouTubeAdapter) startYouTubeResumableUpload(ctx context.Context, accessToken string, req UploadMediaRequest, metadata youtubeVideoInsertRequest, mediaSize int64) (string, error) {
+	if err := checkUploadWrite(ctx, req); err != nil {
+		return "", err
+	}
 	metaBytes, err := jsonMarshal(metadata)
 	if err != nil {
 		return "", fmt.Errorf("marshaling youtube metadata: %w", err)
@@ -811,7 +923,7 @@ func (y *YouTubeAdapter) startYouTubeResumableUpload(ctx context.Context, access
 		headerAuthorization:       bearerPrefix + accessToken,
 		headerContentType:         contentTypeJSON + "; charset=UTF-8",
 		"X-Upload-Content-Length": strconv.FormatInt(mediaSize, 10),
-		"X-Upload-Content-Type":   firstNonEmptyString(req.MimeType, videoTypeMP4),
+		"X-Upload-Content-Type":   textutil.FirstNonEmpty(req.MimeType, videoTypeMP4),
 	})
 	if err != nil {
 		return "", fmt.Errorf("youtube resumable upload session: %w", err)
@@ -826,10 +938,58 @@ func (y *YouTubeAdapter) startYouTubeResumableUpload(ctx context.Context, access
 	return sessionURL, nil
 }
 
-func (y *YouTubeAdapter) Publish(_ context.Context, _ string, _ string, req *PublishRequest) (PublishResult, error) {
-	return executePublishWrite(req, "finalize_resumable_upload", func() (string, error) {
-		return y.publish(req)
-	})
+func (y *YouTubeAdapter) Publish(ctx context.Context, token string, _ string, req *PublishRequest) (PublishResult, error) {
+	videoID, err := y.publish(req)
+	if err != nil {
+		return PublishResult{}, err
+	}
+	pending := pendingYouTubeVideo(videoID)
+	if err := req.BeginWrite(pending); err != nil {
+		return PublishResult{}, err
+	}
+	result, err := y.reconcileVideoProcessing(ctx, token, req, videoID)
+	if err == nil && result.SubmissionState == PublishSubmissionAccepted {
+		if checkpointErr := req.Checkpoint(result); checkpointErr != nil {
+			return result, checkpointErr
+		}
+	}
+	return result, err
+}
+
+func pendingYouTubeVideo(videoID string) PublishResult {
+	return PublishResult{SubmissionState: PublishSubmissionPending, ProviderState: "youtube_video_processing", ProviderReference: "yt1:" + videoID, RetrySafety: PublishRetryReconcileOnly, ReconcileAfter: time.Minute}
+}
+
+func (y *YouTubeAdapter) ReconcilePublishRequest(ctx context.Context, token, _ string, req *PublishRequest, reference string) (PublishResult, error) {
+	videoID, ok := strings.CutPrefix(reference, "yt1:")
+	if !ok || !safeContentID.MatchString(videoID) {
+		return PublishResult{SubmissionState: PublishSubmissionRejected, RetrySafety: PublishRetryNever}, fmt.Errorf("invalid YouTube video checkpoint")
+	}
+	return y.reconcileVideoProcessing(ctx, token, req, videoID)
+}
+
+func (y *YouTubeAdapter) reconcileVideoProcessing(ctx context.Context, token string, req *PublishRequest, videoID string) (PublishResult, error) {
+	pending := pendingYouTubeVideo(videoID)
+	ready, err := y.checkYouTubeProcessingStatus(ctx, token, videoID)
+	if err != nil {
+		if classification, ok := MediaRetryClassificationForError(err); ok && classification == MediaRetryTerminal {
+			pending.SubmissionState = PublishSubmissionRejected
+			pending.RetrySafety = PublishRetryNever
+		}
+		return pending, err
+	}
+	if !ready {
+		return pending, nil
+	}
+	result := AcceptedPublishResult(videoID)
+	result.ProviderState = "published"
+	result.ProviderReference = pending.ProviderReference
+	if req != nil {
+		if at, err := time.Parse(time.RFC3339, settingString(req.Settings, "publish_at")); err == nil && at.After(time.Now()) {
+			result.ProviderState = "scheduled"
+		}
+	}
+	return result, nil
 }
 
 func (y *YouTubeAdapter) publish(req *PublishRequest) (string, error) {
@@ -909,6 +1069,9 @@ func (y *YouTubeAdapter) uploadYouTubeChunk(
 	sessionURL string,
 	offset int64,
 ) (*youtubeHTTPResponse, error) {
+	if err := checkUploadWrite(ctx, req); err != nil {
+		return nil, err
+	}
 	end := min(offset+youtubeUploadChunkSize-1, req.Size-1)
 	reader, err := req.OpenReaderAt(offset)
 	if err != nil {
@@ -918,7 +1081,7 @@ func (y *YouTubeAdapter) uploadYouTubeChunk(
 	chunkLength := end - offset + 1
 	response, err := doYouTubeUploadRequest(ctx, http.MethodPut, sessionURL, io.LimitReader(reader, chunkLength), map[string]string{
 		headerAuthorization: bearerPrefix + accessToken,
-		headerContentType:   firstNonEmptyString(req.MimeType, videoTypeMP4),
+		headerContentType:   textutil.FirstNonEmpty(req.MimeType, videoTypeMP4),
 		"Content-Length":    strconv.FormatInt(chunkLength, 10),
 		"Content-Range":     fmt.Sprintf("bytes %d-%d/%d", offset, end, req.Size),
 	})
@@ -1079,33 +1242,36 @@ func (y *YouTubeAdapter) youtubePlaylistItemExists(ctx context.Context, accessTo
 	return len(items.Items) > 0, nil
 }
 
-func (y *YouTubeAdapter) checkYouTubeProcessingStatus(ctx context.Context, accessToken, videoID string) error {
+func (y *YouTubeAdapter) checkYouTubeProcessingStatus(ctx context.Context, accessToken, videoID string) (bool, error) {
 	params := url.Values{}
 	params.Set("part", "status,processingDetails")
 	params.Set("id", videoID)
 	endpoint := youtubeAPIBaseURL + "/videos?" + params.Encode()
 	respBody, err := DoRequest(ctx, http.MethodGet, endpoint, nil, bearerHeaders(accessToken))
 	if err != nil {
-		return fmt.Errorf("youtube processing status: %w", err)
+		return false, fmt.Errorf("youtube processing status: %w", err)
 	}
 	var statusResp youtubeVideosListResponse
 	if err := json.Unmarshal(respBody, &statusResp); err != nil {
-		return fmt.Errorf("decoding youtube processing status: %w", err)
+		return false, fmt.Errorf("decoding youtube processing status: %w", err)
 	}
 	if statusResp.Error.Message != "" {
-		return &HTTPError{StatusCode: http.StatusBadRequest, Code: "youtube_processing_error"}
+		return false, &HTTPError{StatusCode: http.StatusBadRequest, Code: "youtube_processing_error"}
 	}
 	if len(statusResp.Items) == 0 {
-		return &MediaUploadError{
+		return false, &MediaUploadError{
 			RetryClassification: MediaRetryReconcile,
 			Err:                 errors.New("youtube processing status is not available yet"),
 		}
 	}
 	item := statusResp.Items[0]
-	if item.ProcessingDetails.ProcessingStatus == "failed" || item.Status.UploadStatus == "rejected" || item.Status.UploadStatus == "failed" {
-		return &MediaUploadError{
+	if item.ID != videoID {
+		return false, &MediaUploadError{RetryClassification: MediaRetryReconcile, Err: errors.New("youtube processing status returned an unexpected video")}
+	}
+	if item.ProcessingDetails.ProcessingStatus == "failed" || item.Status.UploadStatus == "rejected" || item.Status.UploadStatus == "failed" || item.Status.UploadStatus == "deleted" {
+		return false, &MediaUploadError{
 			RetryClassification: MediaRetryTerminal,
-			Err: fmt.Errorf("youtube processing failed: %s", firstNonEmptyString(
+			Err: fmt.Errorf("youtube processing failed: %s", textutil.FirstNonEmpty(
 				item.ProcessingDetails.ProcessingFailureReason,
 				item.Status.FailureReason,
 				item.Status.RejectionReason,
@@ -1113,7 +1279,7 @@ func (y *YouTubeAdapter) checkYouTubeProcessingStatus(ctx context.Context, acces
 			)),
 		}
 	}
-	return nil
+	return item.ProcessingDetails.ProcessingStatus == "succeeded" || item.Status.UploadStatus == "processed", nil
 }
 
 func youtubeVideoIDFromResponse(label string, respBody []byte) (string, error) {
@@ -1174,7 +1340,9 @@ func doYouTubeRequestWithClient(ctx context.Context, client *http.Client, method
 		return nil, safeYouTubeTransportError(err)
 	}
 	defer resp.Body.Close()
-	respBody, err := io.ReadAll(resp.Body)
+	// YouTube data and upload responses are small JSON payloads (upload
+	// status, video metadata). Bound the read with the shared 16 MB cap.
+	respBody, err := readProviderBody(resp)
 	if err != nil {
 		return nil, err
 	}
@@ -1206,7 +1374,41 @@ func youtubeAPIError(response *youtubeHTTPResponse) error {
 	if response.statusCode >= 200 && response.statusCode < 300 {
 		return nil
 	}
-	return NewHTTPError(response.statusCode, response.header, response.body)
+	err := NewHTTPError(response.statusCode, response.header, response.body)
+	if (response.statusCode == http.StatusTooManyRequests || response.statusCode == http.StatusForbidden) && youtubeDailyUploadQuota(response.body) {
+		providerErr := err.(*HTTPError)
+		providerErr.Code = "youtube:daily_upload_quota_exceeded"
+		providerErr.RetryAfter = 0
+	}
+	return err
+}
+
+// Inspect only Google's typed quota identity, never provider messages or project
+// identifiers. Keep this mapping local to YouTube responses.
+func youtubeDailyUploadQuota(body []byte) bool {
+	if len(body) > 256*1024 {
+		return false
+	}
+	var payload struct {
+		Error struct {
+			Details []struct {
+				Type     string `json:"@type"`
+				Metadata struct {
+					Service    string `json:"service"`
+					QuotaLimit string `json:"quota_limit"`
+				} `json:"metadata"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return false
+	}
+	for _, detail := range payload.Error.Details {
+		if detail.Type == "type.googleapis.com/google.rpc.ErrorInfo" && detail.Metadata.Service == "youtube.googleapis.com" && detail.Metadata.QuotaLimit == "defaultVideoInsertPerDayPerProject" {
+			return true
+		}
+	}
+	return false
 }
 
 func youtubeNextUploadOffset(rangeHeader string) int64 {
@@ -1220,27 +1422,8 @@ func youtubeNextUploadOffset(rangeHeader string) int64 {
 	return uploadedEnd + 1
 }
 
-func validateYouTubeMedia(media []MediaItem) []MediaValidationIssue {
-	if len(media) != 1 {
-		return []MediaValidationIssue{{
-			Provider: providerYouTube,
-			Severity: severityError,
-			Message:  "YouTube publishing currently requires exactly one video attachment.",
-		}}
-	}
-	if !isVideoMime(media[0].MimeType) {
-		return []MediaValidationIssue{{
-			Provider: providerYouTube,
-			MediaID:  media[0].ID,
-			Severity: severityError,
-			Message:  "YouTube publishing supports video attachments only.",
-		}}
-	}
-	return nil
-}
-
 func youtubeTitle(req UploadMediaRequest) string {
-	title := firstNonEmptyString(settingString(req.Settings, "title"), strings.TrimSpace(req.Title))
+	title := textutil.FirstNonEmpty(settingString(req.Settings, "title"), strings.TrimSpace(req.Title))
 	return truncateRunes(title, youtubeTitleMaxRunes)
 }
 
@@ -1270,8 +1453,6 @@ func youtubeSubscriberDescription(count string) string {
 
 func youtubeScopes() []string {
 	return []string{
-		"https://www.googleapis.com/auth/userinfo.profile",
-		"https://www.googleapis.com/auth/userinfo.email",
 		"https://www.googleapis.com/auth/youtube.readonly",
 		youtubeAnalyticsReadScope,
 		"https://www.googleapis.com/auth/youtube.upload",
@@ -1299,10 +1480,11 @@ type youtubeVideoSnippet struct {
 
 type youtubeVideoStatus struct {
 	PrivacyStatus           string `json:"privacyStatus"`
+	PublishAt               string `json:"publishAt,omitempty"`
 	License                 string `json:"license,omitempty"`
 	Embeddable              bool   `json:"embeddable"`
-	SelfDeclaredMadeForKids bool   `json:"selfDeclaredMadeForKids,omitempty"`
-	ContainsSyntheticMedia  bool   `json:"containsSyntheticMedia,omitempty"`
+	SelfDeclaredMadeForKids *bool  `json:"selfDeclaredMadeForKids,omitempty"`
+	ContainsSyntheticMedia  *bool  `json:"containsSyntheticMedia,omitempty"`
 }
 
 type youtubePaidProductPlacementDetails struct {

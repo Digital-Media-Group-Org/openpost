@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/openpost/backend/internal/textutil"
 )
 
 const (
@@ -87,6 +89,16 @@ func (f *FacebookAdapter) ExchangeCode(ctx context.Context, code string, _ map[s
 }
 
 func exchangeMetaAuthCode(ctx context.Context, graphURL func(string) string, clientID, clientSecret, redirectURI, providerName, code string) (*TokenResult, error) {
+	token, err := exchangeMetaCode(ctx, graphURL, clientID, clientSecret, redirectURI, providerName, code)
+	if err != nil {
+		return nil, err
+	}
+	return exchangeMetaLongLivedToken(ctx, graphURL, clientID, clientSecret, providerName, token.AccessToken)
+}
+
+// exchangeMetaCode redeems an authorization code without converting the
+// resulting token into a long-lived one.
+func exchangeMetaCode(ctx context.Context, graphURL func(string) string, clientID, clientSecret, redirectURI, providerName, code string) (*TokenResult, error) {
 	params := url.Values{}
 	params.Set(oauthParamClientID, clientID)
 	params.Set(oauthParamClientSecret, clientSecret)
@@ -94,21 +106,15 @@ func exchangeMetaAuthCode(ctx context.Context, graphURL func(string) string, cli
 	params.Set(oauthParamCode, code)
 
 	label := providerName + " token exchange"
-	respBody, err := DoRequest(ctx, http.MethodGet, graphURL("oauth/access_token")+"?"+params.Encode(), nil, nil)
+	respBody, err := doMetaRequest(ctx, http.MethodPost, graphURL("oauth/access_token"), strings.NewReader(params.Encode()), map[string]string{headerContentType: contentTypeForm})
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", label, err)
+		return nil, &OAuthStepError{Step: OAuthStepCodeExchange, Err: fmt.Errorf("%s: %w", label, err)}
 	}
-
-	tokenResp, err := decodeFacebookToken(label, respBody)
+	token, err := decodeFacebookToken(label, respBody)
 	if err != nil {
-		return nil, err
+		return nil, &OAuthStepError{Step: OAuthStepCodeExchange, Err: err}
 	}
-
-	longLived, err := exchangeMetaLongLivedToken(ctx, graphURL, clientID, clientSecret, providerName, tokenResp.AccessToken)
-	if err != nil {
-		return tokenResp, nil
-	}
-	return longLived, nil
+	return token, nil
 }
 
 func exchangeMetaLongLivedToken(ctx context.Context, graphURL func(string) string, clientID, clientSecret, providerName, accessToken string) (*TokenResult, error) {
@@ -119,11 +125,23 @@ func exchangeMetaLongLivedToken(ctx context.Context, graphURL func(string) strin
 	params.Set("fb_exchange_token", accessToken)
 
 	label := providerName + " long-lived token exchange"
-	respBody, err := DoRequest(ctx, http.MethodGet, graphURL("oauth/access_token")+"?"+params.Encode(), nil, nil)
+	respBody, err := doMetaRequest(ctx, http.MethodPost, graphURL("oauth/access_token"), strings.NewReader(params.Encode()), map[string]string{headerContentType: contentTypeForm})
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", label, err)
+		return nil, &OAuthStepError{Step: OAuthStepLongLivedTokenExchange, Err: fmt.Errorf("%s: %w", label, err)}
 	}
-	return decodeFacebookToken(label, respBody)
+	token, err := decodeFacebookToken(label, respBody)
+	if err != nil {
+		return nil, &OAuthStepError{Step: OAuthStepLongLivedTokenExchange, Err: err}
+	}
+	return token, nil
+}
+
+// metaShortLivedTokenLifetime separates short-lived user tokens, which last
+// about an hour, from tokens that already last for days or never expire.
+const metaShortLivedTokenLifetime = 24 * time.Hour
+
+func metaTokenIsShortLived(token *TokenResult) bool {
+	return token.ExpiresIn > 0 && time.Duration(token.ExpiresIn)*time.Second < metaShortLivedTokenLifetime
 }
 
 func decodeFacebookToken(label string, respBody []byte) (*TokenResult, error) {
@@ -149,7 +167,7 @@ func decodeFacebookToken(label string, respBody []byte) (*TokenResult, error) {
 	return &TokenResult{
 		AccessToken: tokenResp.AccessToken,
 		ExpiresIn:   tokenResp.ExpiresIn,
-		TokenType:   firstNonEmptyString(tokenResp.TokenType, tokenTypeBearer),
+		TokenType:   textutil.FirstNonEmpty(tokenResp.TokenType, tokenTypeBearer),
 	}, nil
 }
 
@@ -168,7 +186,7 @@ func fetchMetaGrantedScopes(ctx context.Context, graphURL func(string) string, a
 	endpoint := graphURL("me/permissions") + "?" + url.Values{
 		oauthParamAccessToken: {accessToken},
 	}.Encode()
-	body, err := DoRequest(ctx, http.MethodGet, endpoint, nil, nil)
+	body, err := doMetaRequest(ctx, http.MethodGet, endpoint, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +217,7 @@ func (f *FacebookAdapter) RefreshToken(_ context.Context, _ RefreshTokenInput) (
 }
 
 func (f *FacebookAdapter) GetProfile(ctx context.Context, accessToken string) (*UserProfile, error) {
-	respBody, err := DoRequest(ctx, http.MethodGet, f.graphURL("me?fields=id,name&access_token="+url.QueryEscape(accessToken)), nil, nil)
+	respBody, err := doMetaRequest(ctx, http.MethodGet, f.graphURL("me?fields=id,name&access_token="+url.QueryEscape(accessToken)), nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("facebook profile: %w", err)
 	}
@@ -230,7 +248,7 @@ func (f *FacebookAdapter) GetProfile(ctx context.Context, accessToken string) (*
 
 func (f *FacebookAdapter) RefreshAccountMetadata(ctx context.Context, accessToken string, _ AccountMetadataRequest) (*UserProfile, error) {
 	endpoint := f.graphURL("me?fields=id,name,username,picture.type(square)&access_token=" + url.QueryEscape(accessToken))
-	respBody, err := DoRequest(ctx, http.MethodGet, endpoint, nil, nil)
+	respBody, err := doMetaRequest(ctx, http.MethodGet, endpoint, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("facebook page profile: %w", err)
 	}
@@ -242,7 +260,7 @@ func (f *FacebookAdapter) RefreshAccountMetadata(ctx context.Context, accessToke
 		return nil, fmt.Errorf("facebook page profile returned no id")
 	}
 	return &UserProfile{
-		ID: page.ID, Username: firstNonEmptyString(page.Username, page.Name),
+		ID: page.ID, Username: textutil.FirstNonEmpty(page.Username, page.Name),
 		DisplayName: page.Name, AvatarURL: page.Picture.Data.URL,
 	}, nil
 }
@@ -256,7 +274,7 @@ func (f *FacebookAdapter) ListAccountSelections(ctx context.Context, token *Toke
 	for _, page := range pages {
 		options = append(options, AccountSelectionOption{
 			ID:          page.ID,
-			Username:    firstNonEmptyString(page.Username, page.Name),
+			Username:    textutil.FirstNonEmpty(page.Username, page.Name),
 			DisplayName: page.Name,
 			AvatarURL:   page.Picture.Data.URL,
 			Kind:        "page",
@@ -293,7 +311,7 @@ func (f *FacebookAdapter) SelectAccount(ctx context.Context, token *TokenResult,
 
 		return &SelectedAccount{
 			AccountID:        page.ID,
-			AccountUsername:  firstNonEmptyString(page.Username, page.Name),
+			AccountUsername:  textutil.FirstNonEmpty(page.Username, page.Name),
 			AccountAvatarURL: page.Picture.Data.URL,
 			Token:            &pageToken,
 		}, nil
@@ -321,6 +339,14 @@ func (f *FacebookAdapter) Publish(ctx context.Context, accessToken, pageID strin
 	result, err := executePublishWrite(req, "publish_graph_object", func() (string, error) {
 		return f.publish(ctx, accessToken, pageID, req)
 	})
+	var pending *facebookPendingError
+	if errors.As(err, &pending) {
+		return pending.result, nil
+	}
+	var failure *facebookVideoFailure
+	if errors.As(err, &failure) {
+		return failure.result, failure.err
+	}
 	return result, normalizeMetaPublishError(err)
 }
 
@@ -350,24 +376,15 @@ func (f *FacebookAdapter) publish(ctx context.Context, accessToken, pageID strin
 			}
 		}
 		if len(req.PlatformMediaIDs) == 1 {
-			return f.publishPhoto(ctx, accessToken, pageID, req.Content, req.PlatformMediaIDs[0])
+			return f.publishPhoto(ctx, accessToken, pageID, req.Content, req.PlatformMediaIDs[0], mediaAltTextAt(req, 0))
 		}
-		return f.publishMultiPhoto(ctx, accessToken, pageID, req.Content, req.PlatformMediaIDs)
+		return f.publishMultiPhoto(ctx, accessToken, pageID, req)
 	}
 }
 
 func (f *FacebookAdapter) publishReel(ctx context.Context, accessToken, pageID string, req *PublishRequest, mediaURL string) (string, error) {
-	finishValues := map[string]string{
-		"video_state": "PUBLISHED",
-		"description": strings.TrimSpace(firstNonEmptyString(settingString(req.Settings, "video_description"), req.Description, req.Content)),
-	}
-	if title := firstNonEmptyString(settingString(req.Settings, "video_title"), req.Title); title != "" {
-		finishValues["title"] = title
-	}
-	if _, exists := req.Settings["share_to_feed"]; exists {
-		finishValues["share_to_feed"] = strconv.FormatBool(settingBool(req.Settings, "share_to_feed"))
-	}
-	return f.publishHostedVideo(ctx, accessToken, pageID, "video_reels", "facebook reel", mediaURL, finishValues)
+	edge, label, finishValues := facebookVideoFinishRequest(req)
+	return f.publishHostedVideo(ctx, accessToken, pageID, edge, label, mediaURL, finishValues, req)
 }
 
 func (f *FacebookAdapter) publishHostedVideo(
@@ -378,6 +395,7 @@ func (f *FacebookAdapter) publishHostedVideo(
 	label string,
 	mediaURL string,
 	finishValues map[string]string,
+	req *PublishRequest,
 ) (string, error) {
 	startResponse, err := DoFormURLEncoded(ctx, http.MethodPost, f.graphURL(pageID+"/"+edge), map[string]string{
 		"upload_phase":        "start",
@@ -399,37 +417,121 @@ func (f *FacebookAdapter) publishHostedVideo(
 	if err := validateFacebookUploadURL(start.UploadURL); err != nil {
 		return "", err
 	}
-	uploadResponse, err := DoRequestNoRedirect(ctx, http.MethodPost, start.UploadURL, nil, map[string]string{
-		headerAuthorization: "OAuth " + accessToken,
-		"file_url":          mediaURL,
-	})
+	if err := req.Checkpoint(pendingFacebookVideo("transfer", start.VideoID)); err != nil {
+		return "", err
+	}
+	uploadResponse, err := doFacebookRupload(ctx, start.UploadURL, accessToken, mediaURL)
 	if err != nil {
-		return "", fmt.Errorf("%s transfer: %w", label, err)
+		return "", facebookVideoOutcomeError("transfer", start.VideoID, fmt.Errorf("%s transfer: %w", label, err))
 	}
 	var uploaded struct {
 		Success bool `json:"success"`
 	}
-	if err := json.Unmarshal(uploadResponse, &uploaded); err != nil || !uploaded.Success {
-		return "", fmt.Errorf("%s transfer was not accepted", label)
+	if err := json.Unmarshal(uploadResponse, &uploaded); err != nil {
+		return "", err
+	}
+	if !uploaded.Success {
+		return "", facebookVideoOutcomeError("transfer", start.VideoID, &HTTPError{StatusCode: http.StatusBadRequest, Code: "facebook_video_transfer_rejected"})
+	}
+	if err := req.Checkpoint(pendingFacebookVideo("processing", start.VideoID)); err != nil {
+		return "", err
 	}
 	if err := f.waitForFacebookVideoUpload(ctx, accessToken, start.VideoID); err != nil {
-		return "", fmt.Errorf("%s processing: %w", label, err)
+		return "", facebookVideoOutcomeError("processing", start.VideoID, fmt.Errorf("%s processing: %w", label, err))
+	}
+	return f.finishHostedVideo(ctx, accessToken, pageID, edge, label, start.VideoID, finishValues, req)
+}
+
+func doFacebookRupload(ctx context.Context, uploadURL, accessToken, mediaURL string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("creating request: %w", err)
+	}
+	req.Header.Set(headerAuthorization, "OAuth "+accessToken)
+	req.Header.Set("file_url", mediaURL)
+
+	client := *httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, sanitizeTransportError(err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := readProviderBody(resp)
+	if err != nil {
+		if isResponseTooLarge(err) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("reading response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		httpErr := NewHTTPError(resp.StatusCode, resp.Header, respBody)
+		if isMetaRobotsBlockedMediaError(respBody) {
+			if providerErr, ok := httpErr.(*HTTPError); ok {
+				providerErr.Code = "meta:media_url_blocked_by_robots"
+				return nil, providerErr
+			}
+		}
+		return nil, normalizeMetaPublishError(httpErr)
+	}
+	return respBody, nil
+}
+
+// isMetaRobotsBlockedMediaError inspects bounded rupload JSON diagnostics for
+// Meta's FileUrlProcessingError / robots.txt block without retaining response text.
+func isMetaRobotsBlockedMediaError(body []byte) bool {
+	if len(body) == 0 || len(body) > 256*1024 {
+		return false
+	}
+	var payload struct {
+		DebugInfo struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"debug_info"`
+		Error struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return false
+	}
+	combined := strings.ToLower(payload.DebugInfo.Type + " " + payload.DebugInfo.Message + " " + payload.Error.Type + " " + payload.Error.Message)
+	return strings.Contains(combined, "fileurlprocessingerror") && strings.Contains(combined, "robots.txt")
+}
+
+func (f *FacebookAdapter) finishHostedVideo(ctx context.Context, accessToken, pageID, edge, label, videoID string, finishValues map[string]string, req *PublishRequest) (string, error) {
+	if err := req.Checkpoint(pendingFacebookVideo("publishing", videoID)); err != nil {
+		return "", err
 	}
 	finishValues["upload_phase"] = "finish"
-	finishValues["video_id"] = start.VideoID
+	finishValues["video_id"] = videoID
 	finishValues[oauthParamAccessToken] = accessToken
 	finishResponse, err := DoFormURLEncoded(ctx, http.MethodPost, f.graphURL(pageID+"/"+edge), finishValues, nil)
 	if err != nil {
-		return "", fmt.Errorf("%s publish: %w", label, err)
+		return "", facebookVideoOutcomeError("publishing", videoID, fmt.Errorf("%s publish: %w", label, err))
+	}
+	var acknowledgement struct {
+		Success *bool `json:"success"`
+	}
+	if json.Unmarshal(finishResponse, &acknowledgement) == nil && acknowledgement.Success != nil && !*acknowledgement.Success {
+		return "", facebookVideoOutcomeError("publishing", videoID, &HTTPError{StatusCode: http.StatusBadRequest, Code: "facebook_video_publish_rejected"})
 	}
 	finishedID, err := facebookPublishedID(label+" publish", finishResponse)
-	if err != nil {
-		if strings.Contains(err.Error(), "missing published id") {
-			return start.VideoID, nil
-		}
+	if err != nil && !strings.Contains(err.Error(), "missing published id") {
+		return "", facebookVideoOutcomeError("publishing", videoID, err)
+	}
+	pending := pendingFacebookVideo("publishing", videoID)
+	if finishedID != "" && finishedID != videoID {
+		pending.ProviderReference += ":" + finishedID
+	}
+	if err := req.Checkpoint(pending); err != nil {
 		return "", err
 	}
-	return finishedID, nil
+	return "", &facebookPendingError{result: pending}
 }
 
 func validateFacebookUploadURL(rawURL string) error {
@@ -456,7 +558,7 @@ func (f *FacebookAdapter) waitForFacebookVideoUpload(ctx context.Context, access
 			"fields":              {"status"},
 			oauthParamAccessToken: {accessToken},
 		}
-		response, err := DoRequest(ctx, http.MethodGet, f.graphURL(videoID)+"?"+query.Encode(), nil, nil)
+		response, err := doMetaRequest(ctx, http.MethodGet, f.graphURL(videoID)+"?"+query.Encode(), nil, nil)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -473,9 +575,9 @@ func (f *FacebookAdapter) waitForFacebookVideoUpload(ctx context.Context, access
 			return fmt.Errorf("decoding Facebook video status: %w", err)
 		}
 		if statusResponse.Status.failed() {
-			return fmt.Errorf("facebook could not process the video")
+			return &HTTPError{StatusCode: http.StatusBadRequest, Code: "facebook_video_processing_failed"}
 		}
-		if statusResponse.Status.complete() {
+		if statusResponse.Status.uploadComplete() {
 			return nil
 		}
 	}
@@ -486,6 +588,7 @@ type facebookVideoStatus struct {
 	VideoStatus     string             `json:"video_status"`
 	UploadingPhase  facebookVideoPhase `json:"uploading_phase"`
 	ProcessingPhase facebookVideoPhase `json:"processing_phase"`
+	PublishingPhase facebookVideoPhase `json:"publishing_phase"`
 }
 
 type facebookVideoPhase struct {
@@ -496,13 +599,14 @@ type facebookVideoPhase struct {
 }
 
 func (s facebookVideoStatus) failed() bool {
-	return s.UploadingPhase.Error.Message != "" || s.ProcessingPhase.Error.Message != "" ||
+	return s.UploadingPhase.Error.Message != "" || s.ProcessingPhase.Error.Message != "" || s.PublishingPhase.Error.Message != "" || s.PublishingPhase.Status == "error" ||
 		s.UploadingPhase.Status == "error" || s.ProcessingPhase.Status == "error" ||
 		s.VideoStatus == "error" || s.VideoStatus == "expired"
 }
 
-func (s facebookVideoStatus) complete() bool {
-	return s.UploadingPhase.Status == "complete" || s.VideoStatus == "ready" || s.VideoStatus == "upload_complete"
+func (s facebookVideoStatus) uploadComplete() bool {
+	// Finish starts provider processing, so upload readiness cannot wait for it.
+	return !s.failed() && (s.UploadingPhase.Status == "complete" || s.VideoStatus == "upload_complete" || s.VideoStatus == "ready")
 }
 
 func isTransientFacebookVideoPollError(err error) bool {
@@ -545,12 +649,15 @@ func (f *FacebookAdapter) publishFeedPost(ctx context.Context, accessToken, page
 	return id, err
 }
 
-func (f *FacebookAdapter) publishPhoto(ctx context.Context, accessToken, pageID, caption, mediaURL string) (string, error) {
+func (f *FacebookAdapter) publishPhoto(ctx context.Context, accessToken, pageID, caption, mediaURL, altText string) (string, error) {
 	values := map[string]string{
 		"url":                 mediaURL,
 		"caption":             strings.TrimSpace(caption),
 		"published":           "true",
 		oauthParamAccessToken: accessToken,
+	}
+	if altText != "" {
+		values["alt_text_custom"] = altText
 	}
 	respBody, err := DoFormURLEncoded(ctx, http.MethodPost, f.graphURL(pageID+"/photos"), values, nil)
 	if err != nil {
@@ -562,10 +669,10 @@ func (f *FacebookAdapter) publishPhoto(ctx context.Context, accessToken, pageID,
 func (f *FacebookAdapter) publishVideo(ctx context.Context, accessToken, pageID string, req *PublishRequest, mediaURL string) (string, error) {
 	values := map[string]string{
 		"file_url":            mediaURL,
-		"description":         strings.TrimSpace(firstNonEmptyString(settingString(req.Settings, "video_description"), req.Description, req.Content)),
+		"description":         facebookVideoDescription(req),
 		oauthParamAccessToken: accessToken,
 	}
-	if title := firstNonEmptyString(settingString(req.Settings, "video_title"), req.Title); title != "" {
+	if title := textutil.FirstNonEmpty(settingString(req.Settings, "video_title"), req.Title); title != "" {
 		values["title"] = title
 	}
 	respBody, err := DoFormURLEncoded(ctx, http.MethodPost, f.graphURL(pageID+"/videos"), values, nil)
@@ -575,17 +682,27 @@ func (f *FacebookAdapter) publishVideo(ctx context.Context, accessToken, pageID 
 	return facebookPublishedID("facebook video publish", respBody)
 }
 
-func (f *FacebookAdapter) publishMultiPhoto(ctx context.Context, accessToken, pageID, message string, mediaURLs []string) (string, error) {
-	attached := make([]string, 0, len(mediaURLs))
-	for _, mediaURL := range mediaURLs {
-		photoID, err := f.uploadUnpublishedPhoto(ctx, accessToken, pageID, mediaURL)
+func facebookVideoDescription(req *PublishRequest) string {
+	// Caption annotations distinguish an authored empty caption from legacy inheritance.
+	if req.Settings["caption_mentions"] != nil {
+		if caption, ok := req.Settings["video_description"].(string); ok {
+			return strings.TrimSpace(caption)
+		}
+	}
+	return strings.TrimSpace(textutil.FirstNonEmpty(settingString(req.Settings, "video_description"), req.Description, req.Content))
+}
+
+func (f *FacebookAdapter) publishMultiPhoto(ctx context.Context, accessToken, pageID string, req *PublishRequest) (string, error) {
+	attached := make([]string, 0, len(req.PlatformMediaIDs))
+	for index, mediaURL := range req.PlatformMediaIDs {
+		photoID, err := f.uploadUnpublishedPhoto(ctx, accessToken, pageID, mediaURL, mediaAltTextAt(req, index))
 		if err != nil {
 			return "", err
 		}
 		attached = append(attached, fmt.Sprintf(`{"media_fbid":"%s"}`, photoID))
 	}
 	values := map[string]string{
-		"message":             strings.TrimSpace(message),
+		"message":             strings.TrimSpace(req.Content),
 		oauthParamAccessToken: accessToken,
 	}
 	for index, item := range attached {
@@ -598,11 +715,14 @@ func (f *FacebookAdapter) publishMultiPhoto(ctx context.Context, accessToken, pa
 	return facebookPublishedID("facebook multi-photo publish", respBody)
 }
 
-func (f *FacebookAdapter) uploadUnpublishedPhoto(ctx context.Context, accessToken, pageID, mediaURL string) (string, error) {
+func (f *FacebookAdapter) uploadUnpublishedPhoto(ctx context.Context, accessToken, pageID, mediaURL, altText string) (string, error) {
 	values := map[string]string{
 		"url":                 mediaURL,
 		"published":           "false",
 		oauthParamAccessToken: accessToken,
+	}
+	if altText != "" {
+		values["alt_text_custom"] = altText
 	}
 	respBody, err := DoFormURLEncoded(ctx, http.MethodPost, f.graphURL(pageID+"/photos"), values, nil)
 	if err != nil {
@@ -620,9 +740,10 @@ func (f *FacebookAdapter) publishStory(ctx context.Context, accessToken, pageID 
 		return "", fmt.Errorf("facebook stories require a publicly-accessible HTTPS media URL")
 	}
 	if isVideoMime(req.Media[0].MimeType) {
-		return f.publishHostedVideo(ctx, accessToken, pageID, "video_stories", "facebook story", mediaURL, map[string]string{})
+		edge, label, values := facebookVideoFinishRequest(req)
+		return f.publishHostedVideo(ctx, accessToken, pageID, edge, label, mediaURL, values, req)
 	}
-	photoID, err := f.uploadUnpublishedPhoto(ctx, accessToken, pageID, mediaURL)
+	photoID, err := f.uploadUnpublishedPhoto(ctx, accessToken, pageID, mediaURL, mediaAltTextAt(req, 0))
 	if err != nil {
 		return "", err
 	}
@@ -661,7 +782,49 @@ type facebookGraphComment struct {
 	Parent struct {
 		ID string `json:"id"`
 	} `json:"parent"`
+	Attachment struct {
+		Type   string `json:"type"`
+		Title  string `json:"title"`
+		URL    string `json:"url"`
+		Target struct {
+			URL string `json:"url"`
+		} `json:"target"`
+		Media struct {
+			Image struct {
+				Src string `json:"src"`
+			} `json:"image"`
+			Source string `json:"source"`
+		} `json:"media"`
+	} `json:"attachment"`
 	Comments metaGraphCollection[facebookGraphComment] `json:"comments"`
+}
+
+// facebookCommentAttachments keeps the media a comment carries. Graph returns
+// an image under attachment.media.image, while attachment.url is the stable
+// photo or video page that outlives the signed CDN image.
+func facebookCommentAttachments(item facebookGraphComment) []CommentAttachment {
+	attachment := item.Attachment
+	image := strings.TrimSpace(attachment.Media.Image.Src)
+	permalink := textutil.FirstNonEmpty(attachment.URL, attachment.Target.URL)
+	link := textutil.FirstNonEmpty(permalink, image, strings.TrimSpace(attachment.Media.Source))
+	if link == "" {
+		return nil
+	}
+	kind := strings.ToLower(strings.TrimSpace(attachment.Type))
+	switch kind {
+	case "photo":
+		kind = "image"
+	case "animated_image":
+		kind = "video"
+	case "", "share":
+		kind = "link"
+	}
+	return []CommentAttachment{{
+		Type:      kind,
+		URL:       link,
+		Name:      strings.TrimSpace(attachment.Title),
+		Thumbnail: image,
+	}}
 }
 
 func facebookCommentFromGraph(item facebookGraphComment, pageID, parentID string) Comment {
@@ -669,17 +832,18 @@ func facebookCommentFromGraph(item facebookGraphComment, pageID, parentID string
 		parentID = item.Parent.ID
 	}
 	return Comment{
-		ID:         item.ID,
-		ParentID:   parentID,
-		AuthorID:   item.From.ID,
-		AuthorName: item.From.Name,
-		Text:       item.Message,
-		CreatedAt:  item.CreatedTime,
-		Hidden:     item.IsHidden,
-		IsOurs:     pageID != "" && item.From.ID == pageID,
-		CanReply:   item.CanComment,
-		CanHide:    item.CanHide,
-		CanDelete:  true,
+		ID:          item.ID,
+		ParentID:    parentID,
+		AuthorID:    item.From.ID,
+		AuthorName:  item.From.Name,
+		Text:        item.Message,
+		CreatedAt:   item.CreatedTime,
+		Hidden:      item.IsHidden,
+		IsOurs:      pageID != "" && item.From.ID == pageID,
+		CanReply:    item.CanComment,
+		CanHide:     item.CanHide,
+		CanDelete:   true,
+		Attachments: facebookCommentAttachments(item),
 	}
 }
 
@@ -704,8 +868,12 @@ func collectFacebookComments(ctx context.Context, origin string, items []faceboo
 	return comments, nil
 }
 
+// Comments can carry their own attachment. The current Comment reference
+// omits the field, but Graph still returns it for photo, video, and link
+// comments.
+const facebookCommentFields = "id,from,message,created_time,is_hidden,can_hide,can_comment,attachment"
+
 func (f *FacebookAdapter) ListComments(ctx context.Context, accessToken, pageID string, externalID string) ([]Comment, error) {
-	const facebookCommentFields = "id,from,message,created_time,is_hidden,can_hide,can_comment"
 	// The comments edge lists top-level comments only. Replies live on each
 	// comment's comments edge; nest that expansion two levels so one poll
 	// also requests a reply-to-a-reply. Keep reverse_chronological so a busy
@@ -737,7 +905,7 @@ func resolveMetaContentURL(
 		"fields":              {field},
 		oauthParamAccessToken: {accessToken},
 	}
-	body, err := DoRequest(ctx, http.MethodGet, graphURL(externalID)+"?"+query.Encode(), nil, nil)
+	body, err := doMetaRequest(ctx, http.MethodGet, graphURL(externalID)+"?"+query.Encode(), nil, nil)
 	if err != nil {
 		return "", fmt.Errorf("%s post permalink: %w", providerName, err)
 	}
@@ -773,7 +941,7 @@ func (f *FacebookAdapter) HideComment(ctx context.Context, accessToken, _ string
 
 func (f *FacebookAdapter) DeleteComment(ctx context.Context, accessToken, _ string, commentID string) error {
 	endpoint := f.graphURL(commentID) + "?access_token=" + url.QueryEscape(accessToken)
-	if _, err := DoRequest(ctx, http.MethodDelete, endpoint, nil, nil); err != nil {
+	if _, err := doMetaRequest(ctx, http.MethodDelete, endpoint, nil, nil); err != nil {
 		return fmt.Errorf("facebook delete comment: %w", err)
 	}
 	return nil
@@ -792,7 +960,7 @@ func facebookPublishedID(label string, respBody []byte) (string, error) {
 	if err := json.Unmarshal(respBody, &publishResp); err != nil {
 		return "", fmt.Errorf("decoding %s: %w", label, err)
 	}
-	if publishResp.Error.Message != "" {
+	if publishResp.Error.Message != "" || firstSafeProviderCode([]any{publishResp.Error.Code}) != "" {
 		// Same embedded-error handling as Instagram: classify the embedded
 		// {code, subcode} and never retain the message.
 		code := firstSafeProviderCode([]any{publishResp.Error.Code})
@@ -805,65 +973,11 @@ func facebookPublishedID(label string, respBody []byte) (string, error) {
 			Subcode:    firstSafeProviderCode([]any{publishResp.Error.Subcode}),
 		})
 	}
-	id := firstNonEmptyString(publishResp.PostID, publishResp.ID)
+	id := textutil.FirstNonEmpty(publishResp.PostID, publishResp.ID)
 	if id == "" {
 		return "", fmt.Errorf("%s: missing published id", label)
 	}
 	return id, nil
-}
-
-func validateFacebookMedia(media []MediaItem) []MediaValidationIssue {
-	if len(media) == 0 {
-		return nil
-	}
-	if len(media) > 10 {
-		return []MediaValidationIssue{{
-			Provider: providerFacebook,
-			Severity: severityError,
-			Message:  "Facebook photo posts support up to 10 media attachments.",
-		}}
-	}
-	if len(media) > 1 {
-		for _, item := range media {
-			if isFacebookPhotoMime(item.MimeType) {
-				continue
-			}
-			return []MediaValidationIssue{{
-				Provider: providerFacebook,
-				MediaID:  item.ID,
-				Severity: severityError,
-				Message:  "Facebook multi-photo posts support JPEG, PNG, or WebP images only.",
-			}}
-		}
-		return nil
-	}
-	if isFacebookPhotoMime(media[0].MimeType) || isFacebookVideoMime(media[0].MimeType) {
-		return nil
-	}
-	return []MediaValidationIssue{{
-		Provider: providerFacebook,
-		MediaID:  media[0].ID,
-		Severity: severityError,
-		Message:  "Facebook supports one JPEG, PNG, WebP, MP4, or MOV attachment.",
-	}}
-}
-
-func isFacebookPhotoMime(mimeType string) bool {
-	switch strings.ToLower(strings.TrimSpace(mimeType)) {
-	case "image/jpeg", "image/png", "image/webp":
-		return true
-	default:
-		return false
-	}
-}
-
-func isFacebookVideoMime(mimeType string) bool {
-	switch strings.ToLower(strings.TrimSpace(mimeType)) {
-	case videoTypeMP4, "video/quicktime":
-		return true
-	default:
-		return false
-	}
 }
 
 func facebookScopes() []string {
@@ -876,5 +990,133 @@ func facebookScopes() []string {
 		"pages_manage_metadata",
 		"pages_manage_posts",
 		"pages_messaging",
+	}
+}
+
+func pendingFacebookVideo(stage, videoID string) PublishResult {
+	return PublishResult{SubmissionState: PublishSubmissionPending, ProviderState: "facebook_video_" + stage, ProviderReference: "fb1:" + stage + ":" + videoID, RetrySafety: PublishRetryReconcileOnly, ReconcileAfter: time.Minute}
+}
+
+func (f *FacebookAdapter) ResumePublish(ctx context.Context, token, pageID string, req *PublishRequest, reference string) (PublishResult, error) {
+	if req == nil {
+		return PublishResult{SubmissionState: PublishSubmissionRejected, RetrySafety: PublishRetryNever}, fmt.Errorf("missing Facebook publish request")
+	}
+	stage, videoID, publishedID, err := parseFacebookVideoCheckpoint(reference)
+	if err != nil {
+		return PublishResult{SubmissionState: PublishSubmissionRejected, RetrySafety: PublishRetryNever}, err
+	}
+	pending := pendingFacebookVideo(stage, videoID)
+	pending.ProviderReference = reference
+	body, err := doMetaRequest(ctx, http.MethodGet, f.graphURL(videoID)+"?fields=status&access_token="+url.QueryEscape(token), nil, nil)
+	if err != nil {
+		failure := facebookVideoOutcomeError(stage, videoID, err)
+		var outcome *facebookVideoFailure
+		errors.As(failure, &outcome)
+		outcome.result.ProviderReference = reference
+		return outcome.result, outcome.err
+	}
+	var response struct {
+		Status facebookVideoStatus `json:"status"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return pending, err
+	}
+	status := response.Status
+	if status.failed() {
+		pending.SubmissionState = PublishSubmissionRejected
+		pending.RetrySafety = PublishRetryNever
+		return pending, &HTTPError{StatusCode: http.StatusBadRequest, Code: "facebook_video_processing_failed"}
+	}
+	if status.PublishingPhase.Status == "complete" || status.VideoStatus == "published" {
+		// Reel comments and video insights use the upload's video ID. The
+		// finish response may instead identify its associated feed post.
+		if req.Profile != "story" && req.OutputProfile != "facebook.story" {
+			publishedID = videoID
+		}
+		result := AcceptedPublishResult(publishedID)
+		result.ProviderReference = reference
+		return result, nil
+	}
+	if stage == "publishing" {
+		return pending, nil
+	}
+	if !status.uploadComplete() {
+		return pending, nil
+	}
+	edge, label, values := facebookVideoFinishRequest(req)
+	// finishHostedVideo reports success as pending confirmation, never as nil.
+	_, err = f.finishHostedVideo(ctx, token, pageID, edge, label, videoID, values, req)
+	var waiting *facebookPendingError
+	if errors.As(err, &waiting) {
+		return waiting.result, nil
+	}
+	var failure *facebookVideoFailure
+	if errors.As(err, &failure) {
+		return failure.result, failure.err
+	}
+	return pendingFacebookVideo("publishing", videoID), err
+}
+
+type facebookPendingError struct{ result PublishResult }
+
+func (e *facebookPendingError) Error() string {
+	return "Facebook video publication is pending confirmation"
+}
+
+// Preserve accepted upload identity, but expose confirmed provider rejection.
+type facebookVideoFailure struct {
+	result PublishResult
+	err    error
+}
+
+func (e *facebookVideoFailure) Error() string { return e.err.Error() }
+func (e *facebookVideoFailure) Unwrap() error { return e.err }
+func facebookVideoOutcomeError(stage, videoID string, err error) error {
+	normalized := normalizeMetaPublishError(err)
+	result := pendingFacebookVideo(stage, videoID)
+	var providerErr *HTTPError
+	if errors.As(normalized, &providerErr) && providerErr.StatusCode >= 400 && providerErr.StatusCode < 500 && providerErr.StatusCode != 408 && providerErr.StatusCode != 429 {
+		result.SubmissionState = PublishSubmissionRejected
+		result.RetrySafety = PublishRetryNever
+	}
+	return &facebookVideoFailure{result: result, err: normalized}
+}
+
+func facebookVideoFinishRequest(req *PublishRequest) (string, string, map[string]string) {
+	if req.Profile == "story" || req.OutputProfile == "facebook.story" {
+		return "video_stories", "facebook story", map[string]string{}
+	}
+	finishValues := map[string]string{
+		"video_state": "PUBLISHED",
+		"description": facebookVideoDescription(req),
+	}
+	if title := textutil.FirstNonEmpty(settingString(req.Settings, "video_title"), req.Title); title != "" {
+		finishValues["title"] = title
+	}
+	if _, exists := req.Settings["share_to_feed"]; exists {
+		finishValues["share_to_feed"] = strconv.FormatBool(settingBool(req.Settings, "share_to_feed"))
+	}
+	return "video_reels", "facebook reel", finishValues
+}
+
+func parseFacebookVideoCheckpoint(reference string) (string, string, string, error) {
+	parts := strings.Split(reference, ":")
+	if (len(parts) != 3 && len(parts) != 4) || parts[0] != "fb1" || !safeContentID.MatchString(parts[2]) {
+		return "", "", "", fmt.Errorf("invalid Facebook video checkpoint")
+	}
+	stage, videoID := parts[1], parts[2]
+	publishedID := videoID
+	if len(parts) == 4 {
+		if !safeContentID.MatchString(parts[3]) {
+			return "", "", "", fmt.Errorf("invalid Facebook publication identity")
+		}
+		publishedID = parts[3]
+	}
+
+	switch stage {
+	case "transfer", "processing", "publishing":
+		return stage, videoID, publishedID, nil
+	default:
+		return "", "", "", fmt.Errorf("unsupported Facebook video checkpoint")
 	}
 }

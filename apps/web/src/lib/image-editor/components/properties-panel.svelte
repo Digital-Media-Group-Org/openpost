@@ -2,44 +2,53 @@
 	import { imageEditorMixedValue, useImageEditor } from '../editor.svelte';
 	import { defaultImageAdjustments } from '../document';
 	import { defaultTextCurve } from '../effects';
-	import { Input } from '$lib/components/ui/input';
-	import { Button } from '$lib/components/ui/button';
-	import { Slider } from '$lib/components/ui/slider';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import * as Collapsible from '$lib/components/ui/collapsible';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import ColorPicker from '$lib/components/color-picker.svelte';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { SliderRow } from '#lib/components/editor-density/index.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import * as Collapsible from '#lib/components/ui/collapsible/index.ts';
+	import IconTooltip from './icon-tooltip.svelte';
+	import ColorPicker from '#lib/components/color-picker.svelte';
 	import ImageColorWorkspace from './image-color-workspace.svelte';
 	import LayerEffectsPanel from './layer-effects-panel.svelte';
+	import LensEffectProperties from './lens-effect-properties.svelte';
+	import AnimationProperties from './animation-properties.svelte';
 	import PageBackgroundEditor from './page-background-editor.svelte';
 	import TextContentProperties from './text-content-properties.svelte';
 	import { textRunStyleAt } from '../text-runs';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { m } from '$lib/paraglide/messages';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	import {
 		EDITOR_COLOR_GRADE_PRESETS,
 		editorColorGradePresetLabel
-	} from '$lib/editor-color-grade/presets';
+	} from '#lib/editor-color-grade/presets.ts';
 	import type { ImageEditorImageAdjustments, ImageEditorTextCurveType } from '../types';
+	import {
+		IMAGE_EDITOR_ALIGN_ACTIONS,
+		imageEditorAlignActionDisabledReason,
+		imageEditorAlignActionEnabled,
+		runImageEditorAlignAction
+	} from '../layer-align';
 
 	let {
 		onOpenMedia = () => undefined,
 		onOpenLayers,
+		onAIEdit,
 		colorWorkspace = false
 	}: {
 		onOpenMedia?: () => void;
 		onOpenLayers?: () => void;
+		onAIEdit?: () => void;
 		colorWorkspace?: boolean;
 	} = $props();
 
 	const editor = useImageEditor();
 	let layer = $derived(editor.selectedLayers[0] ?? null);
+	/** A mixed selection shows only shared properties, never one layer type's controls. */
+	let singleType = $derived(editor.selectedLayers.every((item) => item.type === layer?.type));
 	let layerLocked = $derived(layer ? editor.isLayerLocked(layer.id) : false);
 	let selectionLocked = $derived(
 		editor.selectedLayers.every((item) => editor.isLayerLocked(item.id))
-	);
-	let anySelectionLocked = $derived(
-		editor.selectedLayers.some((item) => editor.isLayerLocked(item.id))
 	);
 	let textRange = $derived(
 		editor.textRange?.pageID === editor.activePageID && editor.textRange.layerID === layer?.id
@@ -104,15 +113,6 @@
 		return Number.isFinite(value) ? value : fallback;
 	}
 
-	function align(axis: 'horizontal' | 'vertical'): void {
-		if (!layer || !editor.document) return;
-		editor.updateTransform(layer.id, {
-			...(axis === 'horizontal'
-				? { x: (editor.activePageDimensions.width - layer.transform.width) / 2 }
-				: { y: (editor.activePageDimensions.height - layer.transform.height) / 2 })
-		});
-	}
-
 	function updateNumericTransform(key: 'x' | 'y' | 'width' | 'height', event: Event): void {
 		if (!layer || !selectedTransform) return;
 		const value = numberValue(event, selectedTransform[key]);
@@ -150,6 +150,11 @@
 			return;
 		}
 		editor.updateTransform(layer.id, { [key]: value });
+	}
+
+	function updateSelectedOpacityPercent(percent: number): void {
+		const result = editor.updateSelectedOpacity(percent / 100);
+		applicationFeedback = partialApplicationMessage(result);
 	}
 
 	function updateCrop(key: 'x' | 'y' | 'width' | 'height', event: Event, fallback: number): void {
@@ -193,6 +198,38 @@
 				Math.min(editor.activePageDimensions.height - nextHeight, centerY - nextHeight / 2)
 			);
 		});
+	}
+
+	function updateCurveStrength(percent: number): void {
+		const text = layer?.text;
+		const curve = text?.curve;
+		if (!layer || !text || !curve) return;
+		editor.updateLayer(
+			layer.id,
+			{
+				text: {
+					...text,
+					curve: { ...curve, strength: percent / 100 }
+				}
+			},
+			`text-curve-strength:${layer.id}`
+		);
+	}
+
+	function updateCurveOffset(percent: number): void {
+		const text = layer?.text;
+		const curve = text?.curve;
+		if (!layer || !text || !curve) return;
+		editor.updateLayer(
+			layer.id,
+			{
+				text: {
+					...text,
+					curve: { ...curve, offset: percent / 100 }
+				}
+			},
+			`text-curve-offset:${layer.id}`
+		);
 	}
 
 	type AdjustmentControl = readonly [
@@ -283,14 +320,35 @@
 			<PageBackgroundEditor {onOpenMedia} />
 		{:else}
 			<div class="space-y-5">
-				{#if editor.selectedLayers.length > 1}
-					<p class="rounded-md border bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground">
-						{m.image_editor_mixed_layer_properties({
-							count: editor.selectedLayers.length,
-							name: layer.name
-						})}
-					</p>
-				{/if}
+				<div
+					class="flex flex-wrap items-center gap-0.5"
+					role="toolbar"
+					aria-label={m.image_editor_align()}
+					data-testid="image-editor-align-row"
+				>
+					{#each IMAGE_EDITOR_ALIGN_ACTIONS as action (action.id)}
+						{#if action.separatorBefore}<span class="mx-1 h-4 w-px bg-border" aria-hidden="true"
+							></span>{/if}
+						<IconTooltip
+							label={action.label()}
+							hint={imageEditorAlignActionDisabledReason(editor, action)}
+						>
+							{#snippet trigger(props)}
+								<Button
+									{...props}
+									variant="ghost"
+									size="icon-sm"
+									class="size-7 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 [@media(pointer:coarse)]:size-11"
+									aria-label={action.label()}
+									aria-disabled={!imageEditorAlignActionEnabled(editor, action)}
+									onclick={() => runImageEditorAlignAction(editor, action)}
+								>
+									<ProtectedIcon icon={action.icon} />
+								</Button>
+							{/snippet}
+						</IconTooltip>
+					{/each}
+				</div>
 				{#if applicationFeedback}
 					<p
 						class="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-xs"
@@ -299,332 +357,12 @@
 						{applicationFeedback}
 					</p>
 				{/if}
-				{#if layer.type === 'text' && layer.text}
-					<TextContentProperties />
+				{#if singleType && layer.image?.animation}
+					<!-- An animated layer's frames are its main edit, so they lead the inspector. -->
+					{#key layer.id}<AnimationProperties {layer} />{/key}
 				{/if}
-				<Collapsible.Root bind:open={layerActionsOpen} class="border-t pt-2">
-					<Collapsible.Trigger>
-						{#snippet child({ props })}
-							<button
-								{...props}
-								type="button"
-								class="flex min-h-7 w-full items-center gap-2 rounded-md px-2 text-left text-xs font-semibold hover:bg-muted"
-							>
-								<span class="min-w-0 flex-1">{m.image_editor_layer()}</span>
-								<span class="max-w-32 truncate text-[11px] font-normal text-muted-foreground">
-									{layer.name}
-								</span>
-								<ThemeIcon
-									role="chevron-down"
-									class={`size-3.5 transition-transform ${layerActionsOpen ? 'rotate-180' : ''}`}
-								/>
-							</button>
-						{/snippet}
-					</Collapsible.Trigger>
-					<Collapsible.Content class="space-y-2 pt-2">
-						<label for="layer-name" class="block text-xs font-medium"
-							>{m.image_editor_layer_name()}</label
-						>
-						<Input
-							id="layer-name"
-							value={layer.name}
-							disabled={!editor.canEdit}
-							oninput={(event) => {
-								const name = event.currentTarget.value;
-								if (name.trim()) editor.updateLayer(layer.id, { name }, `layer-name:${layer.id}`);
-							}}
-							onblur={(event) => {
-								const name = event.currentTarget.value.trim();
-								if (!name) event.currentTarget.value = layer.name;
-								else if (name !== layer.name)
-									editor.updateLayer(layer.id, { name }, `layer-name:${layer.id}`);
-							}}
-							onkeydown={(event) => {
-								if (event.key === 'Enter') event.currentTarget.blur();
-							}}
-						/>
-						<div class="grid grid-cols-2 gap-2">
-							<Button variant="outline" size="sm" onclick={() => align('horizontal')}
-								>{m.image_editor_center_x()}</Button
-							>
-							<Button variant="outline" size="sm" onclick={() => align('vertical')}
-								>{m.image_editor_center_y()}</Button
-							>
-						</div>
-						<div class="grid grid-cols-4 gap-1">
-							<Tooltip.Root>
-								<Tooltip.Trigger>
-									{#snippet child({ props })}
-										<Button
-											{...props}
-											variant="outline"
-											size="icon-sm"
-											onclick={() => editor.reorderLayer(layer.id, 'front')}
-											aria-label={m.image_editor_bring_front()}
-											><ProtectedIcon icon="editor-arrange-front" /></Button
-										>
-									{/snippet}
-								</Tooltip.Trigger>
-								<Tooltip.Content>{m.image_editor_bring_front()}</Tooltip.Content>
-							</Tooltip.Root>
-							<Tooltip.Root>
-								<Tooltip.Trigger>
-									{#snippet child({ props })}
-										<Button
-											{...props}
-											variant="outline"
-											size="icon-sm"
-											onclick={() => editor.reorderLayer(layer.id, 'back')}
-											aria-label={m.image_editor_send_back()}
-											><ProtectedIcon icon="editor-arrange-back" /></Button
-										>
-									{/snippet}
-								</Tooltip.Trigger>
-								<Tooltip.Content>{m.image_editor_send_back()}</Tooltip.Content>
-							</Tooltip.Root>
-							<Tooltip.Root>
-								<Tooltip.Trigger>
-									{#snippet child({ props })}
-										<Button
-											{...props}
-											variant="outline"
-											size="icon-sm"
-											onclick={() => editor.duplicateSelected()}
-											aria-label={m.image_editor_duplicate()}><ThemeIcon role="copy" /></Button
-										>
-									{/snippet}
-								</Tooltip.Trigger>
-								<Tooltip.Content>{m.image_editor_duplicate()}</Tooltip.Content>
-							</Tooltip.Root>
-							<Tooltip.Root>
-								<Tooltip.Trigger>
-									{#snippet child({ props })}
-										<Button
-											{...props}
-											variant="destructive"
-											size="icon-sm"
-											disabled={selectionLocked}
-											onclick={() => editor.deleteSelected()}
-											aria-label={m.image_editor_delete_layer()}><ThemeIcon role="delete" /></Button
-										>
-									{/snippet}
-								</Tooltip.Trigger>
-								<Tooltip.Content>{m.image_editor_delete_layer()}</Tooltip.Content>
-							</Tooltip.Root>
-						</div>
-					</Collapsible.Content>
-				</Collapsible.Root>
-
-				<Collapsible.Root bind:open={transformOpen} class="border-t pt-2">
-					<Collapsible.Trigger>
-						{#snippet child({ props })}
-							<button
-								{...props}
-								type="button"
-								class="flex min-h-7 w-full items-center gap-2 rounded-md px-2 text-left text-xs font-semibold hover:bg-muted"
-							>
-								<span class="min-w-0 flex-1">{m.image_editor_transform()}</span>
-								{#if selectedTransform}
-									<span class="shrink-0 text-[11px] font-normal text-muted-foreground tabular-nums">
-										{Math.round(selectedTransform.width)}×{Math.round(selectedTransform.height)}
-									</span>
-								{/if}
-								<ThemeIcon
-									role="chevron-down"
-									class={`size-3.5 transition-transform ${transformOpen ? 'rotate-180' : ''}`}
-								/>
-							</button>
-						{/snippet}
-					</Collapsible.Trigger>
-					<Collapsible.Content class="space-y-2 pt-2">
-						{#if editor.selectedLayers.length > 1}
-							<div class="space-y-1.5 rounded-md border bg-muted/20 p-2">
-								<p class="text-xs font-medium">
-									{m.image_editor_transform_layers()}
-								</p>
-								<div class="grid grid-cols-3 gap-1">
-									<Button
-										variant="outline"
-										size="xs"
-										disabled={anySelectionLocked}
-										onclick={() => editor.alignSelected('left')}
-										>{m.image_editor_align_left()}</Button
-									>
-									<Button
-										variant="outline"
-										size="xs"
-										disabled={anySelectionLocked}
-										onclick={() => editor.alignSelected('center_x')}
-										>{m.image_editor_align_center()}</Button
-									>
-									<Button
-										variant="outline"
-										size="xs"
-										disabled={anySelectionLocked}
-										onclick={() => editor.alignSelected('right')}
-										>{m.image_editor_align_right()}</Button
-									>
-									<Button
-										variant="outline"
-										size="xs"
-										disabled={anySelectionLocked}
-										onclick={() => editor.alignSelected('top')}>{m.image_editor_align_top()}</Button
-									>
-									<Button
-										variant="outline"
-										size="xs"
-										disabled={anySelectionLocked}
-										onclick={() => editor.alignSelected('center_y')}
-										>{m.image_editor_align_middle()}</Button
-									>
-									<Button
-										variant="outline"
-										size="xs"
-										disabled={anySelectionLocked}
-										onclick={() => editor.alignSelected('bottom')}
-										>{m.image_editor_align_bottom()}</Button
-									>
-								</div>
-								{#if editor.selectedLayers.length > 2}
-									<div class="grid grid-cols-2 gap-1">
-										<Button
-											variant="outline"
-											size="xs"
-											disabled={anySelectionLocked}
-											onclick={() => editor.distributeSelected('horizontal')}
-											>{m.image_editor_distribute_x()}</Button
-										>
-										<Button
-											variant="outline"
-											size="xs"
-											disabled={anySelectionLocked}
-											onclick={() => editor.distributeSelected('vertical')}
-											>{m.image_editor_distribute_y()}</Button
-										>
-									</div>
-								{/if}
-							</div>
-						{/if}
-						<div class="grid grid-cols-2 gap-2">
-							{#each [['X', 'x'], ['Y', 'y'], ['W', 'width'], ['H', 'height']] as [label, key] (key)}
-								<label class="grid grid-cols-[1.5rem_1fr] items-center">
-									<span class="text-xs text-muted-foreground">{label}</span>
-									<Input
-										type="number"
-										min={key === 'width' || key === 'height' ? 1 : undefined}
-										value={Math.round(
-											selectedTransform?.[key as 'x' | 'y' | 'width' | 'height'] ?? 0
-										)}
-										disabled={!editor.canEdit || selectionLocked}
-										oninput={(event) =>
-											updateNumericTransform(key as 'x' | 'y' | 'width' | 'height', event)}
-									/>
-								</label>
-							{/each}
-						</div>
-						<Button
-							variant={aspectLocked ? 'secondary' : 'ghost'}
-							size="xs"
-							aria-pressed={aspectLocked}
-							onclick={() => (aspectLocked = !aspectLocked)}
-						>
-							{#if aspectLocked}<ThemeIcon role="link" />{:else}<ThemeIcon role="unlink" />{/if}
-							{m.image_editor_lock_aspect_ratio()}
-						</Button>
-						<div class="space-y-1">
-							<div class="flex items-center justify-between gap-2">
-								<span class="text-xs">{m.image_editor_rotation()}</span>
-								<div class="flex items-center gap-1">
-									<Input
-										type="number"
-										min="-180"
-										max="180"
-										value={Math.round(selectedTransform?.rotation ?? 0)}
-										class="h-7 w-16 px-1.5 text-right text-xs"
-										disabled={!editor.canEdit || selectionLocked}
-										oninput={(event) =>
-											updateSelectedTransform(
-												'rotation',
-												numberValue(event, selectedTransform?.rotation ?? 0)
-											)}
-									/>
-									<Button
-										variant="ghost"
-										size="icon-xs"
-										onclick={() => updateSelectedTransform('rotation', 0)}
-										disabled={!editor.canEdit || selectionLocked}
-										aria-label={m.image_editor_reset_rotation()}
-										title={m.image_editor_reset_rotation()}
-									>
-										<ProtectedIcon icon="editor-rotate-left" />
-									</Button>
-								</div>
-							</div>
-							<Slider
-								value={selectedTransform?.rotation ?? 0}
-								min={-180}
-								max={180}
-								step={1}
-								disabled={!editor.canEdit || selectionLocked}
-								ariaLabel={m.image_editor_rotation()}
-								onValueChange={(rotation) => updateSelectedTransform('rotation', rotation)}
-							/>
-						</div>
-						<div class="grid grid-cols-2 gap-2">
-							<Button
-								variant={selectedTransform?.flip_x ? 'secondary' : 'outline'}
-								size="sm"
-								onclick={() =>
-									updateSelectedTransform('flip_x', !(selectedTransform?.flip_x ?? false))}
-							>
-								<ProtectedIcon icon="editor-flip-horizontal" />
-								{m.image_editor_flip_x()}
-							</Button>
-							<Button
-								variant={selectedTransform?.flip_y ? 'secondary' : 'outline'}
-								size="sm"
-								onclick={() =>
-									updateSelectedTransform('flip_y', !(selectedTransform?.flip_y ?? false))}
-							>
-								<ProtectedIcon icon="editor-flip-vertical" />
-								{m.image_editor_flip_y()}
-							</Button>
-						</div>
-						<label class="grid gap-1 text-xs">
-							<span>
-								{mixedOpacity.mixed
-									? m.image_editor_opacity_mixed()
-									: m.image_editor_opacity({
-											value: Math.round(layer.opacity * 100)
-										})}
-							</span>
-							<Slider
-								min={0}
-								max={1}
-								step={0.01}
-								value={layer.opacity}
-								disabled={!editor.canEdit || selectionLocked}
-								ariaLabel={m.image_editor_opacity({
-									value: Math.round(layer.opacity * 100)
-								})}
-								onValueChange={(opacity) => {
-									const result = editor.updateSelectedOpacity(opacity);
-									applicationFeedback = partialApplicationMessage(result);
-								}}
-							/>
-						</label>
-					</Collapsible.Content>
-				</Collapsible.Root>
-
-				{#if layer.type !== 'group'}
-					{#key layer.id}<LayerEffectsPanel {layer} />{/key}
-				{/if}
-
-				{#if layer.type === 'text' && layer.text}
-					<section class="space-y-2 border-t pt-4">
-						<h3 class="text-xs font-medium text-muted-foreground">
-							{m.image_editor_format()}
-						</h3>
+				{#if singleType && layer.type === 'text' && layer.text}
+					<TextContentProperties>
 						<div class="grid grid-cols-2 gap-2">
 							<label class="grid gap-1 text-xs">
 								<span>{m.image_editor_style()}</span>
@@ -764,59 +502,29 @@
 							</label>
 							{#if layer.text.curve && layer.text.curve.type !== 'none'}
 								{#if ['arc_up', 'arc_down', 'wave'].includes(layer.text.curve.type)}
-									<label class="grid gap-1 text-xs">
-										<span
-											>{m.image_editor_curve_strength()} · {Math.round(
-												layer.text.curve.strength * 100
-											)}%</span
-										>
-										<Slider
-											value={layer.text.curve.strength}
-											min={0.05}
-											max={1}
-											step={0.01}
-											disabled={!editor.canEdit || layerLocked}
-											ariaLabel={m.image_editor_curve_strength()}
-											onValueChange={(strength) =>
-												editor.updateLayer(
-													layer.id,
-													{
-														text: {
-															...layer.text!,
-															curve: { ...layer.text!.curve!, strength }
-														}
-													},
-													`text-curve-strength:${layer.id}`
-												)}
-										/>
-									</label>
-								{/if}
-								<label class="grid gap-1 text-xs">
-									<span
-										>{m.image_editor_curve_offset()} · {Math.round(
-											layer.text.curve.offset * 100
-										)}%</span
-									>
-									<Slider
-										value={layer.text.curve.offset}
-										min={-1}
-										max={1}
-										step={0.01}
+									<SliderRow
+										label={m.image_editor_curve_strength()}
+										value={layer.text.curve.strength * 100}
+										min={5}
+										max={100}
+										step={1}
+										precision={0}
 										disabled={!editor.canEdit || layerLocked}
-										ariaLabel={m.image_editor_curve_offset()}
-										onValueChange={(offset) =>
-											editor.updateLayer(
-												layer.id,
-												{
-													text: {
-														...layer.text!,
-														curve: { ...layer.text!.curve!, offset }
-													}
-												},
-												`text-curve-offset:${layer.id}`
-											)}
+										onValueChange={updateCurveStrength}
+										onValueCommit={updateCurveStrength}
 									/>
-								</label>
+								{/if}
+								<SliderRow
+									label={m.image_editor_curve_offset()}
+									value={layer.text.curve.offset * 100}
+									min={-100}
+									max={100}
+									step={1}
+									precision={0}
+									disabled={!editor.canEdit || layerLocked}
+									onValueChange={updateCurveOffset}
+									onValueCommit={updateCurveOffset}
+								/>
 								<Button
 									variant={layer.text.curve.reverse ? 'secondary' : 'outline'}
 									size="xs"
@@ -905,14 +613,10 @@
 									}
 								})}>{m.image_editor_clear_text_effects()}</Button
 						>
-					</section>
+					</TextContentProperties>
 				{/if}
-
-				{#if layer.type === 'shape' && layer.shape}
+				{#if singleType && layer.type === 'shape' && layer.shape}
 					<section class="space-y-2 border-t pt-4">
-						<h3 class="text-xs font-medium text-muted-foreground">
-							{m.image_editor_shape()}
-						</h3>
 						<label class="grid gap-1 text-xs">
 							<span>{m.image_editor_shape_kind()}</span>
 							<AppSelect
@@ -960,12 +664,19 @@
 							/>
 						</label>
 						<Button
-							variant={layer.shape.fill === '#00000000' ? 'secondary' : 'ghost'}
+							variant="ghost"
 							size="xs"
+							class="border {layer.shape.fill === '#00000000'
+								? 'border-primary/40 bg-primary/15 font-medium text-foreground'
+								: 'border-border text-muted-foreground'}"
+							aria-pressed={layer.shape.fill === '#00000000'}
 							disabled={!editor.canEdit || layerLocked || layer.shape.kind === 'line'}
 							onclick={() =>
 								editor.updateLayer(layer.id, {
-									shape: { ...layer.shape!, fill: '#00000000' }
+									shape: {
+										...layer.shape!,
+										fill: layer.shape!.fill === '#00000000' ? '#ffffff' : '#00000000'
+									}
 								})}
 						>
 							{m.image_editor_no_fill()}
@@ -1005,12 +716,19 @@
 							</label>
 						</div>
 						<Button
-							variant={layer.shape.stroke_width === 0 ? 'secondary' : 'ghost'}
+							variant="ghost"
 							size="xs"
+							class="border {layer.shape.stroke_width === 0
+								? 'border-primary/40 bg-primary/15 font-medium text-foreground'
+								: 'border-border text-muted-foreground'}"
+							aria-pressed={layer.shape.stroke_width === 0}
 							disabled={!editor.canEdit || layerLocked}
 							onclick={() =>
 								editor.updateLayer(layer.id, {
-									shape: { ...layer.shape!, stroke_width: 0 }
+									shape: {
+										...layer.shape!,
+										stroke_width: layer.shape!.stroke_width === 0 ? 2 : 0
+									}
 								})}
 						>
 							{m.image_editor_no_stroke()}
@@ -1040,7 +758,7 @@
 					</section>
 				{/if}
 
-				{#if layer.type === 'image' && layer.image}
+				{#if singleType && layer.type === 'image' && layer.image}
 					<section class="space-y-2 border-t pt-4">
 						<h3 class="text-xs font-medium text-muted-foreground">
 							{m.image_editor_image()}
@@ -1066,6 +784,15 @@
 								class="h-7 w-full"
 							/>
 						</label>
+						<Button
+							variant="outline"
+							size="sm"
+							class="w-full [@media(pointer:coarse)]:min-h-11"
+							disabled={!editor.canEdit || layerLocked}
+							onclick={() => editor.fillPageWithSelectedImages()}
+						>
+							<ProtectedIcon icon="editor-fill" />{m.image_editor_fill_page()}
+						</Button>
 						<Collapsible.Root bind:open={cropOpen} class="rounded-md border">
 							<div class="flex min-h-7 items-center gap-1 px-1">
 								<Collapsible.Trigger>
@@ -1073,8 +800,7 @@
 										<button
 											{...props}
 											type="button"
-											class="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded px-1.5 text-left text-xs font-medium hover:bg-muted"
-											title={m.image_editor_crop_percent()}
+											class="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded px-1.5 text-start text-xs font-medium hover:bg-muted"
 										>
 											<ProtectedIcon icon="editor-crop" class="size-3.5" />
 											<span class="min-w-0 flex-1">{m.image_editor_crop()}</span>
@@ -1170,7 +896,7 @@
 										<button
 											{...props}
 											type="button"
-											class="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded px-1.5 text-left text-xs font-medium hover:bg-muted"
+											class="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded px-1.5 text-start text-xs font-medium hover:bg-muted"
 										>
 											<span class="min-w-0 flex-1">{m.image_editor_adjustments()}</span>
 											<ThemeIcon
@@ -1199,29 +925,243 @@
 									<div class="space-y-3 not-first:border-t not-first:pt-3">
 										<h4 class="text-xs font-medium">{group.label}</h4>
 										{#each group.controls as [label, key, min, max] (key)}
-											<label class="grid gap-1 text-xs">
-												<span class="flex items-center justify-between gap-2">
-													<span>{label}</span>
-													<span class="text-muted-foreground tabular-nums">
-														{Math.round(layer.image.adjustments[key] * 100)}
-													</span>
-												</span>
-												<Slider
-													{min}
-													{max}
-													step={0.01}
-													value={layer.image.adjustments[key]}
-													disabled={!editor.canEdit || layerLocked}
-													ariaLabel={label}
-													onValueChange={(value) => setAdjustment(key, value)}
-												/>
-											</label>
+											<SliderRow
+												{label}
+												value={layer.image.adjustments[key] * 100}
+												min={min * 100}
+												max={max * 100}
+												step={1}
+												precision={0}
+												disabled={!editor.canEdit || layerLocked}
+												onValueChange={(value) => setAdjustment(key, value / 100)}
+												onValueCommit={(value) => setAdjustment(key, value / 100)}
+											/>
 										{/each}
 									</div>
 								{/each}
 							</Collapsible.Content>
 						</Collapsible.Root>
 					</section>
+					{#if onAIEdit && !layer.image.animation}<Button
+							variant="outline"
+							class="w-full [@media(pointer:coarse)]:min-h-11"
+							disabled={!editor.canEdit || layerLocked || editor.selectedLayers.length !== 1}
+							onclick={onAIEdit}><ThemeIcon role="image-add" />{m.image_ai_edit()}</Button
+						>{/if}
+				{/if}
+				<Collapsible.Root bind:open={transformOpen} class="border-t pt-2">
+					<Collapsible.Trigger>
+						{#snippet child({ props })}
+							<button
+								{...props}
+								type="button"
+								class="flex min-h-7 w-full items-center gap-2 rounded-md px-2 text-start text-xs font-semibold hover:bg-muted"
+							>
+								<span class="min-w-0 flex-1">{m.image_editor_transform()}</span>
+								{#if selectedTransform}
+									<span class="shrink-0 text-[11px] font-normal text-muted-foreground tabular-nums">
+										{Math.round(selectedTransform.width)}×{Math.round(selectedTransform.height)}
+									</span>
+								{/if}
+								<ThemeIcon
+									role="chevron-down"
+									class={`size-3.5 transition-transform ${transformOpen ? 'rotate-180' : ''}`}
+								/>
+							</button>
+						{/snippet}
+					</Collapsible.Trigger>
+					<Collapsible.Content class="space-y-2 pt-2">
+						<div class="grid grid-cols-2 gap-2">
+							{#each [['X', 'x'], ['Y', 'y'], ['W', 'width'], ['H', 'height']] as [label, key] (key)}
+								<label class="grid grid-cols-[1.5rem_1fr] items-center">
+									<span class="text-xs text-muted-foreground">{label}</span>
+									<Input
+										type="number"
+										min={key === 'width' || key === 'height' ? 1 : undefined}
+										value={Math.round(
+											selectedTransform?.[key as 'x' | 'y' | 'width' | 'height'] ?? 0
+										)}
+										disabled={!editor.canEdit || selectionLocked}
+										oninput={(event) =>
+											updateNumericTransform(key as 'x' | 'y' | 'width' | 'height', event)}
+									/>
+								</label>
+							{/each}
+						</div>
+						<Button
+							variant={aspectLocked ? 'secondary' : 'ghost'}
+							size="xs"
+							aria-pressed={aspectLocked}
+							onclick={() => (aspectLocked = !aspectLocked)}
+						>
+							{#if aspectLocked}<ThemeIcon role="link" />{:else}<ThemeIcon role="unlink" />{/if}
+							{m.image_editor_lock_aspect_ratio()}
+						</Button>
+						<div class="flex items-center gap-1">
+							<div class="min-w-0 flex-1">
+								<SliderRow
+									label={m.image_editor_rotation()}
+									value={selectedTransform?.rotation ?? 0}
+									min={-180}
+									max={180}
+									step={1}
+									precision={0}
+									disabled={!editor.canEdit || selectionLocked}
+									onValueChange={(rotation) => updateSelectedTransform('rotation', rotation)}
+									onValueCommit={(rotation) => updateSelectedTransform('rotation', rotation)}
+								/>
+							</div>
+							<IconTooltip label={m.image_editor_reset_rotation()}>
+								{#snippet trigger(props)}
+									<Button
+										{...props}
+										variant="ghost"
+										size="icon-xs"
+										onclick={() => updateSelectedTransform('rotation', 0)}
+										disabled={!editor.canEdit || selectionLocked}
+										aria-label={m.image_editor_reset_rotation()}
+									>
+										<ProtectedIcon icon="editor-rotate-left" />
+									</Button>
+								{/snippet}
+							</IconTooltip>
+						</div>
+						<div class="grid grid-cols-2 gap-2">
+							<Button
+								variant={selectedTransform?.flip_x ? 'secondary' : 'outline'}
+								size="sm"
+								onclick={() =>
+									updateSelectedTransform('flip_x', !(selectedTransform?.flip_x ?? false))}
+							>
+								<ProtectedIcon icon="editor-flip-horizontal" />
+								{m.image_editor_flip_x()}
+							</Button>
+							<Button
+								variant={selectedTransform?.flip_y ? 'secondary' : 'outline'}
+								size="sm"
+								onclick={() =>
+									updateSelectedTransform('flip_y', !(selectedTransform?.flip_y ?? false))}
+							>
+								<ProtectedIcon icon="editor-flip-vertical" />
+								{m.image_editor_flip_y()}
+							</Button>
+						</div>
+						<SliderRow
+							label={mixedOpacity.mixed
+								? m.image_editor_opacity_mixed()
+								: m.image_editor_opacity({ value: Math.round(layer.opacity * 100) })}
+							value={layer.opacity * 100}
+							min={0}
+							max={100}
+							step={1}
+							precision={0}
+							disabled={!editor.canEdit || selectionLocked}
+							onValueChange={updateSelectedOpacityPercent}
+							onValueCommit={updateSelectedOpacityPercent}
+						/>
+					</Collapsible.Content>
+				</Collapsible.Root>
+				<Collapsible.Root bind:open={layerActionsOpen} class="border-t pt-2">
+					<Collapsible.Trigger>
+						{#snippet child({ props })}
+							<button
+								{...props}
+								type="button"
+								class="flex min-h-7 w-full items-center gap-2 rounded-md px-2 text-start text-xs font-semibold hover:bg-muted"
+							>
+								<span class="min-w-0 flex-1">{m.image_editor_layer()}</span>
+								<span class="max-w-32 truncate text-[11px] font-normal text-muted-foreground">
+									{layer.name}
+								</span>
+								<ThemeIcon
+									role="chevron-down"
+									class={`size-3.5 transition-transform ${layerActionsOpen ? 'rotate-180' : ''}`}
+								/>
+							</button>
+						{/snippet}
+					</Collapsible.Trigger>
+					<Collapsible.Content class="space-y-2 pt-2">
+						<label for="layer-name" class="block text-xs font-medium"
+							>{m.image_editor_layer_name()}</label
+						>
+						<Input
+							id="layer-name"
+							value={layer.name}
+							disabled={!editor.canEdit}
+							oninput={(event) => {
+								const name = event.currentTarget.value;
+								if (name.trim()) editor.updateLayer(layer.id, { name }, `layer-name:${layer.id}`);
+							}}
+							onblur={(event) => {
+								const name = event.currentTarget.value.trim();
+								if (!name) event.currentTarget.value = layer.name;
+								else if (name !== layer.name)
+									editor.updateLayer(layer.id, { name }, `layer-name:${layer.id}`);
+							}}
+							onkeydown={(event) => {
+								if (event.key === 'Enter') event.currentTarget.blur();
+							}}
+						/>
+						<div class="grid grid-cols-4 gap-1">
+							<IconTooltip label={m.image_editor_bring_front()}>
+								{#snippet trigger(props)}
+									<Button
+										{...props}
+										variant="outline"
+										size="icon-sm"
+										onclick={() => editor.reorderLayer(layer.id, 'front')}
+										aria-label={m.image_editor_bring_front()}
+										><ProtectedIcon icon="editor-arrange-front" /></Button
+									>
+								{/snippet}
+							</IconTooltip>
+							<IconTooltip label={m.image_editor_send_back()}>
+								{#snippet trigger(props)}
+									<Button
+										{...props}
+										variant="outline"
+										size="icon-sm"
+										onclick={() => editor.reorderLayer(layer.id, 'back')}
+										aria-label={m.image_editor_send_back()}
+										><ProtectedIcon icon="editor-arrange-back" /></Button
+									>
+								{/snippet}
+							</IconTooltip>
+							<IconTooltip label={m.image_editor_duplicate()}>
+								{#snippet trigger(props)}
+									<Button
+										{...props}
+										variant="outline"
+										size="icon-sm"
+										onclick={() => editor.duplicateSelected()}
+										aria-label={m.image_editor_duplicate()}><ThemeIcon role="copy" /></Button
+									>
+								{/snippet}
+							</IconTooltip>
+							<IconTooltip label={m.image_editor_delete_layer()}>
+								{#snippet trigger(props)}
+									<Button
+										{...props}
+										variant="destructive"
+										size="icon-sm"
+										disabled={selectionLocked}
+										onclick={() => editor.deleteSelected()}
+										aria-label={m.image_editor_delete_layer()}><ThemeIcon role="delete" /></Button
+									>
+								{/snippet}
+							</IconTooltip>
+						</div>
+					</Collapsible.Content>
+				</Collapsible.Root>
+
+				{#if layer.type !== 'group'}
+					{#key layer.id}<LayerEffectsPanel {layer} />{/key}
+				{/if}
+				{#if singleType && layer.image}
+					<LensEffectProperties {layer} />
+					{#if !layer.image.animation}
+						{#key layer.id}<AnimationProperties {layer} />{/key}
+					{/if}
 				{/if}
 			</div>
 		{/if}

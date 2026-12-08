@@ -7,6 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/openpost/backend/internal/models"
+	"github.com/openpost/backend/internal/posttext"
 	publicationservice "github.com/openpost/backend/internal/services/publications"
 	"github.com/uptrace/bun"
 )
@@ -38,18 +39,26 @@ func refreshJoinedSourceMedia(ctx context.Context, db bun.IDB, segment *models.R
 	if _, err := db.NewDelete().Model((*models.RenditionSegmentMedia)(nil)).Where("rendition_segment_id = ?", segment.ID).Exec(ctx); err != nil {
 		return err
 	}
+	rows := make([]models.RenditionSegmentMedia, 0, len(projected.Media))
 	for order, media := range projected.Media {
-		row := models.RenditionSegmentMedia{
+		rows = append(rows, models.RenditionSegmentMedia{
 			RenditionSegmentID: segment.ID, MediaID: media.MediaID,
 			Role: publicationFirstNonEmpty(media.Role, "attachment"), DisplayOrder: order,
 			AltText: media.AltText, ThumbnailTimestampMS: media.ThumbnailTimestampMS,
-			SettingsJSON: mustJSON(media.Settings),
-		}
-		if _, err := db.NewInsert().Model(&row).Exec(ctx); err != nil {
-			return err
-		}
+			SettingsJSON: publicationMediaSettingsJSON(media.Settings),
+		})
 	}
-	return nil
+	return insertRows(ctx, db, &rows)
+}
+
+// insertRows writes every row of a slice model in one INSERT. Empty slices
+// are a no-op, since Bun rejects an INSERT without rows.
+func insertRows[T any](ctx context.Context, db bun.IDB, rows *[]T) error {
+	if len(*rows) == 0 {
+		return nil
+	}
+	_, err := db.NewInsert().Model(rows).Exec(ctx)
+	return err
 }
 
 // The legacy aggregate remains a projection of all destination output segments.
@@ -65,20 +74,18 @@ func refreshRenditionMediaProjection(ctx context.Context, db bun.IDB, renditionI
 		return err
 	}
 	seen := map[string]bool{}
+	projection := make([]models.RenditionMedia, 0, len(rows))
 	for _, media := range rows {
 		if seen[media.MediaID] {
 			continue
 		}
-		row := models.RenditionMedia{
+		projection = append(projection, models.RenditionMedia{
 			RenditionID: renditionID, MediaID: media.MediaID, Role: media.Role,
 			DisplayOrder: len(seen), AltText: media.AltText, ThumbnailTimestampMS: media.ThumbnailTimestampMS,
-		}
+		})
 		seen[media.MediaID] = true
-		if _, err := db.NewInsert().Model(&row).Exec(ctx); err != nil {
-			return err
-		}
 	}
-	return nil
+	return insertRows(ctx, db, &projection)
 }
 
 func normalizeJoinedSourceOverrides(input RenditionSegmentInput, canonical []models.PublicationSegment, canonicalInputs []PublicationSegmentInput) (RenditionSegmentInput, error) {
@@ -93,6 +100,28 @@ func normalizeJoinedSourceOverrides(input RenditionSegmentInput, canonical []mod
 		}
 		if _, exists := overrides[matched.ID]; exists {
 			return input, huma.Error400BadRequest("each joined source may appear only once")
+		}
+		authoredBody := matched.Body
+		if source.BodyOverride != nil {
+			authoredBody = *source.BodyOverride
+		}
+		if source.BodyOverride != nil && source.Mentions == nil {
+			var settings map[string]any
+			_ = json.Unmarshal([]byte(matched.SettingsJSON), &settings)
+			inherited, err := posttext.Read(settings)
+			if err != nil {
+				return input, huma.Error400BadRequest(err.Error())
+			}
+			source.Mentions, err = posttext.Remap(matched.Body, authoredBody, inherited)
+			if err != nil {
+				return input, huma.Error400BadRequest(err.Error())
+			}
+		}
+		if err := posttext.Validate(authoredBody, source.Mentions); err != nil {
+			return input, huma.Error400BadRequest(err.Error())
+		}
+		if source.Mentions != nil && source.BodyOverride == nil {
+			source.BodyOverride = &authoredBody
 		}
 		source.PublicationSegmentID = matched.ID
 		if source.MediaInherited {

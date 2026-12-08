@@ -1,5 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
+
+import { adminDatabaseURL, e2eDatabaseName, e2eDatabaseURL } from "./database";
 
 const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -14,11 +17,19 @@ const mastodonPort = port + 14;
 const boundaryURL = `http://${host}:${boundaryPort}`;
 const mastodonCertPath = `/tmp/openpost-app-e2e-${port}-mastodon.crt`;
 const mastodonKeyPath = `/tmp/openpost-app-e2e-${port}-mastodon.key`;
-const dbPath = `/tmp/openpost-app-e2e-${port}.db`;
+// Fails fast, with a clear message, when no PostgreSQL server is configured.
+const adminURL = adminDatabaseURL();
+const databaseName = e2eDatabaseName(port);
+const databaseURL = e2eDatabaseURL(port);
 const reuseExistingServer = process.env.OPENPOST_APP_E2E_REUSE_SERVER === "1";
 const usePrebuiltArtifact = process.env.OPENPOST_E2E_PREBUILT === "1";
-const workers = Number(process.env.OPENPOST_APP_E2E_WORKERS ?? (process.env.CI ? 1 : 2));
-const shardParts = process.env.OPENPOST_APP_E2E_SHARD?.split("/").map(Number);
+// CI builds the dev-tagged server once (with the frontend embedded) and every
+// shard starts that binary instead of compiling it again with `go run`.
+const serverBinary = process.env.OPENPOST_APP_E2E_SERVER_BINARY;
+const defaultWorkers = process.env.CI
+  ? 2
+  : Math.min(5, Math.max(2, Math.floor(os.cpus().length / 2)));
+const workers = Number(process.env.OPENPOST_APP_E2E_WORKERS ?? defaultWorkers);
 const chromiumExecutablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
 // Extra Chromium flags for local runs whose browser renders differently from
 // the pinned CI browser (for example newer engines without overlay
@@ -43,15 +54,26 @@ const chromiumUse = {
   },
 };
 
+// The handoff suite also needs the marketing artifact, so CI runs it apart.
+// Shard the core suite with Playwright's native `--shard`.
+const suite = process.env.OPENPOST_APP_E2E_SUITE;
+if (suite && suite !== "core" && suite !== "handoff")
+  throw new Error("Unknown application browser suite");
+
 export default defineConfig({
   testDir: ".",
+  ...(suite === "handoff" ? { testMatch: "tool-draft-handoff.spec.ts" } : {}),
+  ...(suite === "core" ? { testIgnore: "tool-draft-handoff.spec.ts" } : {}),
   outputDir: `${repositoryRoot}/test-results`,
   fullyParallel: true,
-  shard: shardParts ? { current: shardParts[0], total: shardParts[1] } : undefined,
   workers,
   forbidOnly: !!process.env.CI,
-  failOnFlakyTests: !!process.env.CI,
-  retries: process.env.CI ? 2 : 0,
+  // CI retries a failed test once so a single timing flake cannot fail the
+  // run; the GitHub reporter still annotates every flaky test. Local runs match
+  // that retry budget unless overridden. The nightly qualification run rejects
+  // flakes so they keep getting fixed.
+  retries: process.env.CI ? 1 : Number(process.env.OPENPOST_APP_E2E_RETRIES ?? 1),
+  failOnFlakyTests: process.env.GITHUB_EVENT_NAME === "schedule",
   reporter: process.env.CI
     ? [["github"], ["html", { open: "never", outputFolder: `${repositoryRoot}/playwright-report` }]]
     : "list",
@@ -88,14 +110,21 @@ export default defineConfig({
         OPENPOST_DIAGNOSTICS_ENABLED: "false",
         OPENPOST_DIAGNOSTICS_INGEST_ENABLED: "false",
         OPENPOST_TELEMETRY_ENABLED: "false",
+        // The local suite simulates distinct clients through its controlled loopback upstream.
+        OPENPOST_TRUSTED_PROXY_CIDRS: "127.0.0.1/32,::1/128",
+        // The isolated test server runs all roles after migration, so review admission is safe.
+        OPENPOST_CLIENT_REVIEWS_ENABLED: "true",
+        // Stored Builder fixtures exercise mutations without sending generation requests.
+        OPENPOST_AI_API_KEY: "e2e-unused-openrouter-key",
       },
       command: [
-        `rm -f ${dbPath}`,
-        ...(usePrebuiltArtifact ? [] : ["bun run build -- frontend"]),
+        // Start from a fresh, empty database; the server migrates it on boot.
+        `psql "${adminURL}" -X -v ON_ERROR_STOP=1 -q -c "DROP DATABASE IF EXISTS ${databaseName} WITH (FORCE)" -c "CREATE DATABASE ${databaseName}"`,
+        ...(usePrebuiltArtifact || serverBinary ? [] : ["bun run build -- frontend"]),
         [
           "cd apps/server &&",
           `OPENPOST_PORT=${port}`,
-          `OPENPOST_DATABASE_PATH="file:${dbPath}?cache=shared&mode=rwc"`,
+          `OPENPOST_DATABASE_URL="${databaseURL}"`,
           'OPENPOST_JWT_SECRET="jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj"',
           'OPENPOST_ENCRYPTION_KEY="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"',
           'THREADS_CLIENT_ID="e2e-threads-client"',
@@ -107,7 +136,7 @@ export default defineConfig({
           `OPENPOST_SMTP_PORT=${smtpPort}`,
           "OPENPOST_SMTP_TLS_MODE=none",
           `OPENPOST_APP_URL="${baseURL}"`,
-          "go run -tags dev ./cmd/openpost",
+          serverBinary ? JSON.stringify(serverBinary) : "go run -tags dev ./cmd/openpost",
         ].join(" "),
       ].join(" && "),
       url: baseURL,

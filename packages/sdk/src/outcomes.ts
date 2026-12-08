@@ -1,12 +1,10 @@
 import type { OpenPostRetryDisposition } from "./errors.js";
-import type { Publication, Rendition } from "./types.js";
+import type { Post, PostVariant } from "./types.js";
 
-// Per-destination outcome states. `unknown` means OpenPost accepted the work
-// but the SDK cannot prove the provider result: a `published` rendition
-// without a native id, or a `failed` rendition with no error detail. Unknown
-// outcomes must be reconciled (re-read the publication or check the
-// provider), never blind-retried.
-export type RenditionOutcomeState =
+/**
+ * Per-account outcome. `unknown` means the SDK cannot prove the provider result (published without a native id, or failed without error detail); reconcile before retrying.
+ */
+export type VariantOutcomeState =
   | "draft"
   | "ready"
   | "scheduled"
@@ -15,9 +13,10 @@ export type RenditionOutcomeState =
   | "failed"
   | "unknown";
 
-export interface RenditionOutcome {
-  state: RenditionOutcomeState;
-  renditionId: string;
+/** Outcome of one post variant, with retry guidance. */
+export interface VariantOutcome {
+  state: VariantOutcomeState;
+  variantId: string;
   socialAccountId: string;
   platform: string;
   externalId?: string;
@@ -27,7 +26,7 @@ export interface RenditionOutcome {
   disposition: OpenPostRetryDisposition;
 }
 
-function failedDisposition(rendition: Rendition): {
+function failedDisposition(rendition: PostVariant): {
   retryable: boolean;
   disposition: OpenPostRetryDisposition;
 } {
@@ -40,24 +39,44 @@ function failedDisposition(rendition: Rendition): {
   return { retryable: false, disposition: "never" };
 }
 
-// describeRendition maps one rendition row to an exhaustive outcome. The
-// switch covers every RenditionStatus, so a new server status fails the
-// build here instead of silently falling through in automation.
-export function describeRendition(rendition: Rendition): RenditionOutcome {
+/**
+ * Maps one {@link PostVariant} to a {@link VariantOutcome}.
+ */
+export function describeVariant(rendition: PostVariant): VariantOutcome {
   const base = {
-    renditionId: rendition.id,
+    variantId: rendition.id,
     socialAccountId: rendition.social_account_id,
     platform: rendition.platform,
   };
   switch (rendition.status) {
     case "draft":
-      return { ...base, state: "draft", retryable: false, disposition: "never" };
+      return {
+        ...base,
+        state: "draft",
+        retryable: false,
+        disposition: "never",
+      };
     case "ready":
-      return { ...base, state: "ready", retryable: false, disposition: "never" };
+      return {
+        ...base,
+        state: "ready",
+        retryable: false,
+        disposition: "never",
+      };
     case "scheduled":
-      return { ...base, state: "scheduled", retryable: false, disposition: "never" };
+      return {
+        ...base,
+        state: "scheduled",
+        retryable: false,
+        disposition: "never",
+      };
     case "publishing":
-      return { ...base, state: "publishing", retryable: false, disposition: "never" };
+      return {
+        ...base,
+        state: "publishing",
+        retryable: false,
+        disposition: "never",
+      };
     case "published": {
       if (rendition.external_id) {
         return {
@@ -99,23 +118,31 @@ export function describeRendition(rendition: Rendition): RenditionOutcome {
   }
 }
 
-export type PublicationSummary = "pending" | "complete" | "partial";
+/**
+ * Aggregate result: `complete` when every variant is published, `partial` when some are published, failed, or unknown, else `pending`.
+ */
+export type PostOutcomeStatus = "pending" | "complete" | "partial";
 
-export interface PublicationOutcomeSummary {
-  status: PublicationSummary;
+/** Counts and per-account outcomes for a post. */
+export interface PostOutcomeSummary {
+  status: PostOutcomeStatus;
   total: number;
   published: number;
   failed: number;
   pending: number;
   unknown: number;
-  outcomes: RenditionOutcome[];
+  outcomes: VariantOutcome[];
 }
 
-// summarizePublication derives one aggregate from per-destination outcomes.
-// Partial success is first-class: a publication with both live and failed
-// renditions reports `partial`, never `failed` or `published`.
-export function summarizePublication(publication: Publication): PublicationOutcomeSummary {
-  const outcomes = publication.renditions.map(describeRendition);
+/**
+ * Summarizes a post's per-account results. A finished job does not mean every network published, so call this after `posts.wait`.
+ * @example
+ * const summary = summarizePost(await openpost.posts.get(id));
+ * console.log(summary.status, summary.failed, summary.unknown);
+ * @see {@link https://openpo.st/docs/automate/sdk/reliability#read-the-outcome-per-account}
+ */
+export function summarizePost(publication: Post): PostOutcomeSummary {
+  const outcomes = publication.renditions.map(describeVariant);
   let published = 0;
   let failed = 0;
   let unknown = 0;
@@ -125,7 +152,7 @@ export function summarizePublication(publication: Publication): PublicationOutco
     else if (outcome.state === "unknown") unknown += 1;
   }
   const pending = outcomes.length - published - failed - unknown;
-  const status: PublicationSummary =
+  const status: PostOutcomeStatus =
     outcomes.length > 0 && published === outcomes.length
       ? "complete"
       : published > 0 || failed > 0 || unknown > 0

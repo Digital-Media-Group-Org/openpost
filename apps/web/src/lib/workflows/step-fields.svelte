@@ -4,10 +4,10 @@
 	import Field from './field.svelte';
 	import Choice from './choice.svelte';
 	import CurlImport from './curl-import.svelte';
-	import { Label } from '$lib/components/ui/label';
+	import { Label } from '#lib/components/ui/label/index.ts';
 	import Destinations from './destinations.svelte';
 	import type { SocialAccount } from '@openpost/query-catalog';
-	import { m } from '$lib/paraglide/messages';
+	import { m } from '#lib/paraglide/messages.js';
 	let {
 		step,
 		workspaceID,
@@ -69,7 +69,6 @@
 			{workspaceID}
 			{accounts}
 			inputs={step.inputs ?? {}}
-			required={step.kind === 'build_draft'}
 			{readonly}
 			onchange={oninputs}
 		/>{/if}

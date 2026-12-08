@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/openpost/backend/internal/textutil"
+
 	"github.com/openpost/backend/internal/capabilities"
 	"github.com/openpost/backend/internal/models"
 	publicationservice "github.com/openpost/backend/internal/services/publications"
@@ -79,6 +81,15 @@ func (application *Application) Commit(
 	if err := decodeStoredJSON(record.ResultJSON, &result); err != nil {
 		return Build{}, errors.New("saved publication build result is invalid")
 	}
+	if len(result.Series) > 0 {
+		return Build{}, errors.New("choose series concepts and generate posts before creating drafts")
+	}
+	if len(result.Options) > 0 && result.SelectedOptionID == "" {
+		return Build{}, errors.New("choose a post option before creating the draft")
+	}
+	if err := application.renderPlannedVisuals(ctx, record.WorkspaceID, userID, &request, &result); err != nil {
+		return Build{}, err
+	}
 	selectedMediaIDs := selectedSourceMediaIDs(request.Assets, result)
 	if err := application.validateCommitSourceMedia(ctx, record.WorkspaceID, selectedMediaIDs); err != nil {
 		return Build{}, err
@@ -141,7 +152,7 @@ func (application *Application) validateCommitSourceMedia(ctx context.Context, w
 	if err != nil {
 		return fmt.Errorf("check publication build source media: %w", err)
 	}
-	if count != len(mediaIDs) {
+	if count != int64(len(mediaIDs)) {
 		return ErrBuildSourceUnavailable
 	}
 	return nil
@@ -177,6 +188,7 @@ func publicationCreateCommand(
 				DescriptionOverride:  optionalTextOverride(description),
 				MediaInherited:       &inheritMedia,
 				Media:                segmentMedia,
+				Settings:             buildSegmentSettings(destination.Media, index),
 			})
 		}
 		body, title, description := "", "", ""
@@ -189,7 +201,7 @@ func publicationCreateCommand(
 			SocialAccountID: destination.AccountID,
 			Profile:         contentProfileForOutput(destination.Platform, destination.OutputProfile),
 			OutputProfile:   destination.OutputProfile,
-			FormatLocked:    true,
+			FormatLocked:    new(true),
 			Body:            body,
 			Title:           title,
 			Description:     description,
@@ -212,9 +224,12 @@ func publicationCreateCommand(
 			"destinations":     result.Destinations,
 		},
 	}
+	if request.SeriesOrigin != nil {
+		metadata["series"] = request.SeriesOrigin
+	}
 	command := publicationservice.CreateCommand{
 		WorkspaceID:    workspaceID,
-		Title:          firstNonEmptyBuilderText(result.Direction.Thesis, firstBuilderLine(result.CanonicalText), "Built publication"),
+		Title:          textutil.FirstNonEmpty(result.Direction.Thesis, firstBuilderLine(result.CanonicalText), "Built publication"),
 		Intent:         models.PublishingIntentPost,
 		CreationPreset: models.PublishingIntentPost,
 		SocialSetID:    request.SocialSetID,
@@ -227,6 +242,16 @@ func publicationCreateCommand(
 		Renditions:     renditions,
 	}
 	return command
+}
+
+func buildSegmentSettings(plan MediaPlan, index int) map[string]any {
+	if index != 0 {
+		return nil
+	}
+	if requirement := MediaRequirement(plan); requirement != nil {
+		return map[string]any{"attachment_requirement": requirement}
+	}
+	return nil
 }
 
 func aggregateBuildClaims(result BuildResult) []Claim {
@@ -310,13 +335,4 @@ func firstBuilderLine(value string) string {
 		return strings.TrimSpace(line)
 	}
 	return strings.TrimSpace(value)
-}
-
-func firstNonEmptyBuilderText(values ...string) string {
-	for _, value := range values {
-		if value = strings.TrimSpace(value); value != "" {
-			return value
-		}
-	}
-	return ""
 }

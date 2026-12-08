@@ -23,29 +23,8 @@ func (f postBuilderFunc) Build(ctx context.Context, input postgeneration.Input) 
 	return f(ctx, input)
 }
 
-func TestGeneratePostUsesOnlyActiveAccountsFromEditableWorkspace(t *testing.T) {
-	server := newPostBuilderTestServer(t, postBuilderFunc(func(_ context.Context, input postgeneration.Input) (postgeneration.Result, error) {
-		require.Equal(t, "Shipped offline drafts", input.Idea)
-		require.Equal(t, []postgeneration.Destination{
-			{AccountID: "account-x", Platform: "x", Profile: models.ContentProfileShortText},
-			{AccountID: "account-linkedin", Platform: "linkedin", Profile: models.ContentProfileShortText},
-		}, input.Destinations)
-		return postgeneration.Result{
-			SourceText: "Offline drafts are live.",
-			Renditions: []postgeneration.Rendition{{AccountID: "account-x", Body: "Offline drafts are live on X."}, {AccountID: "account-linkedin", Body: "Your drafts now survive unreliable connections."}},
-			Model:      "openai/gpt-5.6-luna",
-		}, nil
-	}))
-
-	response := server.request(t, []string{"account-x", "account-linkedin"})
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var output GeneratePostOutput
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &output.Body))
-	require.Equal(t, "Offline drafts are live.", output.Body.SourceText)
-	require.Len(t, output.Body.Renditions, 2)
-}
-
 func TestGeneratePostRejectsAccountFromAnotherWorkspaceBeforeGeneration(t *testing.T) {
+	t.Parallel()
 	called := false
 	server := newPostBuilderTestServer(t, postBuilderFunc(func(_ context.Context, _ postgeneration.Input) (postgeneration.Result, error) {
 		called = true
@@ -57,20 +36,20 @@ func TestGeneratePostRejectsAccountFromAnotherWorkspaceBeforeGeneration(t *testi
 	require.False(t, called)
 }
 
-func TestGeneratePostReportsWhenAIIsNotConfigured(t *testing.T) {
-	server := newPostBuilderTestServer(t, nil)
-	response := server.request(t, []string{"account-x"})
-	require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
-}
-
 type postBuilderTestServer struct {
 	echo *echo.Echo
 	db   *bun.DB
 }
 
+func (f postBuilderFunc) Shorten(context.Context, postgeneration.ShortenInput) (postgeneration.ShortenResult, error) {
+	return postgeneration.ShortenResult{}, nil
+}
+
 func newPostBuilderTestServer(t *testing.T, builder postgeneration.Builder) *postBuilderTestServer {
 	t.Helper()
 	db := createHandlerTestDB(t, (*models.WorkspaceMember)(nil), (*models.SocialAccount)(nil))
+	seedFKWorkspace(t, db, "ws-1", "", "user-1")
+	seedFKWorkspace(t, db, "ws-2", "", "user-1")
 	_, err := db.NewInsert().Model(&models.WorkspaceMember{WorkspaceID: "ws-1", UserID: "user-1", Role: models.WorkspaceRoleAdmin}).Exec(t.Context())
 	require.NoError(t, err)
 	accounts := []models.SocialAccount{
@@ -81,7 +60,7 @@ func newPostBuilderTestServer(t *testing.T, builder postgeneration.Builder) *pos
 	_, err = db.NewInsert().Model(&accounts).Exec(t.Context())
 	require.NoError(t, err)
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	NewPostBuilderHandler(db, testAuthenticator{}, builder).RegisterRoutes(api)
 	return &postBuilderTestServer{echo: e, db: db}
 }

@@ -17,7 +17,7 @@ const (
 	processRoleMaintenance processRole = "maintenance"
 )
 
-const processUsage = "usage: openpost [all|web|worker|migrate|check-config|grant-admin --email <address>|rotate-encryption-key]"
+const processUsage = "usage: openpost [all|web|worker|migrate|check-config|grant-admin --email <address>|rotate-encryption-key|db import-sqlite --from <file> --to <url> [--dry-run]]"
 
 type processCommand struct {
 	role                processRole
@@ -25,6 +25,7 @@ type processCommand struct {
 	rotateEncryptionKey bool
 	grantAdminEmail     string
 	showHelp            bool
+	importSQLite        *importSQLiteCommand
 }
 
 func parseProcessCommand(args []string) (processCommand, error) {
@@ -37,11 +38,22 @@ func parseProcessCommand(args []string) (processCommand, error) {
 		}
 		return processCommand{role: processRoleMaintenance, grantAdminEmail: strings.TrimSpace(args[2])}, nil
 	}
+	if args[0] == "db" {
+		command, err := parseImportSQLiteCommand(args[1:])
+		if err != nil {
+			return processCommand{}, fmt.Errorf("%w\n%s", err, processUsage)
+		}
+		return processCommand{importSQLite: command}, nil
+	}
 	if len(args) != 1 {
 		return processCommand{}, fmt.Errorf("%s", processUsage)
 	}
+	return parseSingleWordCommand(args[0])
+}
 
-	switch args[0] {
+// parseSingleWordCommand parses the commands that take no arguments.
+func parseSingleWordCommand(command string) (processCommand, error) {
+	switch command {
 	case string(processRoleAll):
 		return processCommand{role: processRoleAll}, nil
 	case string(processRoleWeb):
@@ -57,7 +69,7 @@ func parseProcessCommand(args []string) (processCommand, error) {
 	case "help", "-h", "--help":
 		return processCommand{showHelp: true}, nil
 	default:
-		return processCommand{}, fmt.Errorf("unknown command %q\n%s", args[0], processUsage)
+		return processCommand{}, fmt.Errorf("unknown command %q\n%s", command, processUsage)
 	}
 }
 

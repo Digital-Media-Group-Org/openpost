@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,14 +14,15 @@ import {
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-export function planCI(files, manifest, { full = false, release = false } = {}) {
+export function planCI(
+  files,
+  manifest,
+  { full = false, release = false, repositoryRoot = root } = {},
+) {
   if (release) {
-    // Release candidates must prove the full core product on their own tag.
-    // A green path-filtered main run is not proof: it may have been canceled
-    // or skipped the backend/security gates that this candidate inherits.
-    // Core gates therefore always run; distributions follow the supplied
-    // published-release diff so a server-only release skips Android/n8n packaging.
-    const filtered = planFiltered(files, manifest);
+    // Tags and nightly runs force the core gates; distributions follow the
+    // published-release diff so a server-only release skips Android/n8n.
+    const filtered = planFiltered(files, manifest, { full, repositoryRoot });
     return {
       ...filtered,
       application: true,
@@ -31,12 +32,93 @@ export function planCI(files, manifest, { full = false, release = false } = {}) 
       image: true,
     };
   }
-  return planFiltered(files, manifest, { full });
+  return planFiltered(files, manifest, { full, repositoryRoot });
 }
 
-function planFiltered(files, manifest, { full = false } = {}) {
+// Resolve workspace consumers from declared dependencies, including native file: packages.
+// An unknown/deleted package or unreadable graph widens checks rather than hiding them.
+function packageConsumers(files, repositoryRoot) {
+  const changed = new Set(
+    files.filter((file) => file.startsWith("packages/")).map((file) => file.split("/")[1]),
+  );
+  if (changed.size === 0) return new Set();
+  const all = new Set(["web", "mobile", "marketing", "docs"]);
+  try {
+    const directories = readdirSync(path.join(repositoryRoot, "packages"), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => `packages/${entry.name}`);
+    directories.push("apps/web", "apps/mobile", "apps/marketing", "apps/docs");
+    const packages = directories.map((directory) => ({
+      directory,
+      ...JSON.parse(readFileSync(path.join(repositoryRoot, directory, "package.json"), "utf8")),
+    }));
+    const byName = new Map(packages.map((pkg) => [pkg.name, pkg]));
+    if (byName.size !== packages.length || packages.some((pkg) => !pkg.name)) return all;
+    const affected = new Set();
+    for (const directory of changed) {
+      const pkg = packages.find((pkg) => pkg.directory === `packages/${directory}`);
+      if (!pkg) return all;
+      affected.add(pkg.name);
+    }
+    for (const pkg of packages) {
+      pkg.localDependencies = Object.keys({
+        ...pkg.dependencies,
+        ...pkg.devDependencies,
+        ...pkg.peerDependencies,
+        ...pkg.optionalDependencies,
+      });
+      const declared = {
+        ...pkg.dependencies,
+        ...pkg.devDependencies,
+        ...pkg.peerDependencies,
+        ...pkg.optionalDependencies,
+      };
+      if (
+        pkg.localDependencies.some(
+          (name) =>
+            (name.startsWith("@openpost/") || /^(?:workspace:|file:)/.test(declared[name])) &&
+            !byName.has(name),
+        )
+      )
+        return all;
+    }
+    let expanded = true;
+    while (expanded) {
+      expanded = false;
+      for (const pkg of packages) {
+        if (!affected.has(pkg.name) && pkg.localDependencies.some((name) => affected.has(name))) {
+          affected.add(pkg.name);
+          expanded = true;
+        }
+      }
+    }
+    return new Set(
+      packages
+        .filter((pkg) => pkg.directory.startsWith("apps/") && affected.has(pkg.name))
+        .map((pkg) => pkg.directory.slice(5)),
+    );
+  } catch {
+    return all;
+  }
+}
+
+function planFiltered(files, manifest, { full = false, repositoryRoot = root } = {}) {
+  const consumers = packageConsumers(files, repositoryRoot);
+  const web = consumers.has("web");
+  const native = consumers.has("mobile");
   const touched = new Set(files.flatMap((file) => classifyReleasePath(file, manifest).surfaces));
-  const delivery = full || touched.has("delivery");
+  // A changelog entry is required on every PR. It must not force the complete
+  // test matrix; the policy job still validates the entry on every PR.
+  // Repository script tests run in the unconditional repository test job;
+  // packages that run their own script tests list them explicitly below.
+  const delivery = full
+    ? true
+    : files.some(
+        (file) =>
+          !file.startsWith("changes/") &&
+          !/^scripts\/.+\.test\.(?:mjs|ts)$/u.test(file) &&
+          classifyReleasePath(file, manifest).surfaces.includes("delivery"),
+      );
   const sharedAssets = manifest.surfaces["shared-assets"].prefixes;
   const matches = (prefixes, paths = []) =>
     full ||
@@ -46,14 +128,38 @@ function planFiltered(files, manifest, { full = false } = {}) {
     );
 
   return {
-    application: full || delivery || touched.has("application") || touched.has("shared-assets"),
+    application:
+      matches([
+        "apps/server/",
+        "apps/cli/",
+        "apps/web/",
+        "apps/mobile/",
+        "tests/app/",
+        "docs/examples/",
+        ...sharedAssets,
+      ]) ||
+      web ||
+      native,
     backend: matches(["apps/server/"], ["go.work", "go.work.sum"]),
-    frontend: matches(
-      ["apps/web/", "packages/", ...sharedAssets],
-      ["package.json", "bun.lock", "bunfig.toml", "turbo.json"],
-    ),
-    marketing: full || delivery || touched.has("marketing") || touched.has("shared-assets"),
-    documentation: full || delivery || touched.has("documentation") || touched.has("shared-assets"),
+    frontend:
+      web ||
+      matches(
+        ["apps/web/", ...sharedAssets],
+        ["package.json", "bun.lock", "bunfig.toml", "turbo.json"],
+      ),
+    marketing:
+      full ||
+      delivery ||
+      consumers.has("marketing") ||
+      files.some((file) => file.startsWith("apps/web/src/lib/")) ||
+      touched.has("marketing") ||
+      touched.has("shared-assets"),
+    documentation:
+      full ||
+      delivery ||
+      consumers.has("docs") ||
+      touched.has("documentation") ||
+      touched.has("shared-assets"),
     cli: matches(["apps/cli/"], ["go.work", "go.work.sum"]),
     n8n: matches(
       ["packages/n8n-nodes-openpost/"],
@@ -64,6 +170,7 @@ function planFiltered(files, manifest, { full = false } = {}) {
         "scripts/generate-selected-automation-contract.test.mjs",
         "scripts/n8n-package-release.mjs",
         "scripts/n8n-package-release.test.mjs",
+        "scripts/npm-registry.mjs",
       ],
     ),
     npm: matches(
@@ -73,8 +180,9 @@ function planFiltered(files, manifest, { full = false } = {}) {
         "package.json",
         "scripts/npm-package-release.mjs",
         "scripts/npm-package-release.test.mjs",
+        "scripts/npm-registry.mjs",
         "scripts/check-npm-package-build.mjs",
-        "scripts/check-npm-package-build.test.mjs",
+        "tests/build/npm-package-build.test.mjs",
         "scripts/verify-published-npm-package.mjs",
       ],
     ),
@@ -82,21 +190,27 @@ function planFiltered(files, manifest, { full = false } = {}) {
       ["apps/server/", "apps/cli/", "apps/web/", "apps/mobile/", "packages/"],
       ["bun.lock", "package.json", "go.work", "go.work.sum"],
     ),
-    image: matches(
-      [
-        "apps/server/",
-        "apps/web/",
-        "packages/",
-        ...sharedAssets,
-        "deploy/docker/",
-        "config/provider-certification/",
-      ],
-      [".dockerignore", "bun.lock", "bunfig.toml", "package.json", "turbo.json"],
-    ),
-    android: matches(
-      ["apps/mobile/", "packages/api-contract/", "packages/query-catalog/", "packages/dither/"],
-      ["apps/web/openapi.json"],
-    ),
+    image:
+      web ||
+      matches(
+        [
+          "apps/server/",
+          "apps/web/",
+          ...sharedAssets,
+          "deploy/docker/",
+          "config/provider-certification/",
+        ],
+        [".dockerignore", "bun.lock", "bunfig.toml", "package.json", "turbo.json"],
+      ),
+    android:
+      full ||
+      native ||
+      files.some(
+        (file) =>
+          file.startsWith("apps/mobile/") ||
+          /^scripts\/(?:mobile-release|android[-/])/.test(file) ||
+          ["apps/web/openapi.json", "bunfig.toml"].includes(file),
+      ),
     cache_contract: files.some(
       (file) =>
         [
@@ -147,9 +261,10 @@ function main() {
     throw new Error("pass --full, --release, or --base REV [--head REV]");
   const files = base ? changedFiles(base, head) : [];
   const plan = planCI(files, manifest, { full, release });
+  const mode = release ? "release" : full ? "full" : "filtered";
   const output = process.env.GITHUB_OUTPUT;
-  for (const [name, enabled] of Object.entries(plan)) {
-    const line = `${name}=${enabled}\n`;
+  for (const [name, value] of Object.entries({ ...plan, mode })) {
+    const line = `${name}=${value}\n`;
     if (output) appendFileSync(output, line);
     else process.stdout.write(line);
   }
@@ -160,7 +275,7 @@ function main() {
       .join("\n");
     appendFileSync(
       summary,
-      `## CI surface plan\n\n${release ? `Release candidate: core gates forced, distributions from ${files.length} changed path(s) since the last published stable release.` : full ? "Full main candidate." : `${files.length} changed path(s).`}\n\n| Check | Decision |\n| --- | --- |\n${rows}\n`,
+      `## CI surface plan\n\n${release ? `Release candidate: core gates forced, distributions from ${files.length} changed path(s) since the last published stable release.` : full ? "Full candidate." : `${files.length} changed path(s).`}\n\n| Check | Decision |\n| --- | --- |\n${rows}\n`,
     );
   }
 }

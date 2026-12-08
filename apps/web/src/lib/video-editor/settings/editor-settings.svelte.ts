@@ -1,5 +1,13 @@
 /* oxlint-disable anti-slop/no-runtime-typeof -- This module parses localStorage JSON at its I/O boundary and validates primitive JSON fields before domain use. */
-import type { TranscriptionModel, TranscriptionQuantization } from '../transcript/engine/types';
+import {
+	CLEANUP_SENSITIVITIES,
+	type CleanupPauseMethod,
+	type CleanupSensitivity
+} from '../transcript/speech-cleanup';
+import type {
+	TranscriptionModel,
+	TranscriptionQuantization
+} from '@openpost/editor-shared/transcript';
 import {
 	DEFAULT_TRANSCRIPTION_MODEL,
 	TRANSCRIPTION_LANGUAGE_OPTIONS,
@@ -11,6 +19,7 @@ import {
 	DEFAULT_CAPTION_STYLE_PRESET_ID,
 	type CaptionStylePresetId
 } from '../typography/caption-style-presets';
+import { storedPanelFractionsSchema, type StoredPanelFractions } from '../shell/panel-sizing';
 
 const STORAGE_KEY = 'openpost-video-editor-settings-v1';
 
@@ -33,6 +42,17 @@ export const COLOR_PALETTES = [
 ] as const;
 export type ColorPalette = (typeof COLOR_PALETTES)[number];
 
+export const KEYFRAME_EDITOR_VIEWS = ['sheet', 'graph', 'split'] as const;
+export type KeyframeEditorView = (typeof KEYFRAME_EDITOR_VIEWS)[number];
+/** Surfaces that host the keyframe editor; each remembers its own view. */
+export type KeyframeEditorHost = 'edit' | 'color' | 'composition';
+// A type alias (not an interface) so the settings record stays assignable to JSON.
+export type KeyframeEditorViews = {
+	edit: KeyframeEditorView;
+	color: KeyframeEditorView;
+	composition: KeyframeEditorView;
+};
+
 // Persisted layout-dock flags port FreeCut's MIT-licensed editor layout
 // (Copyright (c) 2025 FreeCut): per-device sidebar open state and full-column
 // expansion. Theater mode is OpenPost-specific.
@@ -47,22 +67,27 @@ export interface EditorSettingsValue {
 	extractFilmstrips: boolean;
 	mediaLibraryViewMode: MediaLibraryViewMode;
 	mediaLibraryItemSize: number;
-	assetBrowserWidth: number;
-	inspectorPanelWidth: number;
-	motionPanelWidth: number;
+	/** Media panel, inspector and timeline sizes as fractions per window width bucket. */
+	panelFractions: StoredPanelFractions;
 	sourceMonitorWidth: number;
 	scopesPanelWidth: number;
-	timelineHeight: number;
 	colorDockHeight: number;
 	colorPalette: ColorPalette;
 	colorScopesVisible: boolean | null;
 	colorKeyframesVisible: boolean;
+	colorKeyframeColumnWidth: number;
+	keyframeSheetHeight: number;
+	keyframeViews: KeyframeEditorViews;
 	audioMixerHeight: number;
 	defaultTranscriptionModel: TranscriptionModel;
 	defaultTranscriptionLanguage: string;
 	defaultTranscriptionQuantization: TranscriptionQuantization;
 	captionSearchMode: CaptionSearchMode;
 	defaultCaptionStylePresetId: CaptionStylePresetId;
+	/** Speech cleanup: how eagerly fillers and pauses are suggested. */
+	speechCleanupSensitivity: CleanupSensitivity;
+	/** Speech cleanup: audio levels or the local speech model find pauses. */
+	speechCleanupMethod: CleanupPauseMethod;
 	leftSidebarCollapsed: boolean;
 	rightSidebarCollapsed: boolean;
 	leftSidebarFullColumn: boolean;
@@ -80,22 +105,24 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettingsValue = {
 	extractFilmstrips: true,
 	mediaLibraryViewMode: 'grid',
 	mediaLibraryItemSize: 2,
-	assetBrowserWidth: 336,
-	inspectorPanelWidth: 320,
-	motionPanelWidth: 340,
+	panelFractions: {},
 	sourceMonitorWidth: 480,
 	scopesPanelWidth: 360,
-	timelineHeight: 260,
 	colorDockHeight: 440,
 	colorPalette: 'primaries',
 	colorScopesVisible: null,
 	colorKeyframesVisible: false,
+	colorKeyframeColumnWidth: 460,
+	keyframeSheetHeight: 240,
+	keyframeViews: { edit: 'sheet', color: 'sheet', composition: 'sheet' },
 	audioMixerHeight: 224,
 	defaultTranscriptionModel: DEFAULT_TRANSCRIPTION_MODEL,
 	defaultTranscriptionLanguage: '',
 	defaultTranscriptionQuantization: 'hybrid',
 	captionSearchMode: 'keyword',
 	defaultCaptionStylePresetId: DEFAULT_CAPTION_STYLE_PRESET_ID,
+	speechCleanupSensitivity: 'balanced',
+	speechCleanupMethod: 'signal',
 	leftSidebarCollapsed: false,
 	rightSidebarCollapsed: false,
 	leftSidebarFullColumn: true,
@@ -153,6 +180,23 @@ function normalizeLayoutFlag(value: JsonValue | undefined, fallback: boolean): b
 
 function normalizeColorPalette(value: JsonValue | undefined): ColorPalette {
 	return COLOR_PALETTES.find((palette) => palette === value) ?? 'primaries';
+}
+
+function normalizeKeyframeView(
+	value: JsonValue | undefined,
+	fallback: KeyframeEditorView
+): KeyframeEditorView {
+	return KEYFRAME_EDITOR_VIEWS.find((view) => view === value) ?? fallback;
+}
+
+function normalizeKeyframeViews(value: JsonValue | undefined): KeyframeEditorViews {
+	const record = value !== undefined && isJsonRecord(value) ? value : {};
+	const fallback = DEFAULT_EDITOR_SETTINGS.keyframeViews;
+	return {
+		edit: normalizeKeyframeView(record.edit, fallback.edit),
+		color: normalizeKeyframeView(record.color, fallback.color),
+		composition: normalizeKeyframeView(record.composition, fallback.composition)
+	};
 }
 
 function isCaptionStylePresetId(value: JsonValue | undefined): value is CaptionStylePresetId {
@@ -222,17 +266,17 @@ export function normalizeEditorSettings(value: JsonValue): EditorSettingsValue {
 				: DEFAULT_EDITOR_SETTINGS.extractFilmstrips,
 		mediaLibraryViewMode: normalizeMediaLibraryViewMode(record.mediaLibraryViewMode),
 		mediaLibraryItemSize: clampMediaLibraryItemSize(record.mediaLibraryItemSize),
-		assetBrowserWidth: clampLayoutSize(record.assetBrowserWidth, 336, 300, 480),
-		inspectorPanelWidth: clampLayoutSize(record.inspectorPanelWidth, 320, 280, 520),
-		motionPanelWidth: clampLayoutSize(record.motionPanelWidth, 340, 300, 520),
+		panelFractions: storedPanelFractionsSchema.parse(record.panelFractions ?? {}),
 		sourceMonitorWidth: clampLayoutSize(record.sourceMonitorWidth, 480, 300, 720),
 		scopesPanelWidth: clampLayoutSize(record.scopesPanelWidth, 360, 280, 600),
-		timelineHeight: clampLayoutSize(record.timelineHeight, 260, 180, 620),
 		colorDockHeight: clampLayoutSize(record.colorDockHeight, 440, 360, 720),
 		colorPalette: normalizeColorPalette(record.colorPalette),
 		colorScopesVisible:
 			typeof record.colorScopesVisible === 'boolean' ? record.colorScopesVisible : null,
 		colorKeyframesVisible: normalizeLayoutFlag(record.colorKeyframesVisible, false),
+		colorKeyframeColumnWidth: clampLayoutSize(record.colorKeyframeColumnWidth, 460, 360, 640),
+		keyframeSheetHeight: clampLayoutSize(record.keyframeSheetHeight, 240, 160, 520),
+		keyframeViews: normalizeKeyframeViews(record.keyframeViews),
 		audioMixerHeight: clampLayoutSize(record.audioMixerHeight, 224, 160, 420),
 		defaultTranscriptionModel: isTranscriptionModel(record.defaultTranscriptionModel)
 			? record.defaultTranscriptionModel
@@ -249,6 +293,13 @@ export function normalizeEditorSettings(value: JsonValue): EditorSettingsValue {
 			? record.captionSearchMode
 			: DEFAULT_EDITOR_SETTINGS.captionSearchMode,
 		defaultCaptionStylePresetId: normalizeCaptionStylePresetId(record.defaultCaptionStylePresetId),
+		speechCleanupSensitivity:
+			CLEANUP_SENSITIVITIES.find((value) => value === record.speechCleanupSensitivity) ??
+			DEFAULT_EDITOR_SETTINGS.speechCleanupSensitivity,
+		speechCleanupMethod:
+			record.speechCleanupMethod === 'speech'
+				? 'speech'
+				: DEFAULT_EDITOR_SETTINGS.speechCleanupMethod,
 		leftSidebarCollapsed: normalizeLayoutFlag(
 			record.leftSidebarCollapsed,
 			DEFAULT_EDITOR_SETTINGS.leftSidebarCollapsed
@@ -332,23 +383,14 @@ export function createEditorSettingsStore(storage: SettingsStorage | null = brow
 		get mediaLibraryItemSize(): number {
 			return state.mediaLibraryItemSize;
 		},
-		get assetBrowserWidth(): number {
-			return state.assetBrowserWidth;
-		},
-		get inspectorPanelWidth(): number {
-			return state.inspectorPanelWidth;
-		},
-		get motionPanelWidth(): number {
-			return state.motionPanelWidth;
+		get panelFractions(): StoredPanelFractions {
+			return state.panelFractions;
 		},
 		get sourceMonitorWidth(): number {
 			return state.sourceMonitorWidth;
 		},
 		get scopesPanelWidth(): number {
 			return state.scopesPanelWidth;
-		},
-		get timelineHeight(): number {
-			return state.timelineHeight;
 		},
 		get colorDockHeight(): number {
 			return state.colorDockHeight;
@@ -370,6 +412,12 @@ export function createEditorSettingsStore(storage: SettingsStorage | null = brow
 		},
 		get defaultCaptionStylePresetId(): CaptionStylePresetId {
 			return state.defaultCaptionStylePresetId;
+		},
+		get speechCleanupSensitivity(): CleanupSensitivity {
+			return state.speechCleanupSensitivity;
+		},
+		get speechCleanupMethod(): CleanupPauseMethod {
+			return state.speechCleanupMethod;
 		},
 		get leftSidebarCollapsed(): boolean {
 			return state.leftSidebarCollapsed;

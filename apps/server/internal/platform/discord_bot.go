@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/openpost/backend/internal/textutil"
 )
 
 const (
@@ -37,6 +39,7 @@ const (
 	discordAttachmentPermissionLostCode = "discord_attach_files_permission_lost"
 	discordMentionPermissionLostCode    = "discord_mention_permission_lost"
 	discordEmbedInvalidCode             = "discord_embed_invalid"
+	discordBotTokenInvalidCode          = "discord:bot_token_invalid"
 	discordAnalyticsMaxMessages         = 25
 )
 
@@ -122,7 +125,7 @@ func (d *DiscordBotAdapter) GetProfile(ctx context.Context, accessToken string) 
 	if user.ID == "" {
 		return nil, fmt.Errorf("discord user response did not include an id")
 	}
-	return &UserProfile{ID: user.ID, Username: firstNonEmptyString(user.GlobalName, user.Username), AvatarURL: discordAvatarURL(user.ID, user.Avatar)}, nil
+	return &UserProfile{ID: user.ID, Username: textutil.FirstNonEmpty(user.GlobalName, user.Username), AvatarURL: discordAvatarURL(user.ID, user.Avatar)}, nil
 }
 
 func (d *DiscordBotAdapter) RefreshAccountMetadata(ctx context.Context, _ string, input AccountMetadataRequest) (*UserProfile, error) {
@@ -132,7 +135,7 @@ func (d *DiscordBotAdapter) RefreshAccountMetadata(ctx context.Context, _ string
 	}
 	var guild discordGuild
 	if err := d.discordGetJSON(ctx, "/guilds/"+url.PathEscape(guildID)+"?with_counts=true", "Bot "+d.botToken, &guild); err != nil {
-		return nil, fmt.Errorf("loading discord guild profile: %w", err)
+		return nil, fmt.Errorf("loading discord guild profile: %w", normalizeDiscordBotTokenError(err))
 	}
 	if guild.ID != guildID {
 		return nil, fmt.Errorf("discord guild profile returned a different id")
@@ -305,10 +308,14 @@ func (d *DiscordBotAdapter) searchDiscordMembers(ctx context.Context, guildID st
 		if member.User.ID == "" {
 			continue
 		}
-		label := firstNonEmptyString(member.Nick, member.User.GlobalName, member.User.Username, member.User.ID)
+		label := textutil.FirstNonEmpty(member.Nick, member.User.GlobalName, member.User.Username, member.User.ID)
 		options = append(options, DestinationOption{Value: member.User.ID, Label: "@" + label})
 	}
 	return PublishingOptionsPage{Options: options}, nil
+}
+
+func (d *DiscordBotAdapter) AccountCapabilityKeyInput(input AccountCapabilityInput) string {
+	return strings.TrimSpace(stringSetting(input.Settings, "channel_id"))
 }
 
 func (d *DiscordBotAdapter) ResolveAccountPublishingCapabilities(ctx context.Context, credential string, input AccountCapabilityInput) (AccountCapabilityResult, error) {
@@ -329,23 +336,24 @@ func (d *DiscordBotAdapter) ResolveAccountPublishingCapabilities(ctx context.Con
 			return AccountCapabilityResult{}, err
 		}
 	}
-	roleMentionsApproved := false
-	if channelPermitted {
-		for _, role := range permissionContext.guild.Roles {
-			if role.ID != permissionContext.guild.ID && (role.Mentionable || channelPermissions&discordPermissionMentionEveryone != 0) {
-				roleMentionsApproved = true
-				break
-			}
-		}
-	}
+	roleMentionsApproved, allowedMentionPolicies := discordChannelMentionCapabilities(
+		permissionContext, channelPermissions, channelPermitted, memberSearchApproved,
+	)
 	result := AccountCapabilityResult{
-		Revision: "discord-bot-v2", Options: groups, CompleteOptionSources: []string{"discord_channels"},
+		Revision: "discord-bot-v5", Options: groups, CompleteOptionSources: []string{"discord_channels"},
 		Constraints: map[string]interface{}{"text_limit": 2000, "media_max_count": 10},
 		AvailableFeatures: map[string]bool{
 			"channel_id":       len(groups["discord_channels"]) > 0,
-			"mention_policy":   channelPermitted && (memberSearchApproved || roleMentionsApproved),
+			"mention_policy":   len(allowedMentionPolicies) > 1,
 			"mention_user_ids": memberSearchApproved,
 			"mention_role_ids": roleMentionsApproved,
+		},
+		FeatureUnavailableReasons: map[string]string{
+			"mention_user_ids": "Turn on Server Members Intent for this bot in the Discord Developer Portal (Bot, Privileged Gateway Intents).",
+			"mention_role_ids": "Make a role mentionable in Discord, or give the bot Mention @everyone, @here, and All Roles in this channel.",
+		},
+		SettingOptions: map[string][]string{
+			"mention_policy": allowedMentionPolicies,
 		},
 		State: map[string]string{"connection_type": ConnectionModeBot},
 	}
@@ -353,6 +361,27 @@ func (d *DiscordBotAdapter) ResolveAccountPublishingCapabilities(ctx context.Con
 		result.UnavailableReason = "The bot cannot currently view and send to any text or announcement channel."
 	}
 	return result, nil
+}
+
+func discordChannelMentionCapabilities(permissionContext discordPermissionContext, channelPermissions uint64, channelPermitted, memberSearchApproved bool) (bool, []string) {
+	if !channelPermitted {
+		return false, []string{"none"}
+	}
+	roleMentionsApproved := false
+	for _, role := range permissionContext.guild.Roles {
+		if role.ID != permissionContext.guild.ID && (role.Mentionable || channelPermissions&discordPermissionMentionEveryone != 0) {
+			roleMentionsApproved = true
+			break
+		}
+	}
+	policies := []string{"none"}
+	if memberSearchApproved || roleMentionsApproved {
+		policies = append(policies, "selected")
+	}
+	if channelPermissions&discordPermissionMentionEveryone != 0 {
+		policies = append(policies, "everyone")
+	}
+	return roleMentionsApproved, policies
 }
 
 func (*DiscordBotAdapter) AnalyticsSupport() AnalyticsSupport {
@@ -382,7 +411,7 @@ func (d *DiscordBotAdapter) FetchAccountAnalyticsMeasurements(ctx context.Contex
 		ApproximateMemberCount *int64 `json:"approximate_member_count"`
 	}
 	if err := d.discordGetJSON(ctx, "/guilds/"+url.PathEscape(guildID)+"?with_counts=true", "Bot "+d.botToken, &guild); err != nil {
-		return nil, fmt.Errorf("loading discord guild analytics: %w", err)
+		return nil, fmt.Errorf("loading discord guild analytics: %w", normalizeDiscordBotTokenError(err))
 	}
 	if guild.ID != guildID || guild.ApproximateMemberCount == nil {
 		return nil, NewAnalyticsError(AnalyticsStatusNotFound, "discord_member_count_unavailable")
@@ -412,7 +441,7 @@ func (d *DiscordBotAdapter) FetchContentAnalyticsMeasurements(ctx context.Contex
 		var message discordMessage
 		path := "/channels/" + url.PathEscape(identity.channelID) + "/messages/" + url.PathEscape(identity.messageID)
 		if err := d.discordGetJSON(ctx, path, "Bot "+d.botToken, &message); err != nil {
-			return nil, fmt.Errorf("loading discord message analytics: %w", err)
+			return nil, fmt.Errorf("loading discord message analytics: %w", normalizeDiscordBotTokenError(err))
 		}
 		if message.ID != identity.messageID || (message.ChannelID != "" && message.ChannelID != identity.channelID) {
 			return nil, NewAnalyticsError(AnalyticsStatusNotFound, "discord_message_identity_mismatch")
@@ -522,12 +551,15 @@ func (d *DiscordBotAdapter) publish(ctx context.Context, guildID string, req *Pu
 	if len(media) > 0 && channelPermissions&discordPermissionAttachFiles == 0 {
 		return PublishResult{}, &HTTPError{StatusCode: http.StatusForbidden, Code: discordAttachmentPermissionLostCode}
 	}
-	mentionUsers, mentionRoles, err := d.approvedMentions(ctx, permissionContext, channelPermissions, req.Settings)
+	content, mentions, err := encodeDiscordMentions(req.Content, guildID, req.Settings)
 	if err != nil {
 		return PublishResult{}, err
 	}
+	if err := d.validateDiscordMentionAllowance(ctx, permissionContext, channelPermissions, mentions); err != nil {
+		return PublishResult{}, err
+	}
 
-	body, err := json.Marshal(discordBotMessagePayload(req, media, embeds, mentionUsers, mentionRoles))
+	body, err := json.Marshal(discordBotMessagePayload(req, content, media, embeds, mentions))
 	if err != nil {
 		return PublishResult{}, fmt.Errorf("encoding discord bot message: %w", err)
 	}
@@ -550,10 +582,10 @@ func (d *DiscordBotAdapter) publish(ctx context.Context, guildID string, req *Pu
 	return result, nil
 }
 
-func discordBotMessagePayload(req *PublishRequest, media []UploadMediaRequest, embeds []discordEmbed, mentionUsers, mentionRoles []string) map[string]any {
+func discordBotMessagePayload(req *PublishRequest, content string, media []UploadMediaRequest, embeds []discordEmbed, mentions discordMentionAllowance) map[string]any {
 	payload := map[string]any{
-		"content":          strings.TrimSpace(req.Content),
-		"allowed_mentions": discordAllowedMentions(mentionUsers, mentionRoles),
+		"content":          strings.TrimSpace(content),
+		"allowed_mentions": discordAllowedMentions(mentions),
 	}
 	if len(embeds) > 0 {
 		payload["embeds"] = embeds
@@ -585,7 +617,7 @@ func (d *DiscordBotAdapter) sendDiscordBotMessage(ctx context.Context, channelID
 		response, err = doDiscordMultipartWithHeaders(ctx, endpoint, body, media, headers)
 	}
 	if err != nil {
-		return discordMessage{}, fmt.Errorf("sending discord bot message: %w", err)
+		return discordMessage{}, fmt.Errorf("sending discord bot message: %w", normalizeDiscordBotTokenError(err))
 	}
 	var message discordMessage
 	if err := json.Unmarshal(response, &message); err != nil {
@@ -618,7 +650,7 @@ func (d *DiscordBotAdapter) ReconcilePublish(ctx context.Context, _ string, guil
 		return PublishResult{SubmissionState: PublishSubmissionRejected, ProviderState: "discord_message_missing", ProviderReference: providerReference, RetrySafety: PublishRetryNever}, &HTTPError{StatusCode: http.StatusNotFound, Code: "discord_message_not_found"}
 	}
 	if err != nil {
-		return PublishResult{SubmissionState: PublishSubmissionPending, ProviderState: "discord_message_reconcile", ProviderReference: providerReference, RetrySafety: PublishRetryReconcileOnly}, err
+		return PublishResult{SubmissionState: PublishSubmissionPending, ProviderState: "discord_message_reconcile", ProviderReference: providerReference, RetrySafety: PublishRetryReconcileOnly}, normalizeDiscordBotTokenError(err)
 	}
 	if message.ID != messageID || (message.ChannelID != "" && message.ChannelID != channelID) {
 		return PublishResult{SubmissionState: PublishSubmissionPending, ProviderState: "discord_message_reconcile", ProviderReference: providerReference, RetrySafety: PublishRetryReconcileOnly}, fmt.Errorf("discord message reconciliation returned an unexpected identity")
@@ -647,6 +679,7 @@ type discordRole struct {
 	Name        string `json:"name"`
 	Permissions string `json:"permissions"`
 	Mentionable bool   `json:"mentionable"`
+	Managed     bool   `json:"managed"`
 }
 
 type discordGuild struct {
@@ -762,7 +795,7 @@ func (d *DiscordBotAdapter) botInstalledInGuild(ctx context.Context, guildID str
 	if status := discordHTTPStatus(err); status == http.StatusForbidden || status == http.StatusNotFound {
 		return false, nil
 	}
-	return false, fmt.Errorf("verifying discord bot installation: %w", err)
+	return false, fmt.Errorf("verifying discord bot installation: %w", normalizeDiscordBotTokenError(err))
 }
 
 type discordPermissionContext struct {
@@ -931,22 +964,26 @@ func discordGuildIDFromCredential(credential string) (string, error) {
 	return guildID, nil
 }
 
-func (d *DiscordBotAdapter) approvedMentions(ctx context.Context, permissionContext discordPermissionContext, channelPermissions uint64, settings map[string]interface{}) ([]string, []string, error) {
-	if strings.TrimSpace(stringSetting(settings, "mention_policy")) != "selected" {
-		return nil, nil, nil
+type discordMentionAllowance struct {
+	everyone bool
+	users    []string
+	roles    []string
+}
+
+func discordLegacyMentionAllowance(settings map[string]any) (discordMentionAllowance, error) {
+	switch strings.TrimSpace(stringSetting(settings, "mention_policy")) {
+	case "", "none":
+		return discordMentionAllowance{}, nil
+	case "everyone":
+		return discordMentionAllowance{everyone: true}, nil
+	case "selected":
+		return discordMentionAllowance{
+			users: uniqueDiscordIDs(stringSliceSetting(settings, "mention_user_ids")),
+			roles: uniqueDiscordIDs(stringSliceSetting(settings, "mention_role_ids")),
+		}, nil
+	default:
+		return discordMentionAllowance{}, &HTTPError{StatusCode: http.StatusBadRequest, Code: "discord_mention_policy_invalid"}
 	}
-	users := uniqueDiscordIDs(stringSliceSetting(settings, "mention_user_ids"))
-	roles := uniqueDiscordIDs(stringSliceSetting(settings, "mention_role_ids"))
-	if len(users) > 100 || len(roles) > 100 {
-		return nil, nil, &HTTPError{StatusCode: http.StatusBadRequest, Code: "discord_mentions_limit"}
-	}
-	if err := d.validateDiscordMemberMentions(ctx, permissionContext.guild.ID, users); err != nil {
-		return nil, nil, err
-	}
-	if err := validateDiscordRoleMentions(permissionContext.guild, channelPermissions, roles); err != nil {
-		return nil, nil, err
-	}
-	return users, roles, nil
 }
 
 func (d *DiscordBotAdapter) validateDiscordMemberMentions(ctx context.Context, guildID string, users []string) error {
@@ -1000,13 +1037,17 @@ func (d *DiscordBotAdapter) memberSearchApproved(ctx context.Context) (bool, err
 	return application.Flags&approvedFlags != 0, nil
 }
 
-func discordAllowedMentions(users, roles []string) map[string]any {
-	allowed := map[string]any{"parse": []string{}, "replied_user": false}
-	if len(users) > 0 {
-		allowed["users"] = users
+func discordAllowedMentions(allowance discordMentionAllowance) map[string]any {
+	parse := []string{}
+	if allowance.everyone {
+		parse = []string{"everyone"}
 	}
-	if len(roles) > 0 {
-		allowed["roles"] = roles
+	allowed := map[string]any{"parse": parse, "replied_user": false}
+	if len(allowance.users) > 0 {
+		allowed["users"] = allowance.users
+	}
+	if len(allowance.roles) > 0 {
+		allowed["roles"] = allowance.roles
 	}
 	return allowed
 }
@@ -1288,17 +1329,33 @@ func discordHTTPStatus(err error) int {
 }
 
 func normalizeDiscordPermissionCheckError(err error) error {
-	status := discordHTTPStatus(err)
-	if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound {
+	if discordHTTPStatus(err) == http.StatusUnauthorized {
+		return &HTTPError{StatusCode: http.StatusUnauthorized, Code: discordBotTokenInvalidCode}
+	}
+	if status := discordHTTPStatus(err); status == http.StatusForbidden || status == http.StatusNotFound {
 		return &HTTPError{StatusCode: http.StatusForbidden, Code: discordChannelPermissionLostCode}
 	}
 	return err
 }
 
 func normalizeDiscordMentionPermissionError(err error) error {
-	status := discordHTTPStatus(err)
-	if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound {
+	if discordHTTPStatus(err) == http.StatusUnauthorized {
+		return &HTTPError{StatusCode: http.StatusUnauthorized, Code: discordBotTokenInvalidCode}
+	}
+	if status := discordHTTPStatus(err); status == http.StatusForbidden || status == http.StatusNotFound {
 		return &HTTPError{StatusCode: http.StatusForbidden, Code: discordMentionPermissionLostCode}
 	}
 	return err
+}
+
+// normalizeDiscordBotTokenError reports an unauthorized bot-token-authenticated
+// call as invalid instance configuration. Discord returns 401 for bot
+// requests only when the token itself is rejected, and the instance bot token
+// is server configuration: an administrator must update it, so this failure
+// must never be classified as a user-account reconnection.
+func normalizeDiscordBotTokenError(err error) error {
+	if discordHTTPStatus(err) != http.StatusUnauthorized {
+		return err
+	}
+	return &HTTPError{StatusCode: http.StatusUnauthorized, Code: discordBotTokenInvalidCode}
 }

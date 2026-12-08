@@ -1,28 +1,30 @@
 <script lang="ts">
-	import EditorColorWheel from '$lib/components/editor-color-wheel.svelte';
-	import EditorColorCurves from '$lib/components/editor-color-curves.svelte';
-	import EditorColorScopes from '$lib/components/editor-color-scopes.svelte';
-	import { EDITOR_COLOR_WHEELS } from '$lib/editor-color-grade/controls';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import EditorColorWheel from '#lib/components/editor-color-wheel.svelte';
+	import EditorColorCurves from '#lib/components/editor-color-curves.svelte';
+	import EditorColorScopes from '#lib/components/editor-color-scopes.svelte';
+	import { EDITOR_COLOR_WHEELS } from '#lib/editor-color-grade/controls.ts';
 	import {
 		defaultEditorColorWheels,
 		hasEditorColorGrade,
 		type EditorColorWheels,
 		type EditorColorCurves as ColorCurveValues
-	} from '$lib/editor-color-grade/model';
+	} from '#lib/editor-color-grade/model.ts';
 	import { onDestroy } from 'svelte';
-	import { Button } from '$lib/components/ui/button';
-	import * as Tabs from '$lib/components/ui/tabs';
-	import EditorColorSlider from '$lib/components/editor-color-slider.svelte';
-	import EditorColorComparison from '$lib/components/editor-color-comparison.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Tabs from '#lib/components/ui/tabs/index.ts';
+	import { EditorTabs } from '#lib/components/editor-density/index.ts';
+	import { SliderRow } from '#lib/components/editor-density/index.ts';
+	import EditorColorComparison from '#lib/components/editor-color-comparison.svelte';
 	import {
 		EDITOR_COLOR_GRADE_PRESETS,
 		editorColorGradePresetLabel
-	} from '$lib/editor-color-grade/presets';
-	import { m } from '$lib/paraglide/messages';
+	} from '#lib/editor-color-grade/presets.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	import {
 		IMAGE_COLOR_GRADE_VERSION,
 		defaultEditorColorGradeAdjustments
-	} from '$lib/editor-color-grade/model';
+	} from '#lib/editor-color-grade/model.ts';
 	import { defaultImageAdjustments } from '../document';
 	import { imageEditorMixedValue, useImageEditor } from '../editor.svelte';
 	import type { ImageEditorImageAdjustments } from '../types';
@@ -31,7 +33,7 @@
 		EDITOR_COLOR_ADJUSTMENT_KEYS,
 		EDITOR_COLOR_ADJUSTMENT_RANGES,
 		type EditorColorComparisonMode
-	} from '$lib/editor-color-grade/controls';
+	} from '#lib/editor-color-grade/controls.ts';
 
 	type ColorScope = 'layer' | 'page';
 	type AdjustmentControl = readonly [
@@ -56,10 +58,18 @@
 		if (editor.colorWorkspaceTool && toolScroller) toolScroller.scrollTop = 0;
 	});
 	const tools = $derived([
-		{ id: 'adjustments', label: m.image_editor_adjustments() },
-		{ id: 'curves', label: m['video_editor_gpu_effect_gpu-curves']() },
-		{ id: 'wheels', label: m['video_editor_gpu_effect_gpu-color-wheels']() },
-		{ id: 'scopes', label: m.video_editor_scopes() }
+		{ id: 'adjustments', label: m.image_editor_color_adjust(), hint: '' },
+		{
+			id: 'curves',
+			label: m['video_editor_gpu_effect_gpu-curves'](),
+			hint: m.image_editor_color_curves_hint()
+		},
+		{
+			id: 'wheels',
+			label: m.image_editor_color_wheels(),
+			hint: m.image_editor_color_wheels_hint()
+		},
+		{ id: 'scopes', label: m.video_editor_scopes(), hint: m.image_editor_color_scopes_hint() }
 	]);
 	const imageAdjustmentKeys = [...EDITOR_COLOR_ADJUSTMENT_KEYS, 'blur'] satisfies Array<
 		Exclude<keyof ImageEditorImageAdjustments, 'wheels' | 'curves'>
@@ -125,7 +135,14 @@
 	const grade = $derived(
 		scope === 'page' ? activePage?.color_grade : targetLayers[0]?.image?.adjustments
 	);
+	/** Tonal names people know; the grading term stays available as a tooltip. */
 	const wheelLabels = $derived({
+		lift: m.image_editor_shadows(),
+		gamma: m.image_editor_midtones(),
+		gain: m.image_editor_highlights(),
+		offset: m.image_editor_overall()
+	});
+	const wheelTechnicalLabels = $derived({
 		lift: m.video_editor_gpu_param_lift(),
 		gamma: m.video_editor_gpu_param_gamma(),
 		gain: m.video_editor_gpu_param_gain(),
@@ -188,7 +205,6 @@
 	onDestroy(() => {
 		editor.cancelImageAdjustmentGesture();
 		editor.cancelPageColorGradeGesture();
-		setComparison('after');
 	});
 
 	function adjustmentValue(
@@ -291,22 +307,20 @@
 	}
 </script>
 
-<Tabs.Root
+<EditorTabs
 	bind:value={editor.colorWorkspaceTool}
-	class="h-full min-h-0 gap-0"
+	class="flex h-full min-h-0 flex-col"
 	data-image-color-workspace
 >
-	<div class="shrink-0 border-b p-2">
-		<Tabs.List class="grid h-auto w-full grid-cols-4 md:h-auto" aria-label={m.image_editor_color()}>
-			{#each tools as tool (tool.id)}
-				<Tabs.Trigger
-					value={tool.id}
-					class="min-h-11 min-w-0 px-1 text-xs whitespace-normal md:min-h-11"
-					>{tool.label}</Tabs.Trigger
-				>
-			{/each}
-		</Tabs.List>
-	</div>
+	<Tabs.List class="shrink-0 border-b" aria-label={m.image_editor_color()}>
+		{#each tools as tool (tool.id)}
+			<Tabs.Trigger value={tool.id} class="whitespace-nowrap [@media(pointer:coarse)]:min-h-11"
+				><Tip label={tool.hint} side="bottom"
+					>{#snippet trigger(props)}<span {...props}>{tool.label}</span>{/snippet}</Tip
+				></Tabs.Trigger
+			>
+		{/each}
+	</Tabs.List>
 	<div
 		class="image-editor-properties-scroll min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto p-3"
 		bind:this={toolScroller}
@@ -329,7 +343,7 @@
 				<Button
 					type="button"
 					variant={scope === 'page' ? 'secondary' : 'ghost'}
-					class="rounded-none border-l"
+					class="rounded-none border-s"
 					aria-pressed={scope === 'page'}
 					onclick={() => setScope('page')}
 				>
@@ -372,15 +386,17 @@
 						<section class="space-y-3 border-t pt-4">
 							<h3 class="text-xs font-medium">{group.label}</h3>
 							{#each group.controls as [label, key, min, max] (key)}
-								<EditorColorSlider
+								<SliderRow
 									{label}
 									value={adjustmentValue(key)}
 									{min}
 									{max}
 									step={0.01}
+									precision={0}
 									displayScale={100}
-									decimals={0}
-									mixedLabel={m.image_editor_mixed_value()}
+									valueWidth="3rem"
+									placeholder={m.image_editor_mixed_value()}
+									resetValue={0}
 									resetLabel={m.image_editor_reset()}
 									disabled={!editor.canEdit}
 									onbegin={() => {
@@ -389,9 +405,9 @@
 												editor.beginPageColorGradeGesture(activePage.id, key);
 										} else editor.beginImageAdjustmentGesture(targetLayerIDs, key);
 									}}
-									onpreview={(value) => previewAdjustment(key, value)}
-									oncommit={(value) => commitAdjustment(key, value)}
-									oncancel={() => {
+									onValueChange={(value) => previewAdjustment(key, value)}
+									onValueCommit={(value) => commitAdjustment(key, value)}
+									onValueCancel={() => {
 										if (scope === 'page') editor.cancelPageColorGradeGesture();
 										else editor.cancelImageAdjustmentGesture();
 									}}
@@ -427,7 +443,10 @@
 						{#each EDITOR_COLOR_WHEELS as descriptor (descriptor.hue)}
 							<div class="min-w-0 space-y-2">
 								<div class="flex items-center justify-between text-xs">
-									<span>{wheelLabels[descriptor.level]}</span>
+									<Tip label={wheelTechnicalLabels[descriptor.level]}>
+										{#snippet trigger(props)}<span {...props}>{wheelLabels[descriptor.level]}</span
+											>{/snippet}
+									</Tip>
 									<Button
 										size="xs"
 										variant="ghost"
@@ -465,8 +484,8 @@
 										oncancel={cancelTools}
 									/>
 								</div>
-								<EditorColorSlider
-									hideLabel
+								<SliderRow
+									showLabel={false}
 									label={wheelLabels[descriptor.level]}
 									value={wheelMixed(descriptor.level, descriptor.level)
 										? null
@@ -474,17 +493,18 @@
 									min={descriptor.ring.min}
 									max={descriptor.ring.max}
 									step={0.01}
-									defaultValue={defaultEditorColorWheels()[descriptor.level]}
-									decimals={2}
-									disabled={!editor.canEdit}
+									precision={2}
+									valueWidth="3rem"
+									resetValue={defaultEditorColorWheels()[descriptor.level]}
 									resetLabel={m.image_editor_reset()}
-									mixedLabel={m.image_editor_mixed_value()}
-									onpreview={(value) => previewTools('wheels', { [descriptor.level]: value })}
-									oncommit={(value) => {
+									placeholder={m.image_editor_mixed_value()}
+									disabled={!editor.canEdit}
+									onValueChange={(value) => previewTools('wheels', { [descriptor.level]: value })}
+									onValueCommit={(value) => {
 										previewTools('wheels', { [descriptor.level]: value });
 										finishTools();
 									}}
-									oncancel={cancelTools}
+									onValueCancel={cancelTools}
 								/>
 							</div>
 						{/each}
@@ -517,4 +537,4 @@
 			onmodechange={setComparison}
 		/>
 	</div>
-</Tabs.Root>
+</EditorTabs>

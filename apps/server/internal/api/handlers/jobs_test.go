@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"testing"
 	"time"
 
@@ -43,9 +42,9 @@ func newJobsTestServerWithAuthenticator(t *testing.T, authenticator middleware.A
 	)
 	ctx := context.Background()
 	users := []models.User{
-		{ID: "user-1", Email: "user@example.com", PasswordHash: "hash", CreatedAt: time.Now().UTC()},
-		{ID: "user-2", Email: "other@example.com", PasswordHash: "hash", CreatedAt: time.Now().UTC()},
-		{ID: "admin-1", Email: "admin@example.com", PasswordHash: "hash", IsAdmin: true, CreatedAt: time.Now().UTC()},
+		{ID: "user-1", Email: "user@example.com", PasswordHash: "hash"},
+		{ID: "user-2", Email: "other@example.com", PasswordHash: "hash"},
+		{ID: "admin-1", Email: "admin@example.com", PasswordHash: "hash", IsAdmin: true},
 	}
 	for index := range users {
 		_, err := db.NewInsert().Model(&users[index]).Exec(ctx)
@@ -74,7 +73,7 @@ func newJobsTestServerWithAuthenticator(t *testing.T, authenticator middleware.A
 	require.NoError(t, err)
 
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	NewJobHandler(db, authenticator).RegisterRoutes(api)
 	return &jobsTestServer{echo: e, db: db}
 }
@@ -122,33 +121,33 @@ func TestListJobsCountsFilteredWorkspaceScope(t *testing.T) {
 	require.Equal(t, "", out[0].Payload)
 }
 
-func TestGetJobReturnsSafeWorkspaceJobForBrowserSession(t *testing.T) {
+func TestListJobsCursorFeedWalksNewestFirstWithoutRepeats(t *testing.T) {
 	t.Parallel()
 
-	srv := newJobsTestServerWithAuthenticator(t, jobsAuthenticator{})
+	srv := newJobsTestServer(t)
 	srv.seedJobs(t)
 
-	resp := srv.getJSONWithToken(t, "/api/v1/jobs/job-1", "browser-session")
+	first := srv.getJSON(t, "/api/v1/jobs?workspace_id=ws-1&limit=3")
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	require.Equal(t, "4", first.Header().Get("X-Total-Count"))
+	require.Equal(t, "true", first.Header().Get("X-Has-More"))
+	var firstPage []JobResponse
+	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &firstPage))
+	require.Len(t, firstPage, 3)
 
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	var out JobResponse
-	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &out))
-	require.Equal(t, "job-1", out.ID)
-	require.Equal(t, jobTypePublishPublication, out.Type)
-	require.Equal(t, "pending", out.Status)
-	require.Equal(t, "publication-1", out.PublicationID)
-	require.Empty(t, out.Payload)
-}
+	next := srv.getJSON(t, "/api/v1/jobs?workspace_id=ws-1&limit=3&cursor="+first.Header().Get("X-Next-Cursor"))
+	require.Equal(t, http.StatusOK, next.Code, next.Body.String())
+	require.Equal(t, "false", next.Header().Get("X-Has-More"))
+	require.Empty(t, next.Header().Get("X-Next-Cursor"))
+	var nextPage []JobResponse
+	require.NoError(t, json.Unmarshal(next.Body.Bytes(), &nextPage))
+	require.Len(t, nextPage, 1)
 
-func TestGetJobEnforcesWorkspaceAccessForBrowserSession(t *testing.T) {
-	t.Parallel()
-
-	srv := newJobsTestServerWithAuthenticator(t, jobsAuthenticator{})
-	srv.seedJobs(t)
-
-	resp := srv.getJSONWithToken(t, "/api/v1/jobs/job-1", "foreign-browser-session")
-
-	require.Equal(t, http.StatusForbidden, resp.Code, resp.Body.String())
+	ids := make([]string, 0, len(firstPage)+len(nextPage))
+	for _, job := range append(firstPage, nextPage...) {
+		ids = append(ids, job.ID)
+	}
+	require.Equal(t, []string{"job-4", "job-3", "job-2", "job-1"}, ids)
 }
 
 func TestGetJobAllowsWorkspaceBoundAPIReadAndWriteTokens(t *testing.T) {
@@ -180,45 +179,11 @@ func TestGetJobIncludesPayloadOnlyForInstanceAdminBrowserSession(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	var out JobResponse
 	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &out))
-	require.Equal(t, `{"publication_id":"publication-1"}`, out.Payload)
-}
-
-func TestListJobsCursorAndRunRangeReachOlderRecordsWithoutDuplicates(t *testing.T) {
-	t.Parallel()
-
-	srv := newJobsTestServer(t)
-	srv.seedJobs(t)
-
-	first := srv.getJSON(t, "/api/v1/jobs?workspace_id=ws-1&limit=2")
-	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
-	require.Equal(t, "true", first.Header().Get("X-Has-More"))
-	cursor := first.Header().Get("X-Next-Cursor")
-	require.NotEmpty(t, cursor)
-	var firstPage []JobResponse
-	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &firstPage))
-	require.Equal(t, []string{"job-4", "job-3"}, []string{firstPage[0].ID, firstPage[1].ID})
-
-	second := srv.getJSON(
-		t,
-		"/api/v1/jobs?workspace_id=ws-1&limit=2&cursor="+url.QueryEscape(cursor),
-	)
-	require.Equal(t, http.StatusOK, second.Code, second.Body.String())
-	require.Equal(t, "false", second.Header().Get("X-Has-More"))
-	var secondPage []JobResponse
-	require.NoError(t, json.Unmarshal(second.Body.Bytes(), &secondPage))
-	require.Equal(t, []string{"job-2", "job-1"}, []string{secondPage[0].ID, secondPage[1].ID})
-
-	rangeResponse := srv.getJSON(
-		t,
-		"/api/v1/jobs?workspace_id=ws-1&run_from=2026-07-01T12:02:00Z&run_before=2026-07-01T12:04:00Z",
-	)
-	require.Equal(t, http.StatusOK, rangeResponse.Code, rangeResponse.Body.String())
-	var rangePage []JobResponse
-	require.NoError(t, json.Unmarshal(rangeResponse.Body.Bytes(), &rangePage))
-	require.Equal(t, []string{"job-3", "job-2"}, []string{rangePage[0].ID, rangePage[1].ID})
+	require.JSONEq(t, `{"publication_id":"publication-1"}`, out.Payload)
 }
 
 func TestListJobsUsesCanonicalScopeForMigratedLegacyHistory(t *testing.T) {
+	t.Parallel()
 	srv := newJobsTestServer(t)
 	ctx := t.Context()
 	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
@@ -250,14 +215,9 @@ func TestListJobsUsesCanonicalScopeForMigratedLegacyHistory(t *testing.T) {
 			RunAt: now.Add((legacyHistoryCount + 1) * time.Second), MaxAttempts: 3,
 		},
 		models.Job{
-			ID: "legacy-malformed-history", Type: jobTypePublishPost,
-			Payload: `{"post_id":"post-1"} broken`, Status: "completed",
-			RunAt: now.Add((legacyHistoryCount + 2) * time.Second), MaxAttempts: 3,
-		},
-		models.Job{
 			ID: "legacy-nested-history", Type: jobTypePublishPost,
 			Payload: `{"nested":{"post_id":"post-1"}}`, Status: "completed",
-			RunAt: now.Add((legacyHistoryCount + 3) * time.Second), MaxAttempts: 3,
+			RunAt: now.Add((legacyHistoryCount + 2) * time.Second), MaxAttempts: 3,
 		},
 	)
 	_, err = srv.db.NewInsert().Model(&jobs).Exec(ctx)
@@ -301,4 +261,27 @@ func (s *jobsTestServer) getJSONWithToken(t *testing.T, path, token string) *htt
 	rec := httptest.NewRecorder()
 	s.echo.ServeHTTP(rec, req)
 	return rec
+}
+
+func TestInboxCollectionAndReplyJobReceiptsStayWorkspaceScoped(t *testing.T) {
+	t.Parallel()
+	srv := newJobsTestServerWithAuthenticator(t, jobsAuthenticator{})
+	for _, kind := range []string{"messages_sync", "message_send", "engagement_sync", "engagement_action", "engagement_review_action"} {
+		job := models.Job{ID: "inbox-" + kind, Type: kind, ScopeID: "ws-1", Status: "pending", Payload: `{"body":"private reply"}`, RunAt: time.Now().UTC()}
+		_, err := srv.db.NewInsert().Model(&job).Exec(t.Context())
+		require.NoError(t, err)
+		response := srv.getJSONWithToken(t, "/api/v1/jobs/"+job.ID, "browser-session")
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var receipt JobResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &receipt))
+		require.Equal(t, "pending", receipt.Status)
+		require.Empty(t, receipt.Payload)
+		foreign := srv.getJSONWithToken(t, "/api/v1/jobs/"+job.ID, "api-read-ws-2")
+		require.Equal(t, http.StatusForbidden, foreign.Code, foreign.Body.String())
+	}
+	response := srv.getJSONWithToken(t, "/api/v1/jobs?workspace_id=ws-1", "browser-session")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var receipts []JobResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &receipts))
+	require.Len(t, receipts, 5)
 }

@@ -1,11 +1,12 @@
 <script lang="ts">
+	import { appBranding } from '#lib/app-branding.svelte.ts';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import AppErrorState from '$lib/components/app-error-state.svelte';
-	import { resolveAppErrorProjection } from '$lib/app-error-presentation';
-	import { observeBrowserConnection } from '$lib/browser-connection';
+	import AppErrorState from '#lib/components/app-error-state.svelte';
+	import { resolveAppErrorProjection } from '#lib/app-error-presentation.ts';
+	import { observeBrowserConnection } from '#lib/browser-connection.ts';
 
 	let online = $state(true);
 	const error = $derived(resolveAppErrorProjection(page.status, online));
@@ -29,14 +30,14 @@
 
 	const links = {
 		home: resolve('/'),
-		activity: resolve('/publications'),
-		calendar: resolve('/calendar'),
-		media: resolve('/media')
+		activity: resolve('publications'),
+		calendar: resolve('calendar'),
+		media: resolve('media')
 	};
 </script>
 
 <svelte:head>
-	<title>{page.status} — {title} — Gestión de RRSS</title>
+	<title>{appBranding.title(title)}</title>
 </svelte:head>
 
 <AppErrorState status={page.status} {online} onBack={goBack} onRetry={retry} {links} />

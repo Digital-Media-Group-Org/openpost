@@ -1,4 +1,4 @@
-import type { TranscriptionEngine } from '../types';
+import type { TranscriptionEngine } from '@openpost/editor-shared/transcript';
 import { localAiRuntimeRegistry } from '../../../local-ai/runtime-registry';
 
 // Transcription model load + compile is the dominant per-job cost: Parakeet's 1.24 GB
@@ -69,7 +69,7 @@ export function disposeTranscriptionWorker(engine: TranscriptionEngine): void {
 	worker?.terminate();
 }
 
-export function hasTranscriptionWorker(engine: TranscriptionEngine): boolean {
+function hasTranscriptionWorker(engine: TranscriptionEngine): boolean {
 	return workers[engine] !== undefined;
 }
 

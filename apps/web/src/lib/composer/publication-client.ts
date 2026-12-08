@@ -1,5 +1,5 @@
-import { client } from '$lib/api/client';
-import type { components } from '$lib/api/types';
+import { client } from '#lib/api/client.ts';
+import type { components } from '#lib/api/types.js';
 import {
 	OpenPostQueryError,
 	openPostQueryKeys,
@@ -7,17 +7,17 @@ import {
 	requirePublicationWorkspace,
 	seedPublicationDetail
 } from '@openpost/query-catalog';
-import { parseDraftConflict } from '$lib/draft-conflict';
-import { queryAPI } from '$lib/query/api';
-import { queryClient } from '$lib/query/client';
+import { parseDraftConflict } from '#lib/draft-conflict.ts';
+import { queryAPI } from '#lib/query/api.ts';
+import { queryClient } from '#lib/query/client.ts';
 import {
 	captureQueryMutationSession,
-	settleQueryMutationSession,
 	type QueryMutationSession
-} from '$lib/query/authorization-boundary';
-import { reconcileQueryMutation } from '$lib/query/mutation-reconciliation';
+} from '#lib/query/authorization-boundary.ts';
+import { reconcileQueryMutation } from '#lib/query/mutation-reconciliation.ts';
 import {
 	ComposerClientError,
+	type ComposerClientErrorCategory,
 	type ComposerPublicationClient,
 	type PublicationDraft
 } from './session';
@@ -50,7 +50,6 @@ export function createComposerPublicationClient(workspaceId: string): ComposerPu
 			const { data, error, response } = await client.POST('/publications', {
 				body: { ...draft, workspace_id: createWorkspaceId }
 			});
-			settleQueryMutationSession(mutationSession, response);
 			if (error || !data) throw clientError(error, response.status);
 			const publication = publicationForWorkspace(data, createWorkspaceId);
 			await reconcilePublicationSeed(mutationSession, publication, createWorkspaceId);
@@ -63,7 +62,6 @@ export function createComposerPublicationClient(workspaceId: string): ComposerPu
 				params: { path: { id: publicationId } },
 				body: publicationUpdate(draft, expectedRevision)
 			});
-			settleQueryMutationSession(mutationSession, response);
 			if (error || !data) throw clientError(error, response.status);
 			const publication = publicationForWorkspace(data, workspaceId, publicationId);
 			await reconcilePublicationSeed(mutationSession, publication, workspaceId);
@@ -71,11 +69,9 @@ export function createComposerPublicationClient(workspaceId: string): ComposerPu
 		},
 
 		async validate(publicationId) {
-			const mutationSession = captureQueryMutationSession();
 			const { data, error, response } = await client.POST('/publications/{id}/validate', {
 				params: { path: { id: publicationId } }
 			});
-			settleQueryMutationSession(mutationSession, response);
 			if (error || !data) throw clientError(error, response.status);
 			return { issues: data.issues ?? [] };
 		},
@@ -86,7 +82,6 @@ export function createComposerPublicationClient(workspaceId: string): ComposerPu
 				params: { path: { id: publicationId } },
 				body: { expected_revision: expectedRevision }
 			});
-			settleQueryMutationSession(mutationSession, response);
 			if (error || !data) throw clientError(error, response.status);
 			await reconcilePublicationInvalidation(mutationSession, workspaceId, publicationId);
 			return data;
@@ -98,7 +93,6 @@ export function createComposerPublicationClient(workspaceId: string): ComposerPu
 				params: { path: { id: publicationId } },
 				body: { expected_revision: expectedRevision }
 			});
-			settleQueryMutationSession(mutationSession, response);
 			if (error || !data) throw clientError(error, response.status);
 			await reconcilePublicationInvalidation(mutationSession, workspaceId, publicationId);
 			return data;
@@ -115,7 +109,6 @@ export function createComposerPublicationClient(workspaceId: string): ComposerPu
 					}
 				}
 			);
-			settleQueryMutationSession(mutationSession, response);
 			if (error || !data) throw clientError(error, response.status);
 			await reconcilePublicationInvalidation(mutationSession, workspaceId, publicationId);
 			return data;
@@ -127,7 +120,6 @@ export function createComposerPublicationClient(workspaceId: string): ComposerPu
 				params: { path: { id: publicationId } },
 				body: { expected_revision: expectedRevision }
 			});
-			settleQueryMutationSession(mutationSession, response);
 			if (error || !data) throw clientError(error, response.status);
 			await reconcilePublicationInvalidation(mutationSession, workspaceId, publicationId);
 			return data;
@@ -141,7 +133,6 @@ export function createComposerPublicationClient(workspaceId: string): ComposerPu
 					query: { confirm: true, expected_revision: expectedRevision }
 				}
 			});
-			settleQueryMutationSession(mutationSession, response);
 			if (error) throw clientError(error, response.status);
 			await reconcilePublicationDelete(mutationSession, workspaceId, publicationId);
 		}
@@ -214,7 +205,10 @@ async function reconcilePublicationDelete(
 
 function queryClientError(cause: unknown): ComposerClientError {
 	if (cause instanceof OpenPostQueryError) {
-		return clientError({ type: 'about:blank', detail: cause.message }, cause.status ?? 0);
+		return clientError(
+			{ type: 'about:blank', code: 'request_failed', detail: cause.message },
+			cause.status ?? 0
+		);
 	}
 	return new ComposerClientError('unavailable', cause instanceof Error ? cause.message : '');
 }
@@ -384,13 +378,19 @@ function parseCreationPreset(value: string): PublicationDraft['creation_preset']
 
 function clientError(problem: Problem | undefined, status: number): ComposerClientError {
 	const conflict = parseDraftConflict(problem);
-	if (conflict) {
-		return new ComposerClientError('conflict', conflict.detail, conflict.conflict.current_revision);
-	}
-	const message = problem?.detail || '';
-	if (status === 403) return new ComposerClientError('access_denied', message);
-	if (status === 404) return new ComposerClientError('not_found', message);
-	if (status === 409) return new ComposerClientError('invalid_state', message);
-	if (status === 422 || status === 400) return new ComposerClientError('invalid', message);
-	return new ComposerClientError('unavailable', message);
+	const message = conflict?.detail ?? (problem?.detail || '');
+	const error = conflict
+		? new ComposerClientError('conflict', message, conflict.conflict.current_revision)
+		: new ComposerClientError(clientErrorCategory(status), message);
+	if (status > 0) error.status = status;
+	if (message) error.detail = message;
+	return error;
+}
+
+function clientErrorCategory(status: number): ComposerClientErrorCategory {
+	if (status === 403) return 'access_denied';
+	if (status === 404) return 'not_found';
+	if (status === 409) return 'invalid_state';
+	if (status === 422 || status === 400) return 'invalid';
+	return 'unavailable';
 }

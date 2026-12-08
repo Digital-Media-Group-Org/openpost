@@ -1,51 +1,53 @@
 <!-- Imported sources, placement, and source health. -->
 <script lang="ts">
+	import { UserFacingError, isAbortError, toUserMessage } from '#lib/errors.ts';
+	import { mergeProps } from 'bits-ui';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
 	import { onDestroy, tick, untrack } from 'svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { mediaPool } from '$lib/video-editor/media/pool.svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import { mediaPool } from '#lib/video-editor/media/pool.svelte.ts';
+	import { ThumbnailUrlCache } from '#lib/video-editor/media/thumbnail-url-cache.ts';
 	import {
 		clearActiveMediaDrag,
 		mediaDragData,
 		writeMediaDragData
-	} from '$lib/video-editor/media/media-drag';
+	} from '#lib/video-editor/media/media-drag.ts';
 	import {
 		insertMediaAtPlayhead,
 		insertMediaAtSequenceEnd
-	} from '$lib/video-editor/timeline/actions/insert-media';
-	import { mediaPlacement } from '$lib/video-editor/media/media-placement.svelte';
-	import { getMediaObjectUrl } from '$lib/video-editor/media/media-source';
-	import { editorSession } from '$lib/video-editor/editor.svelte';
-	import { sequenceStore } from '$lib/video-editor/sequences/sequence-store.svelte';
+	} from '#lib/video-editor/timeline/actions/insert-media.ts';
+	import { mediaPlacement } from '#lib/video-editor/media/media-placement.svelte.ts';
+	import { editorSession } from '#lib/video-editor/editor.svelte.ts';
+	import { editorSelection } from '#lib/video-editor/editor-selection.svelte.ts';
+	import { sequenceStore } from '#lib/video-editor/sequences/sequence-store.svelte.ts';
 	import {
 		deleteSequences,
 		duplicateSequence,
 		renameSequence,
 		sequenceDeletionImpact,
-		sequenceDeletionImpactFor,
-		switchSequence
-	} from '$lib/video-editor/sequences/sequence-actions';
+		sequenceDeletionImpactFor
+	} from '#lib/video-editor/sequences/sequence-actions.ts';
+	import { editorCommands } from '#lib/video-editor/commands/registry.ts';
 	import {
 		compoundThumbnailService,
 		compoundThumbnailSignature
-	} from '$lib/video-editor/sequences/compound-thumbnail';
-	import { showToast } from '$lib/toast';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { Button } from '$lib/components/ui/button';
-	import * as ContextMenu from '$lib/components/ui/context-menu';
-	import { Input } from '$lib/components/ui/input';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import * as Select from '$lib/components/ui/select';
-	import { Slider } from '$lib/components/ui/slider';
-	import DestructiveConfirmDialog from '$lib/components/destructive-confirm-dialog.svelte';
-	import { canExtractEmbeddedSubtitles } from '$lib/video-editor/media/embedded-subtitle-service';
-	import type { MediaMetadata, ProjectAssetImporter } from '$lib/video-editor/media/types';
-	import { readBlob } from '$lib/video-editor/workspace-fs/fs-primitives';
-	import { requireWorkspaceRoot } from '$lib/video-editor/workspace-fs/root';
-	import { mediaThumbnailPath } from '$lib/video-editor/workspace-fs/paths';
+	} from '#lib/video-editor/sequences/compound-thumbnail.ts';
+	import { showToast } from '#lib/toast.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as ContextMenu from '#lib/components/ui/context-menu/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import * as Popover from '#lib/components/ui/popover/index.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import DestructiveConfirmDialog from '#lib/components/destructive-confirm-dialog.svelte';
+	import { canExtractEmbeddedSubtitles } from '#lib/video-editor/media/embedded-subtitle-service.ts';
+	import type { MediaMetadata, ProjectAssetImporter } from '@openpost/editor-shared/media';
 	import {
 		countUnsupportedCodecMedia,
 		filterAndSortMedia,
 		formatMediaBytes,
+		formatMediaDuration,
 		formatMediaListSummary,
 		groupMediaByKind,
 		hasMediaHealthIssues,
@@ -53,65 +55,64 @@
 		type MediaLibraryFilter,
 		type MediaLibraryKind,
 		type MediaLibrarySort
-	} from '$lib/video-editor/media/library-view';
-	import { importMediaFromUrl } from '$lib/video-editor/media/import-url';
+	} from '#lib/video-editor/media/library-view.ts';
+	import { importMediaFromUrl } from '#lib/video-editor/media/import-url.ts';
 	import MediaInfoPopover from './media-info-popover.svelte';
+	import MediaCardMenu, { type MediaMenuEntry } from './media-card-menu.svelte';
+	import MediaWaveformThumbnail from './media-waveform-thumbnail.svelte';
+	import RenameDialog from './gallery/rename-dialog.svelte';
+	import { renameMedia } from '#lib/video-editor/media/rename-media.ts';
+	import { loadMediaThumbnail } from '#lib/video-editor/media/media-thumbnail-source.ts';
 	import MediaUrlImportDialog from './media-url-import-dialog.svelte';
-	import { mediaRecovery } from '$lib/video-editor/media/media-recovery.svelte';
-	import type { MediaSourceIssue } from '$lib/video-editor/media/media-recovery';
+	import { mediaRecovery } from '#lib/video-editor/media/media-recovery.svelte.ts';
+	import type { MediaSourceIssue } from '#lib/video-editor/media/media-recovery.ts';
 	import {
 		relinkMediaSource,
 		requestMediaSourceAccess
-	} from '$lib/video-editor/media/media-source-recovery';
-	import type { SubComposition } from '$lib/video-editor/project/types';
-	import { upscaleService } from '$lib/video-editor/media/processing/upscale/upscale-service.svelte';
-	import type { UpscaleVariant } from '$lib/video-editor/media/processing/upscale/upscale-variant';
-	import { frameInterpolationService } from '$lib/video-editor/media/processing/interpolation/frame-interpolation-service.svelte';
-	import {
-		SUPPORTED_INTERPOLATION_FACTORS,
-		type InterpolationFactor
-	} from '$lib/video-editor/media/processing/interpolation/interpolation-factor';
-	import { mediaTaskId, mediaTasks } from '$lib/video-editor/media/media-tasks.svelte';
+	} from '#lib/video-editor/media/media-source-recovery.ts';
+	import type { SubComposition } from '#lib/video-editor/project/types.ts';
+	import { mediaTaskId, mediaTasks } from '#lib/video-editor/media/media-tasks.svelte.ts';
 	import {
 		cachedProxy,
 		clearProxyCache,
 		getAutomaticProxy
-	} from '$lib/video-editor/media/proxy-client';
+	} from '#lib/video-editor/media/proxy-client.ts';
 	import {
 		MediaImportCancelledError,
 		type UnsupportedAudioImportRequest
-	} from '$lib/video-editor/media/import.svelte';
-	import { sceneBrowser } from '$lib/video-editor/media/scene-search/scene-browser.svelte';
-	import { isSceneAnalyzableMedia } from '$lib/video-editor/media/scene-search/scene-analysis-client';
+	} from '#lib/video-editor/media/import.svelte.ts';
+	import { sceneBrowser } from '#lib/video-editor/media/scene-search/scene-browser.svelte.ts';
+	import { isSceneAnalyzableMedia } from '#lib/video-editor/media/scene-search/scene-analysis-client.ts';
 	import {
 		planMediaDeletion,
 		type MediaDeletionPlan
-	} from '$lib/video-editor/media/media-deletion';
-	import { removePlannedMediaReferences } from '$lib/video-editor/media/media-deletion-action';
+	} from '#lib/video-editor/media/media-deletion.ts';
+	import { removePlannedMediaReferences } from '#lib/video-editor/media/media-deletion-action.ts';
 	import {
 		deleteMediaFromProject,
 		type ProjectMediaDeleteHandler
-	} from '$lib/video-editor/media/project-media-delete';
+	} from '#lib/video-editor/media/project-media-delete.ts';
 	import {
 		captureSnapshot,
 		restoreSnapshot
-	} from '$lib/video-editor/timeline/commands/snapshot.svelte';
-	import { commandHistory } from '$lib/video-editor/timeline/commands/command-store.svelte';
+	} from '#lib/video-editor/timeline/commands/snapshot.svelte.ts';
+	import { commandHistory } from '#lib/video-editor/timeline/commands/command-store.svelte.ts';
 	import {
 		sourceTranscriptionTaskId,
 		transcriptionService
-	} from '$lib/video-editor/transcript/transcription-service.svelte';
-	import { editorSettings } from '$lib/video-editor/settings/editor-settings.svelte';
+	} from '#lib/video-editor/transcript/transcription-service.svelte.ts';
+	import { editorSettings } from '#lib/video-editor/settings/editor-settings.svelte.ts';
 	import {
 		createAssetLibrarySelectionController,
 		type AssetLibrarySelection
-	} from '$lib/video-editor/media/asset-library-selection';
+	} from '#lib/video-editor/media/asset-library-selection.ts';
 
 	let {
 		projectId,
 		onsequenceopen = () => undefined,
 		onsourceopen = () => undefined,
 		onextractsubtitles = () => undefined,
+		onfindclips,
 		onimport,
 		onrecord = undefined,
 		onstock = undefined,
@@ -121,12 +122,15 @@
 		generateMediaProxy = getAutomaticProxy,
 		requestSourceAccess = requestMediaSourceAccess,
 		pickSourceHandle = async () => (await window.showOpenFilePicker?.({ multiple: false }))?.[0],
-		relinkSourceMedia = relinkMediaSource
+		relinkSourceMedia = relinkMediaSource,
+		renameCloudMedia
 	}: {
 		projectId: string;
 		onsequenceopen?: () => void;
 		onsourceopen?: (mediaId: string) => void;
 		onextractsubtitles?: (media: MediaMetadata) => void;
+		/** Opens "Find clips…" for a video or audio item. */
+		onfindclips?: (media: MediaMetadata) => void;
 		onimport?: () => void;
 		onrecord?: () => void;
 		onstock?: () => void;
@@ -137,7 +141,11 @@
 		requestSourceAccess?: typeof requestMediaSourceAccess;
 		pickSourceHandle?: () => Promise<FileSystemFileHandle | undefined>;
 		relinkSourceMedia?: typeof relinkMediaSource;
+		renameCloudMedia?: (mediaId: string, fileName: string) => Promise<void>;
 	} = $props();
+	// Long libraries skip layout and paint for offscreen rows; marquee hit tests
+	// still see each row's reserved box.
+	const LONG_MEDIA_LIST = 200;
 	let recoveryBusyIds = $state<Set<string>>(new Set());
 	const sourceIssuesByMediaId = $derived(
 		new Map(mediaRecovery.sourceIssues.map((issue) => [issue.mediaId, issue]))
@@ -168,8 +176,10 @@
 	const assetViewMode = $derived(editorSettings.mediaLibraryViewMode);
 	const assetGridSize = $derived(editorSettings.mediaLibraryItemSize);
 	const assetGridTemplate = $derived(mediaLibraryGridTemplate(assetGridSize));
-	const ownedThumbnailUrls = new Map<string, string>();
-	let loadedThumbnailRevision = -1;
+	const thumbnails = new ThumbnailUrlCache(loadMediaThumbnail, (id, url) => {
+		if (url) objectUrls[id] = url;
+		else delete objectUrls[id];
+	});
 	const visibleMedia = $derived(
 		filterAndSortMedia(
 			mediaPool.mediaList.filter((media) => !media.tags.includes('font')),
@@ -292,7 +302,8 @@
 			next.clear();
 			next.add(media.id);
 			clearSequenceSelection();
-			onsourceopen(media.id);
+			// A click selects; a double click or Enter opens the source monitor.
+			if (event.detail !== 1) onsourceopen(media.id);
 		}
 		selectedMediaIds = next;
 		selectionAnchorId = media.id;
@@ -329,7 +340,7 @@
 			next.clear();
 			next.add(sequence.id);
 			clearMediaSelection();
-			openSequence(sequence.id);
+			void openSequence(sequence.id);
 		}
 		selectedSequenceIds = next;
 		sequenceSelectionAnchorId = sequence.id;
@@ -342,50 +353,10 @@
 		sequenceSelectionAnchorId = sequenceId;
 		clearMediaSelection();
 	}
-	async function previewUrl(id: string): Promise<void> {
-		const media = mediaPool.get(id);
-		if (!media || objectUrls[id]) return;
-		if (media.storageType === 'cloud') {
-			if (media.remoteThumbnailUrl) objectUrls[id] = media.remoteThumbnailUrl;
-			else if (media.tags.includes('image'))
-				objectUrls[id] = await getMediaObjectUrl(media).catch(() => '');
-			return;
-		}
-		try {
-			const thumbnail = await readBlob(requireWorkspaceRoot(), mediaThumbnailPath(id));
-			if (thumbnail) {
-				const thumbnailUrl = URL.createObjectURL(thumbnail);
-				const previous = ownedThumbnailUrls.get(id);
-				if (previous) URL.revokeObjectURL(previous);
-				ownedThumbnailUrls.set(id, thumbnailUrl);
-				objectUrls[id] = thumbnailUrl;
-			} else if (media.tags.includes('image')) {
-				objectUrls[id] = await getMediaObjectUrl(media);
-			}
-		} catch {
-			// Preview unavailable; tile stays generic.
-		}
-	}
-
-	function syncThumbnails(revision: number, ids: readonly string[]): void {
-		if (revision !== loadedThumbnailRevision) {
-			loadedThumbnailRevision = revision;
-			for (const url of ownedThumbnailUrls.values()) URL.revokeObjectURL(url);
-			ownedThumbnailUrls.clear();
-			objectUrls = {};
-		}
-		const activeIds = new Set(ids);
-		for (const [id, url] of ownedThumbnailUrls) {
-			if (activeIds.has(id)) continue;
-			URL.revokeObjectURL(url);
-			ownedThumbnailUrls.delete(id);
-			delete objectUrls[id];
-		}
-		for (const id of ids) void previewUrl(id);
-	}
-
 	$effect(() => {
-		syncThumbnails(mediaPool.thumbnailRevision, mediaPool.order);
+		const revision = mediaPool.thumbnailRevision;
+		const ids = mediaPool.order.filter((id) => mediaPool.entry(id)?.status === 'ready');
+		untrack(() => thumbnails.sync(ids, revision));
 	});
 
 	$effect(() => {
@@ -433,8 +404,7 @@
 	onDestroy(() => {
 		sequenceThumbnailGeneration += 1;
 		compoundThumbnailService.clearAll();
-		for (const url of ownedThumbnailUrls.values()) URL.revokeObjectURL(url);
-		ownedThumbnailUrls.clear();
+		thumbnails.dispose();
 		clearActiveMediaDrag();
 	});
 
@@ -454,15 +424,220 @@
 	function addMedia(media: MediaMetadata, destination: 'playhead' | 'end'): void {
 		mediaPlacement.cancel();
 		editorSession.pausePlayback();
-		if (destination === 'end') insertMediaAtSequenceEnd(media);
-		else insertMediaAtPlayhead(media);
+		const placedId =
+			destination === 'end' ? insertMediaAtSequenceEnd(media) : insertMediaAtPlayhead(media);
+		editorSelection.selectItem(placedId);
 		editorSession.syncTimelineClock();
 		editorSession.scheduleAutosave();
 	}
 
-	function placeMedia(media: MediaMetadata): void {
-		mediaPlacement.begin(mediaDragData('media', media.id, media.fileName));
-		showToast(m.video_editor_media_placement_instruction(), 'info');
+	/**
+	 * "+" places at the playhead on the targeted track at once. From the
+	 * keyboard (a click with no pointer) it starts placement mode instead, so
+	 * the arrows choose the spot before Enter.
+	 */
+	function placeMedia(event: MouseEvent, media: MediaMetadata): void {
+		if (event.detail === 0) mediaPlacement.begin(mediaDragData('media', media.id, media.fileName));
+		else addMedia(media, 'playhead');
+	}
+
+	let infoMediaId = $state<string | null>(null);
+	let infoOpen = $state(false);
+	let infoAnchor = $state<HTMLElement | null>(null);
+	let renameTargetId = $state<string | null>(null);
+	let renameOpen = $state(false);
+	const infoMedia = $derived(infoMediaId ? mediaPool.get(infoMediaId) : undefined);
+	const renameTarget = $derived(renameTargetId ? mediaPool.get(renameTargetId) : undefined);
+
+	function mediaCardElement(mediaId: string): HTMLElement | null {
+		return document.querySelector<HTMLElement>(`[data-asset-media-id="${CSS.escape(mediaId)}"]`);
+	}
+
+	function openMediaInfo(mediaId: string): void {
+		infoAnchor = mediaCardElement(mediaId);
+		infoMediaId = mediaId;
+		infoOpen = true;
+	}
+
+	function beginMediaRename(mediaId: string): void {
+		renameTargetId = mediaId;
+		renameOpen = true;
+	}
+
+	async function commitMediaRename(name: string): Promise<void> {
+		if (!renameTargetId) return;
+		await renameMedia(renameTargetId, name, renameCloudMedia);
+		editorSession.scheduleAutosave();
+	}
+
+	/** Import failures in plain words; the raw decoder text never reaches the card. */
+	function importFailureLabel(error: string | undefined): string {
+		return error && /unsupported|unrecogni[sz]able|not supported/i.test(error)
+			? m.video_editor_media_import_unsupported()
+			: m.video_editor_media_import_failed();
+	}
+
+	/** The one action list behind a media card's "..." button and its right-click menu. */
+	function mediaMenu(media: MediaMetadata, issue: MediaSourceIssue | undefined): MediaMenuEntry[] {
+		const id = media.id;
+		const entries: MediaMenuEntry[] = [
+			{
+				kind: 'item',
+				id: 'playhead',
+				label: m.video_editor_stock_add_playhead(),
+				icon: { kind: 'theme', role: 'add' },
+				disabled: Boolean(issue),
+				run: () => addMedia(media, 'playhead')
+			},
+			{
+				kind: 'item',
+				id: 'end',
+				label: m.video_editor_add_sequence_end(),
+				icon: { kind: 'theme', role: 'add' },
+				disabled: Boolean(issue),
+				run: () => addMedia(media, 'end')
+			},
+			{
+				kind: 'item',
+				id: 'source',
+				label: m.video_editor_media_open_source(),
+				icon: { kind: 'protected', role: 'media-video' },
+				disabled: Boolean(issue),
+				run: () => onsourceopen(id)
+			},
+			{ kind: 'separator', id: 'sep-file' },
+			{
+				kind: 'item',
+				id: 'info',
+				label: m.video_editor_media_info(),
+				icon: { kind: 'protected', role: 'info' },
+				run: () => openMediaInfo(id)
+			},
+			{
+				kind: 'item',
+				id: 'rename',
+				label: m.common_rename(),
+				icon: { kind: 'theme', role: 'edit' },
+				run: () => beginMediaRename(id)
+			}
+		];
+		if (issue?.kind === 'permission')
+			entries.push({
+				kind: 'item',
+				id: 'grant',
+				label: m.video_editor_media_recovery_grant(),
+				icon: { kind: 'theme', role: 'link' },
+				disabled: recoveryBusyIds.has(id),
+				run: () => void grantSourceAccess(media)
+			});
+		if (onfindclips && canTranscribeSource(media))
+			entries.push({
+				kind: 'item',
+				id: 'find-clips',
+				label: m.video_editor_find_clips_action(),
+				icon: { kind: 'theme', role: 'sparkles' },
+				disabled: Boolean(issue),
+				run: () => onfindclips(media)
+			});
+		if (media.storageType !== 'cloud')
+			entries.push({
+				kind: 'item',
+				id: 'relink',
+				label: m.video_editor_media_relink(),
+				icon: { kind: 'theme', role: 'search' },
+				disabled: recoveryBusyIds.has(id),
+				run: () => void locateSourceFile(media)
+			});
+
+		const enhance: MediaMenuEntry[] = [];
+		if (canTranscribeSource(media)) {
+			const task = sourceTranscriptTask(id);
+			enhance.push({
+				kind: 'item',
+				id: 'transcribe',
+				label: sourceTranscriptActionLabel(id),
+				icon:
+					task?.status === 'cancelling'
+						? { kind: 'protected', role: 'loading', spin: true }
+						: task
+							? { kind: 'theme', role: 'close' }
+							: { kind: 'protected', role: 'editor-captions' },
+				disabled:
+					Boolean(issue) ||
+					task?.status === 'cancelling' ||
+					transcriptionService.sourceTranscriptStatus(id) === 'loading' ||
+					(!task && otherMediaProcessingForTranscript(id)),
+				run: () => void runSourceTranscriptAction(media)
+			});
+			if (transcriptionService.sourceTranscriptStatus(id) === 'ready' && !task)
+				enhance.push({
+					kind: 'item',
+					id: 'remove-transcript',
+					label: m.video_editor_source_transcript_delete(),
+					icon: { kind: 'theme', role: 'delete' },
+					destructive: true,
+					run: () => void removeSourceTranscript(media)
+				});
+		}
+		if (canExtractEmbeddedSubtitles(media))
+			enhance.push({
+				kind: 'item',
+				id: 'subtitles',
+				label: m.video_editor_extract_embedded_subtitles(),
+				icon: { kind: 'protected', role: 'editor-captions' },
+				disabled: Boolean(issue),
+				run: () => openSubtitlePicker(media)
+			});
+		if (isSceneAnalyzableMedia(media))
+			enhance.push({
+				kind: 'item',
+				id: 'scenes',
+				label: sceneAnalysisLabel(media),
+				icon: sceneBrowser.progress(id)
+					? { kind: 'theme', role: 'close' }
+					: { kind: 'theme', role: 'sparkles' },
+				disabled: Boolean(issue) || (mediaProcessing(id) && !sceneBrowser.progress(id)),
+				run: () => void analyzeMedia(media)
+			});
+		if (canGenerateProxy(media))
+			enhance.push({
+				kind: 'item',
+				id: 'proxy',
+				label: proxyActionLabel(media),
+				icon: { kind: 'protected', role: 'media-video' },
+				disabled:
+					Boolean(issue) ||
+					proxyTask(id)?.status === 'cancelling' ||
+					(!proxyTask(id) && otherMediaProcessing(id)),
+				run: () => runProxyAction(media)
+			});
+		if (enhance.length > 0)
+			entries.push(
+				{ kind: 'separator', id: 'sep-enhance' },
+				{
+					kind: 'submenu',
+					id: 'enhance',
+					label: m.video_editor_media_enhance(),
+					icon: { kind: 'theme', role: 'sparkles' },
+					items: enhance
+				}
+			);
+		entries.push(
+			{ kind: 'separator', id: 'sep-delete' },
+			{
+				kind: 'item',
+				id: 'delete',
+				label: m.common_delete(),
+				icon: { kind: 'theme', role: 'delete' },
+				destructive: true,
+				disabled: mediaProcessing(id),
+				run: () =>
+					selectedMediaIds.has(id) && selectedAssetCount > 1
+						? confirmSelectedAssetDelete()
+						: confirmMediaDelete(media)
+			}
+		);
+		return entries;
 	}
 
 	function groupLabel(kind: MediaLibraryKind): string {
@@ -559,7 +734,7 @@
 			await mediaRecovery.refresh();
 			showToast(m.video_editor_media_recovery_restored({ name: media.fileName }), 'success');
 		} catch (error) {
-			processFailure(media, error instanceof Error ? error : new Error(String(error)));
+			processFailure(media, error);
 		} finally {
 			setRecoveryBusy(media.id, false);
 		}
@@ -575,7 +750,7 @@
 			await mediaRecovery.refresh();
 			showToast(m.video_editor_media_recovery_restored({ name: restored.fileName }), 'success');
 		} catch (error) {
-			processFailure(media, error instanceof Error ? error : new Error(String(error)));
+			processFailure(media, error);
 		} finally {
 			setRecoveryBusy(media.id, false);
 		}
@@ -627,7 +802,7 @@
 			});
 			showToast(m.video_editor_source_transcript_ready({ name: media.fileName }), 'success');
 		} catch (error) {
-			processFailure(media, error instanceof Error ? error : new Error(String(error)));
+			processFailure(media, error);
 		}
 	}
 
@@ -636,7 +811,7 @@
 			await transcriptionService.deleteMediaTranscript(media.id);
 			showToast(m.video_editor_source_transcript_deleted({ name: media.fileName }), 'success');
 		} catch (error) {
-			processFailure(media, error instanceof Error ? error : new Error(String(error)));
+			processFailure(media, error);
 		}
 	}
 
@@ -667,7 +842,7 @@
 			await generateMediaProxy(media);
 			showToast(m.video_editor_proxy_done(), 'success');
 		} catch (error) {
-			processFailure(media, error instanceof Error ? error : new Error(String(error)));
+			processFailure(media, error);
 		}
 	}
 
@@ -697,66 +872,13 @@
 		return mediaProxy(media.id) ? m.video_editor_proxy_remove() : m.video_editor_proxy_generate();
 	}
 
-	function upscaleActionLabel(media: MediaMetadata): string {
-		if (mediaProcessing(media.id)) {
-			return m.video_editor_media_tool_busy({ tool: m.video_editor_media_upscale() });
-		}
-		if (!upscaleService.canUpscaleMedia(media)) {
-			return m.video_editor_media_upscale_too_large();
-		}
-		return m.video_editor_media_upscale();
-	}
-
-	function interpolationActionLabel(media: MediaMetadata): string {
-		if (mediaProcessing(media.id)) {
-			return m.video_editor_media_tool_busy({ tool: m.video_editor_media_interpolate() });
-		}
-		if (!frameInterpolationService.canInterpolateMedia(media)) {
-			return m.video_editor_media_interpolate_unknown_fps();
-		}
-		return m.video_editor_media_interpolate();
-	}
-
-	function processFailure(media: MediaMetadata, error: Error): void {
-		if (error instanceof DOMException && error.name === 'AbortError') return;
+	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- caught exceptions are untyped; toUserMessage narrows them.
+	function processFailure(media: MediaMetadata, error: unknown): void {
+		if (isAbortError(error)) return;
 		showToast(
-			m.video_editor_media_process_failed({
-				name: media.fileName,
-				reason: error.message
-			}),
+			toUserMessage(error, m.video_editor_media_process_failed({ name: media.fileName })),
 			'error'
 		);
-	}
-
-	async function upscaleMedia(media: MediaMetadata, variant: UpscaleVariant): Promise<void> {
-		try {
-			const generated = await upscaleService.generate(
-				media,
-				projectId,
-				variant,
-				importProjectAsset
-			);
-			showToast(m.video_editor_media_upscale_done({ name: generated.fileName }), 'success');
-		} catch (error) {
-			processFailure(media, error instanceof Error ? error : new Error(String(error)));
-		}
-	}
-
-	async function interpolateMedia(
-		media: MediaMetadata,
-		factor: InterpolationFactor
-	): Promise<void> {
-		try {
-			const generated = await frameInterpolationService.generate(
-				media,
-				projectId,
-				factor,
-				importProjectAsset
-			);
-			showToast(m.video_editor_media_interpolate_done({ name: generated.fileName }), 'success');
-		} catch (error) {
-			processFailure(media, error instanceof Error ? error : new Error(String(error)));
-		}
 	}
 
 	function sceneAnalysisLabel(media: MediaMetadata): string {
@@ -781,7 +903,7 @@
 				'success'
 			);
 		} catch (error) {
-			processFailure(media, error instanceof Error ? error : new Error(String(error)));
+			processFailure(media, error);
 		}
 	}
 
@@ -828,7 +950,7 @@
 			if (sequenceTargets.length > 0) {
 				const removedSequences = deleteSequences(sequenceTargets.map((sequence) => sequence.id));
 				if (removedSequences.length !== sequenceTargets.length) {
-					throw new Error(m.video_editor_sequence_delete_failed());
+					throw new UserFacingError(m.video_editor_sequence_delete_failed());
 				}
 				sequencesDeleted = true;
 			}
@@ -902,26 +1024,18 @@
 			}
 			return {
 				ok: false,
-				message:
-					error instanceof Error && error.message
-						? error.message
-						: m.video_editor_media_delete_failed()
+				message: toUserMessage(error, m.video_editor_media_delete_failed())
 			};
 		}
 	}
 
-	function openSequence(id: string): void {
-		sequenceStore.promoteToTab(id);
-		editorSession.pausePlayback();
-		if (!switchSequence(id)) return;
-		editorSession.syncTimelineClock();
-		onsequenceopen();
-		editorSession.scheduleAutosave();
+	async function openSequence(id: string): Promise<void> {
+		const result = await editorCommands.invoke('sequence.open', { compositionId: id });
+		if (result.ok) onsequenceopen();
 	}
 
 	function placeSequence(sequence: SubComposition): void {
 		mediaPlacement.begin(mediaDragData('composition', sequence.id, sequence.name));
-		showToast(m.video_editor_media_placement_instruction(), 'info');
 	}
 
 	function duplicateComposition(sequence: SubComposition): void {
@@ -1027,10 +1141,7 @@
 			editorSession.syncTimelineClock();
 			return {
 				ok: false,
-				message:
-					error instanceof Error && error.message
-						? error.message
-						: m.video_editor_sequence_delete_failed()
+				message: toUserMessage(error, m.video_editor_sequence_delete_failed())
 			};
 		}
 		for (const target of targets) compoundThumbnailService.clear(target.id);
@@ -1104,42 +1215,49 @@
 				<span class="sr-only">{m.video_editor_media_search()}</span>
 				<ThemeIcon
 					role="search"
-					class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
+					class="pointer-events-none absolute start-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
 				/>
 				<Input
 					type="search"
 					bind:value={query}
 					placeholder={m.video_editor_media_search()}
-					class="h-8 w-full rounded-md border border-field-border bg-field pr-2 pl-7 text-xs text-field-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
+					class="h-8 w-full rounded-md border border-field-border bg-field ps-7 pe-2 text-xs text-field-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
 				/>
 			</label>
 			{#if onimport}
 				<div class="flex shrink-0">
-					<Button
-						type="button"
-						variant="outline"
-						size="icon-xs"
-						class="rounded-r-none border-r-0"
-						aria-label={m.video_editor_import_media()}
-						title={m.video_editor_import_media()}
-						onclick={onimport}
-					>
-						<ThemeIcon role="upload" class="size-3.5" />
-					</Button>
+					<Tip label={m.video_editor_import_media()}>
+						{#snippet trigger(props)}
+							<Button
+								{...props}
+								type="button"
+								variant="outline"
+								size="icon-xs"
+								class="rounded-e-none border-e-0"
+								aria-label={m.video_editor_import_media()}
+								onclick={onimport}
+							>
+								<ThemeIcon role="upload" class="size-3.5" />
+							</Button>
+						{/snippet}
+					</Tip>
 					<DropdownMenu.Root>
 						<DropdownMenu.Trigger>
 							{#snippet child({ props })}
-								<Button
-									{...props}
-									type="button"
-									variant="outline"
-									size="icon-xs"
-									class="rounded-l-none px-1"
-									aria-label={m.video_editor_media_add_menu()}
-									title={m.video_editor_media_add_menu()}
-								>
-									<ThemeIcon role="chevron-down" class="size-3.5" />
-								</Button>
+								<Tip label={m.video_editor_media_add_menu()}>
+									{#snippet trigger(tipProps)}
+										<Button
+											{...mergeProps(props, tipProps)}
+											type="button"
+											variant="outline"
+											size="icon-xs"
+											class="rounded-s-none px-1"
+											aria-label={m.video_editor_media_add_menu()}
+										>
+											<ThemeIcon role="chevron-down" class="size-3.5" />
+										</Button>
+									{/snippet}
+								</Tip>
 							{/snippet}
 						</DropdownMenu.Trigger>
 						<DropdownMenu.Content class="video-editor-theme w-48" align="end">
@@ -1167,21 +1285,149 @@
 					</DropdownMenu.Root>
 				</div>
 			{:else}
-				<Button
-					type="button"
-					variant="outline"
-					size="icon-xs"
-					aria-label={m.video_editor_media_import_url()}
-					title={m.video_editor_media_import_url()}
-					onclick={() => (urlImportOpen = true)}
-				>
-					<ThemeIcon role="link" class="size-3.5" />
-				</Button>
+				<Tip label={m.video_editor_media_import_url()}>
+					{#snippet trigger(props)}
+						<Button
+							{...props}
+							type="button"
+							variant="outline"
+							size="icon-xs"
+							aria-label={m.video_editor_media_import_url()}
+							onclick={() => (urlImportOpen = true)}
+						>
+							<ThemeIcon role="link" class="size-3.5" />
+						</Button>
+					{/snippet}
+				</Tip>
 			{/if}
+			<Popover.Root>
+				<Popover.Trigger>
+					{#snippet child({ props })}
+						<Tip label={m.video_editor_media_view()}>
+							{#snippet trigger(tipProps)}
+								<Button
+									{...mergeProps(props, tipProps)}
+									type="button"
+									variant="outline"
+									size="icon-xs"
+									aria-label={m.video_editor_media_view()}
+									data-media-view-options
+								>
+									<ThemeIcon role="settings" class="size-3.5" />
+								</Button>
+							{/snippet}
+						</Tip>
+					{/snippet}
+				</Popover.Trigger>
+				<Popover.Content align="end" class="video-editor-theme w-56 space-y-2">
+					<div class="space-y-1">
+						<span class="block px-1 text-xs text-muted-foreground">
+							{m.video_editor_media_filter()}
+						</span>
+						<Select.Root type="single" value={filter} onValueChange={changeFilter}>
+							<Select.Trigger
+								aria-label={m.video_editor_media_filter()}
+								class="h-[25px]! w-full! rounded-md! border-field-border! bg-field! px-1.5! py-0! text-xs! text-field-foreground! shadow-none! hover:translate-y-0! hover:bg-field-hover! aria-expanded:translate-y-0!"
+							>
+								{filter === 'all'
+									? m.video_editor_media_filter_all()
+									: filter === 'video'
+										? m.video_editor_media_filter_video()
+										: filter === 'audio'
+											? m.video_editor_media_filter_audio()
+											: filter === 'image'
+												? m.video_editor_media_filter_image()
+												: m.video_editor_media_filter_lottie()}
+							</Select.Trigger>
+							<Select.Content
+								class="video-editor-theme rounded-md! border-border! bg-popover! text-popover-foreground! shadow-lg!"
+							>
+								<Select.Item value="all">{m.video_editor_media_filter_all()}</Select.Item>
+								<Select.Item value="video">{m.video_editor_media_filter_video()}</Select.Item>
+								<Select.Item value="audio">{m.video_editor_media_filter_audio()}</Select.Item>
+								<Select.Item value="image">{m.video_editor_media_filter_image()}</Select.Item>
+								<Select.Item value="lottie">{m.video_editor_media_filter_lottie()}</Select.Item>
+							</Select.Content>
+						</Select.Root>
+					</div>
+					<div class="space-y-1">
+						<span class="block px-1 text-xs text-muted-foreground">
+							{m.video_editor_media_sort()}
+						</span>
+						<Select.Root type="single" value={sort} onValueChange={changeSort}>
+							<Select.Trigger
+								aria-label={m.video_editor_media_sort()}
+								class="h-[25px]! w-full! rounded-md! border-field-border! bg-field! px-1.5! py-0! text-xs! text-field-foreground! shadow-none! hover:translate-y-0! hover:bg-field-hover! aria-expanded:translate-y-0!"
+							>
+								{sort === 'added'
+									? m.video_editor_media_sort_added()
+									: sort === 'name'
+										? m.video_editor_media_sort_name()
+										: sort === 'duration'
+											? m.video_editor_media_sort_duration()
+											: m.video_editor_media_sort_size()}
+							</Select.Trigger>
+							<Select.Content
+								class="video-editor-theme rounded-md! border-border! bg-popover! text-popover-foreground! shadow-lg!"
+							>
+								<Select.Item value="added">{m.video_editor_media_sort_added()}</Select.Item>
+								<Select.Item value="name">{m.video_editor_media_sort_name()}</Select.Item>
+								<Select.Item value="duration">{m.video_editor_media_sort_duration()}</Select.Item>
+								<Select.Item value="size">{m.video_editor_media_sort_size()}</Select.Item>
+							</Select.Content>
+						</Select.Root>
+					</div>
+					<div class="flex items-center justify-between gap-2" data-editor-shortcuts-disabled>
+						<span class="px-1 text-xs text-muted-foreground">{m.video_editor_media_view()}</span>
+						<div
+							class="flex shrink-0 overflow-hidden rounded-md border border-border bg-muted"
+							role="group"
+							aria-label={m.video_editor_media_view()}
+						>
+							<Tip label={m.media_grid_view()}>
+								{#snippet trigger(props)}
+									<Button
+										{...props}
+										type="button"
+										variant="ghost"
+										size="icon-xs"
+										class="size-7! rounded-none! {assetViewMode === 'grid'
+											? 'bg-selection text-selection-foreground'
+											: ''}"
+										aria-label={m.media_grid_view()}
+										aria-pressed={assetViewMode === 'grid'}
+										onclick={() => editorSettings.set('mediaLibraryViewMode', 'grid')}
+									>
+										<ThemeIcon role="layout" class="size-3.5" />
+									</Button>
+								{/snippet}
+							</Tip>
+							<Tip label={m.media_compact_view()}>
+								{#snippet trigger(props)}
+									<Button
+										{...props}
+										type="button"
+										variant="ghost"
+										size="icon-xs"
+										class="size-7! rounded-none! {assetViewMode === 'list'
+											? 'bg-selection text-selection-foreground'
+											: ''}"
+										aria-label={m.media_compact_view()}
+										aria-pressed={assetViewMode === 'list'}
+										onclick={() => editorSettings.set('mediaLibraryViewMode', 'list')}
+									>
+										<ThemeIcon role="layout" class="size-3.5" />
+									</Button>
+								{/snippet}
+							</Tip>
+						</div>
+					</div>
+				</Popover.Content>
+			</Popover.Root>
 		</div>
 		{#if mediaRecovery.scanning}
 			<div
-				class="flex items-center gap-1.5 rounded-md border border-border bg-muted px-1.5 py-1 text-[10px] text-muted-foreground"
+				class="flex items-center gap-1.5 rounded-md border border-border bg-muted px-1.5 py-1 text-xs text-muted-foreground"
 				role="status"
 				aria-live="polite"
 			>
@@ -1192,172 +1438,91 @@
 				<span class="min-w-0 flex-1 truncate">{m.video_editor_media_health_scanning()}</span>
 			</div>
 		{:else if showHealthChip}
-			<button
-				type="button"
-				class="flex w-full items-center gap-1.5 rounded-md border border-warning/25 bg-warning/10 px-1.5 py-1 text-left text-[10px] text-warning-foreground hover:bg-warning/15 focus-visible:outline-2 focus-visible:outline-ring"
-				title={m.video_editor_media_recovery_warning({ count: healthIssueTotal })}
-				aria-label={m.video_editor_media_recovery_warning({ count: healthIssueTotal })}
-				onclick={() => mediaRecovery.show()}
-			>
-				<ProtectedIcon icon="warning" class="size-3.5 shrink-0" />
-				<span class="min-w-0 flex-1 truncate tabular-nums">
-					{m.video_editor_media_health_chip({
-						missing: healthCounts.missing,
-						proxies: healthCounts.proxyPending,
-						codecs: healthCounts.unsupportedCodec
-					})}
-				</span>
-				<ThemeIcon role="chevron-right" class="size-3.5 shrink-0" />
-			</button>
+			<Tip label={m.video_editor_media_recovery_warning({ count: healthIssueTotal })}>
+				{#snippet trigger(props)}
+					<button
+						{...props}
+						type="button"
+						class="flex w-full items-center gap-1.5 rounded-md border border-warning/25 bg-warning/10 px-1.5 py-1 text-start text-xs text-warning-foreground hover:bg-warning/15 focus-visible:outline-2 focus-visible:outline-ring"
+						aria-label={m.video_editor_media_recovery_warning({ count: healthIssueTotal })}
+						onclick={() => mediaRecovery.show()}
+					>
+						<ProtectedIcon icon="warning" class="size-3.5 shrink-0" />
+						<span class="min-w-0 flex-1 truncate tabular-nums">
+							{m.video_editor_media_health_chip({
+								missing: healthCounts.missing,
+								proxies: healthCounts.proxyPending,
+								codecs: healthCounts.unsupportedCodec
+							})}
+						</span>
+						<ThemeIcon role="chevron-right" class="size-3.5 shrink-0" />
+					</button>
+				{/snippet}
+			</Tip>
 		{/if}
-		<div class="grid grid-cols-2 gap-1.5">
-			<div class="min-w-0">
-				<Select.Root type="single" value={filter} onValueChange={changeFilter}>
-					<Select.Trigger
-						aria-label={m.video_editor_media_filter()}
-						class="h-[25px]! w-full! rounded-md! border-field-border! bg-field! px-1.5! py-0! text-[10px]! text-field-foreground! shadow-none! hover:translate-y-0! hover:bg-field-hover! aria-expanded:translate-y-0!"
-					>
-						{filter === 'all'
-							? m.video_editor_media_filter_all()
-							: filter === 'video'
-								? m.video_editor_media_filter_video()
-								: filter === 'audio'
-									? m.video_editor_media_filter_audio()
-									: filter === 'image'
-										? m.video_editor_media_filter_image()
-										: m.video_editor_media_filter_lottie()}
-					</Select.Trigger>
-					<Select.Content
-						class="video-editor-theme rounded-md! border-border! bg-popover! text-popover-foreground! shadow-lg!"
-					>
-						<Select.Item value="all">{m.video_editor_media_filter_all()}</Select.Item>
-						<Select.Item value="video">{m.video_editor_media_filter_video()}</Select.Item>
-						<Select.Item value="audio">{m.video_editor_media_filter_audio()}</Select.Item>
-						<Select.Item value="image">{m.video_editor_media_filter_image()}</Select.Item>
-						<Select.Item value="lottie">{m.video_editor_media_filter_lottie()}</Select.Item>
-					</Select.Content>
-				</Select.Root>
-			</div>
-			<div class="min-w-0">
-				<Select.Root type="single" value={sort} onValueChange={changeSort}>
-					<Select.Trigger
-						aria-label={m.video_editor_media_sort()}
-						class="h-[25px]! w-full! rounded-md! border-field-border! bg-field! px-1.5! py-0! text-[10px]! text-field-foreground! shadow-none! hover:translate-y-0! hover:bg-field-hover! aria-expanded:translate-y-0!"
-					>
-						{sort === 'added'
-							? m.video_editor_media_sort_added()
-							: sort === 'name'
-								? m.video_editor_media_sort_name()
-								: sort === 'duration'
-									? m.video_editor_media_sort_duration()
-									: m.video_editor_media_sort_size()}
-					</Select.Trigger>
-					<Select.Content
-						class="video-editor-theme rounded-md! border-border! bg-popover! text-popover-foreground! shadow-lg!"
-					>
-						<Select.Item value="added">{m.video_editor_media_sort_added()}</Select.Item>
-						<Select.Item value="name">{m.video_editor_media_sort_name()}</Select.Item>
-						<Select.Item value="duration">{m.video_editor_media_sort_duration()}</Select.Item>
-						<Select.Item value="size">{m.video_editor_media_sort_size()}</Select.Item>
-					</Select.Content>
-				</Select.Root>
-			</div>
-		</div>
-		<div class="flex min-w-0 items-center justify-end gap-2" data-editor-shortcuts-disabled>
-			{#if assetViewMode === 'grid'}
-				<Slider
-					class="min-w-12 flex-1"
-					min={1}
-					max={5}
-					step={1}
-					value={assetGridSize}
-					ariaLabel={m.video_editor_media_card_size()}
-					onValueChange={(value) => editorSettings.set('mediaLibraryItemSize', value)}
-				/>
-			{/if}
-			<div
-				class="flex shrink-0 overflow-hidden rounded-md border border-border bg-muted"
-				role="group"
-				aria-label={m.video_editor_media_view()}
-			>
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-xs"
-					class="size-7! rounded-none! {assetViewMode === 'grid'
-						? 'bg-selection text-selection-foreground'
-						: ''}"
-					aria-label={m.media_grid_view()}
-					title={m.media_grid_view()}
-					aria-pressed={assetViewMode === 'grid'}
-					onclick={() => editorSettings.set('mediaLibraryViewMode', 'grid')}
-				>
-					<ThemeIcon role="layout" class="size-3.5" />
-				</Button>
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-xs"
-					class="size-7! rounded-none! {assetViewMode === 'list'
-						? 'bg-selection text-selection-foreground'
-						: ''}"
-					aria-label={m.media_compact_view()}
-					title={m.media_compact_view()}
-					aria-pressed={assetViewMode === 'list'}
-					onclick={() => editorSettings.set('mediaLibraryViewMode', 'list')}
-				>
-					<ThemeIcon role="layout" class="size-3.5" />
-				</Button>
-			</div>
-		</div>
 		{#if selectedAssetCount > 0}
 			<div
 				class="flex min-w-0 items-center gap-1.5 rounded-md border border-border bg-muted px-1.5 py-1"
 				role="status"
 				aria-label={m.video_editor_media_selected_count({ count: selectedAssetCount })}
 			>
-				<span class="min-w-0 flex-1 truncate text-[10px] font-medium tabular-nums">
+				<span class="min-w-0 flex-1 truncate text-xs font-medium tabular-nums">
 					{m.video_editor_media_selected_count({ count: selectedAssetCount })}
 				</span>
 				{#if selectedProxyMedia.length > 0}
-					<Button
-						type="button"
-						variant="ghost"
-						size="icon-xs"
-						class="size-7! shrink-0"
-						aria-label={m.video_editor_media_generate_selected_proxies({
+					<Tip
+						hint={m.video_editor_media_proxy_hint()}
+						label={m.video_editor_media_generate_selected_proxies({
 							count: selectedProxyMedia.length
 						})}
-						title={m.video_editor_media_generate_selected_proxies({
-							count: selectedProxyMedia.length
-						})}
-						onclick={() => void generateSelectedProxies()}
 					>
-						<ProtectedIcon icon="editor-speed" class="size-3.5" />
-					</Button>
+						{#snippet trigger(props)}
+							<Button
+								{...props}
+								type="button"
+								variant="ghost"
+								size="icon-xs"
+								class="size-7! shrink-0"
+								aria-label={m.video_editor_media_generate_selected_proxies({
+									count: selectedProxyMedia.length
+								})}
+								onclick={() => void generateSelectedProxies()}
+							>
+								<ProtectedIcon icon="editor-speed" class="size-3.5" />
+							</Button>
+						{/snippet}
+					</Tip>
 				{/if}
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-xs"
-					class="size-7! shrink-0 text-destructive hover:text-destructive"
-					aria-label={m.video_editor_assets_delete_selected({ count: selectedAssetCount })}
-					title={m.video_editor_assets_delete_selected({ count: selectedAssetCount })}
-					onclick={confirmSelectedAssetDelete}
-				>
-					<ThemeIcon role="delete" class="size-3.5" />
-				</Button>
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-xs"
-					class="size-7! shrink-0"
-					aria-label={m.video_editor_media_clear_selection()}
-					title={m.video_editor_media_clear_selection()}
-					onclick={clearAssetSelection}
-				>
-					<ThemeIcon role="close" class="size-3.5" />
-				</Button>
+				<Tip label={m.video_editor_assets_delete_selected({ count: selectedAssetCount })}>
+					{#snippet trigger(props)}
+						<Button
+							{...props}
+							type="button"
+							variant="ghost"
+							size="icon-xs"
+							class="size-7! shrink-0 text-destructive hover:text-destructive"
+							aria-label={m.video_editor_assets_delete_selected({ count: selectedAssetCount })}
+							onclick={confirmSelectedAssetDelete}
+						>
+							<ThemeIcon role="delete" class="size-3.5" />
+						</Button>
+					{/snippet}
+				</Tip>
+				<Tip label={m.video_editor_media_clear_selection()}>
+					{#snippet trigger(props)}
+						<Button
+							{...props}
+							type="button"
+							variant="ghost"
+							size="icon-xs"
+							class="size-7! shrink-0"
+							aria-label={m.video_editor_media_clear_selection()}
+							onclick={clearAssetSelection}
+						>
+							<ThemeIcon role="close" class="size-3.5" />
+						</Button>
+					{/snippet}
+				</Tip>
 			</div>
 		{/if}
 	</div>
@@ -1367,13 +1532,13 @@
 			role="status"
 		>
 			<ProtectedIcon icon="warning" class="size-3.5 shrink-0 text-warning-foreground" />
-			<p class="min-w-0 flex-1 text-[10px]">
+			<p class="min-w-0 flex-1 text-xs">
 				{m.video_editor_media_recovery_warning({ count: mediaRecovery.issueCount })}
 			</p>
 			<Button
 				size="sm"
 				variant="ghost"
-				class="h-[25px]! shrink-0 px-2! text-[10px]!"
+				class="h-[25px]! shrink-0 px-2! text-xs!"
 				onclick={() => mediaRecovery.show()}
 			>
 				{m.video_editor_media_recovery_review()}
@@ -1385,7 +1550,7 @@
 		<section class="mb-2" aria-labelledby="video-editor-sequences-heading">
 			<h3
 				id="video-editor-sequences-heading"
-				class="px-1 py-1.5 text-[10px] font-medium tracking-wider text-muted-foreground uppercase"
+				class="px-1 py-1.5 text-xs font-medium text-muted-foreground"
 			>
 				{m.video_editor_sequences()}
 			</h3>
@@ -1414,7 +1579,6 @@
 									draggable={editingSequenceId !== sequence.id}
 									ondragstart={(event) => startCompositionDrag(event, sequence)}
 									ondragend={clearActiveMediaDrag}
-									title={m.video_editor_media_drag_hint()}
 									class="group cursor-grab gap-2 rounded-md bg-card p-1.5 hover:bg-card-hover active:cursor-grabbing {assetViewMode ===
 									'grid'
 										? 'grid min-w-0 grid-cols-[minmax(0,1fr)_auto] content-start'
@@ -1460,30 +1624,40 @@
 									{:else}
 										<button
 											type="button"
-											class="min-w-0 flex-1 text-left focus-visible:outline-2 focus-visible:outline-ring"
-											title={m.video_editor_sequence_open()}
+											class="min-w-0 flex-1 text-start focus-visible:outline-2 focus-visible:outline-ring"
 											aria-label={`${m.video_editor_sequence_open()}: ${sequence.name}`}
 											aria-pressed={selectedSequenceIds.has(sequence.id)}
 											onclick={(event) => selectSequence(event, sequence)}
 										>
-											<span class="block truncate text-xs font-medium">{sequence.name}</span>
-											<span class="block text-[10px] text-muted-foreground">
-												{sequence.durationInFrames}f · {sequence.width}×{sequence.height}
+											<Tip label={sequence.name} hint={m.video_editor_media_drag_hint()} side="top">
+												{#snippet trigger(props)}
+													<span {...props} class="block truncate text-xs font-medium"
+														>{sequence.name}</span
+													>
+												{/snippet}
+											</Tip>
+											<span class="block text-xs text-muted-foreground tabular-nums">
+												{formatMediaDuration(sequence.durationInFrames / (sequence.fps || 30))} · {sequence.width}
+												× {sequence.height}
 											</span>
 										</button>
 									{/if}
 									<DropdownMenu.Root>
 										<DropdownMenu.Trigger>
 											{#snippet child({ props })}
-												<Button
-													{...props}
-													variant="ghost"
-													size="icon-xs"
-													class="size-8! text-muted-foreground opacity-70 hover:bg-accent hover:text-accent-foreground hover:opacity-100 focus:opacity-100 sm:size-7! [@media(pointer:coarse)]:size-11!"
-													aria-label={`${m.video_editor_sequence_options()}: ${sequence.name}`}
-												>
-													<ThemeIcon role="more-horizontal" class="size-3.5" />
-												</Button>
+												<Tip label={m.video_editor_sequence_options()}>
+													{#snippet trigger(tipProps)}
+														<Button
+															{...mergeProps(props, tipProps)}
+															variant="ghost"
+															size="icon-xs"
+															class="size-8! text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-accent-foreground focus:opacity-100 sm:size-7! [@media(pointer:coarse)]:size-11! [@media(pointer:coarse)]:opacity-100"
+															aria-label={`${m.video_editor_sequence_options()}: ${sequence.name}`}
+														>
+															<ThemeIcon role="more-horizontal" class="size-3.5" />
+														</Button>
+													{/snippet}
+												</Tip>
 											{/snippet}
 										</DropdownMenu.Trigger>
 										<DropdownMenu.Content class="video-editor-theme" align="end">
@@ -1517,7 +1691,7 @@
 							{/snippet}
 						</ContextMenu.Trigger>
 						<ContextMenu.Content class="video-editor-theme w-48">
-							<ContextMenu.Item onclick={() => openSequence(sequence.id)}>
+							<ContextMenu.Item onclick={() => void openSequence(sequence.id)}>
 								<ProtectedIcon icon="editor-layers" class="size-4" />
 								{m.video_editor_sequence_open()}
 							</ContextMenu.Item>
@@ -1553,15 +1727,18 @@
 	{/if}
 	{#each mediaGroups as group (group.kind)}
 		<section aria-labelledby={`video-editor-media-${group.kind}`}>
-			<h3
-				id={`video-editor-media-${group.kind}`}
-				class="flex items-center justify-between px-1 py-1.5 text-[10px] font-medium tracking-wider text-muted-foreground uppercase"
-			>
-				<span>{groupLabel(group.kind)}</span>
-				<span class="tabular-nums">{group.media.length}</span>
-			</h3>
+			{#if mediaGroups.length > 1}
+				<h3
+					id={`video-editor-media-${group.kind}`}
+					class="px-1 pt-2 pb-1 text-xs font-medium text-[var(--video-editor-text)]"
+				>
+					{groupLabel(group.kind)}
+				</h3>
+			{:else}
+				<h3 id={`video-editor-media-${group.kind}`} class="sr-only">{groupLabel(group.kind)}</h3>
+			{/if}
 			<ul
-				class={assetViewMode === 'grid' ? 'grid gap-1.5' : 'flex flex-col gap-1'}
+				class={assetViewMode === 'grid' ? 'grid gap-1.5' : 'flex flex-col gap-0.5'}
 				style:grid-template-columns={assetViewMode === 'grid' ? assetGridTemplate : undefined}
 				role="list"
 				data-asset-group="media"
@@ -1571,8 +1748,10 @@
 					{@const id = media.id}
 					{@const entry = mediaPool.entry(id)}
 					{@const issue = sourceIssue(id)}
+					{@const ready = entry?.status === 'ready'}
+					{@const failed = entry?.status === 'failed'}
 					<ContextMenu.Root>
-						<ContextMenu.Trigger disabled={entry?.status !== 'ready'}>
+						<ContextMenu.Trigger disabled={!ready && !failed}>
 							{#snippet child({ props })}
 								<li
 									{...props}
@@ -1584,65 +1763,86 @@
 										prepareMediaContextSelection(id);
 										if (props.oncontextmenu instanceof Function) props.oncontextmenu(event);
 									}}
-									draggable={entry?.status === 'ready' && !issue}
-									ondragstart={(event) =>
-										entry?.status === 'ready' && !issue && startMediaDrag(event, entry.media)}
+									draggable={ready && !issue}
+									ondragstart={(event) => ready && !issue && startMediaDrag(event, media)}
 									ondragend={clearActiveMediaDrag}
-									title={issue
-										? sourceIssueLabel(issue)
-										: entry?.status === 'ready'
-											? m.video_editor_media_drag_hint()
-											: undefined}
-									class="group gap-1 rounded-md p-1 hover:bg-card-hover {assetViewMode === 'grid'
-										? 'grid min-w-0 grid-cols-3 content-start'
-										: 'flex items-center'} {selectedMediaIds.has(id) ||
-									assetMarqueePreviewSelected('media', id)
+									style:content-visibility={group.media.length > LONG_MEDIA_LIST
+										? 'auto'
+										: undefined}
+									style:contain-intrinsic-block-size={group.media.length > LONG_MEDIA_LIST
+										? `auto ${assetViewMode === 'grid' ? 104 : 44}px`
+										: undefined}
+									class="media-card group relative min-w-0 rounded-md p-1 {assetViewMode === 'list'
+										? 'flex items-center gap-2'
+										: ''} {selectedMediaIds.has(id) || assetMarqueePreviewSelected('media', id)
 										? 'bg-selection text-selection-foreground ring-1 ring-selection'
-										: ''} {entry?.status === 'ready' && !issue
+										: 'hover:bg-card-hover'} {ready && !issue
 										? 'cursor-grab active:cursor-grabbing'
-										: ''} {issue ? 'bg-warning/8 ring-1 ring-warning/25' : ''}"
+										: ''} {issue || failed ? 'bg-warning/8 ring-1 ring-warning/25' : ''}"
 								>
 									<button
 										type="button"
-										class="min-w-0 rounded p-0.5 text-left focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 {assetViewMode ===
+										class="min-w-0 rounded text-start focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default {assetViewMode ===
 										'grid'
-											? 'col-span-3 grid w-full grid-cols-1 gap-1'
+											? 'flex w-full flex-col gap-1'
 											: 'flex flex-1 items-center gap-2'}"
-										disabled={entry?.status !== 'ready' || Boolean(issue)}
-										aria-label={`${m.video_editor_source_monitor()}: ${entry?.media.fileName ?? ''}`}
+										disabled={!ready || Boolean(issue)}
+										aria-label={`${m.video_editor_source_monitor()}: ${media.fileName}`}
 										aria-pressed={selectedMediaIds.has(id)}
-										onclick={(event) => entry && selectMedia(event, entry.media)}
-										title={issue ? sourceIssueLabel(issue) : entry?.media.fileName}
+										onclick={(event) => selectMedia(event, media)}
 									>
 										<span
-											class="flex shrink-0 items-center justify-center overflow-hidden rounded bg-[var(--canvas-pasteboard)] {assetViewMode ===
+											class="relative flex shrink-0 items-center justify-center overflow-hidden rounded bg-[var(--canvas-pasteboard)] text-[var(--video-editor-muted)] {assetViewMode ===
 											'grid'
 												? 'aspect-video w-full'
-												: 'size-10'}"
+												: 'h-9 w-14'}"
 										>
 											{#if entry?.status === 'importing'}
 												<ProtectedIcon
 													icon="loading"
 													class="size-4 animate-spin motion-reduce:animate-none"
 												/>
-											{:else if objectUrls[id] && !entry?.media.tags.includes('audio')}
+											{:else if failed}
+												<ProtectedIcon icon="warning" class="size-4 text-warning-foreground" />
+											{:else if media.tags.includes('audio')}
+												<MediaWaveformThumbnail {media} />
+											{:else if objectUrls[id]}
 												<img src={objectUrls[id]} alt="" class="size-full object-cover" />
-											{:else if entry?.media.tags.includes('lottie')}
+											{:else if media.tags.includes('lottie')}
 												<ThemeIcon role="sparkles" class="size-4" />
-											{:else if entry?.media.tags.includes('audio')}
-												<ProtectedIcon icon="media-audio" class="size-4" />
-											{:else if entry?.status === 'failed'}
-												<span class="text-xs text-destructive">!</span>
 											{:else}
 												<ProtectedIcon icon="media-video" class="size-4" />
 											{/if}
+											{#if assetViewMode === 'grid' && ready && media.duration > 0}
+												<span
+													class="absolute end-1 bottom-1 rounded bg-[var(--video-editor-overlay)] px-1 font-mono text-xs leading-4 text-[var(--video-editor-overlay-text)]"
+												>
+													{formatMediaDuration(media.duration)}
+												</span>
+											{/if}
 										</span>
-										<span class="min-w-0 flex-1">
-											<span class="line-clamp-2 text-xs font-medium break-all"
-												>{entry?.media.fileName}</span
+										<span class="block min-w-0 flex-1">
+											<Tip
+												label={media.fileName}
+												hint={issue
+													? sourceIssueLabel(issue)
+													: ready
+														? m.video_editor_media_drag_hint()
+														: undefined}
+												side="top"
 											>
-											{#if issue}
-												<span class="flex items-center gap-1 text-[11px] text-warning-foreground">
+												{#snippet trigger(props)}
+													<span {...props} class="block truncate text-xs font-medium"
+														>{media.fileName}</span
+													>
+												{/snippet}
+											</Tip>
+											{#if failed}
+												<span class="block truncate text-xs text-warning-foreground" role="alert">
+													{importFailureLabel(entry?.error)}
+												</span>
+											{:else if issue}
+												<span class="flex items-center gap-1 text-xs text-warning-foreground">
 													{#if recoveryBusyIds.has(id)}
 														<ProtectedIcon
 															icon="loading"
@@ -1653,408 +1853,81 @@
 													{/if}
 													<span class="truncate">{sourceIssueLabel(issue)}</span>
 												</span>
-											{:else if entry?.status === 'ready'}
-												<span class="block text-[11px] text-muted-foreground">
-													{formatMediaListSummary(entry.media)}
+											{:else if ready && (assetViewMode === 'list' || media.duration <= 0)}
+												<span class="block truncate text-xs text-muted-foreground">
+													{formatMediaListSummary(media)}
 												</span>
 											{/if}
 										</span>
 									</button>
-									{#if entry}
-										{#if assetViewMode === 'grid'}
-											<div class="justify-self-center">
-												<MediaInfoPopover media={entry.media} />
-											</div>
-										{:else}
-											<MediaInfoPopover media={entry.media} />
-										{/if}
-									{/if}
-									{#if entry?.status === 'ready'}
-										<DropdownMenu.Root>
-											<DropdownMenu.Trigger>
-												{#snippet child({ props })}
-													<Button
-														{...props}
-														variant="ghost"
-														size="icon-xs"
-														class="size-8! text-muted-foreground opacity-70 hover:bg-accent hover:text-accent-foreground hover:opacity-100 focus:opacity-100 sm:size-7! [@media(pointer:coarse)]:size-11! {assetViewMode ===
-														'grid'
-															? 'justify-self-center'
-															: ''}"
-														aria-label={m.video_editor_media_more_actions({
-															name: entry.media.fileName
-														})}
-													>
-														<ThemeIcon role="more-horizontal" class="size-3.5" />
-													</Button>
-												{/snippet}
-											</DropdownMenu.Trigger>
-											<DropdownMenu.Content class="video-editor-theme w-52" align="end">
-												<DropdownMenu.Item
-													disabled={Boolean(issue)}
-													onclick={() => addMedia(entry.media, 'playhead')}
-												>
-													<ThemeIcon role="add" class="size-4" />
-													{m.video_editor_stock_add_playhead()}
-												</DropdownMenu.Item>
-												<DropdownMenu.Item
-													disabled={Boolean(issue)}
-													onclick={() => addMedia(entry.media, 'end')}
-												>
-													<ThemeIcon role="add" class="size-4" />
-													{m.video_editor_add_sequence_end()}
-												</DropdownMenu.Item>
-												{#if issue}
-													{#if issue.kind === 'permission'}
-														<DropdownMenu.Item
-															disabled={recoveryBusyIds.has(id)}
-															onclick={() => void grantSourceAccess(entry.media)}
-														>
-															<ThemeIcon role="link" class="size-4" />
-															{m.video_editor_media_recovery_grant()}
+									{#if ready || failed}
+										<div
+											class="flex shrink-0 items-center gap-0.5 {assetViewMode === 'grid'
+												? 'absolute start-2 top-2'
+												: ''}"
+										>
+											<DropdownMenu.Root>
+												<DropdownMenu.Trigger>
+													{#snippet child({ props })}
+														<Tip label={m.common_more_actions()}>
+															{#snippet trigger(tipProps)}
+																<button
+																	{...mergeProps(props, tipProps)}
+																	type="button"
+																	class="media-card-action"
+																	aria-label={m.video_editor_media_more_actions({
+																		name: media.fileName
+																	})}
+																>
+																	<ThemeIcon role="more-horizontal" class="size-3.5" />
+																</button>
+															{/snippet}
+														</Tip>
+													{/snippet}
+												</DropdownMenu.Trigger>
+												<DropdownMenu.Content class="video-editor-theme w-56" align="start">
+													{#if failed}
+														<DropdownMenu.Item onclick={() => mediaPool.remove(id)}>
+															<ThemeIcon role="close" class="size-4" />
+															{m.common_dismiss()}
 														</DropdownMenu.Item>
+													{:else}
+														<MediaCardMenu kind="dropdown" entries={mediaMenu(media, issue)} />
 													{/if}
-													<DropdownMenu.Item
-														disabled={recoveryBusyIds.has(id)}
-														onclick={() => void locateSourceFile(entry.media)}
-													>
-														<ThemeIcon role="search" class="size-4" />
-														{m.video_editor_media_recovery_locate()}
-													</DropdownMenu.Item>
-													<DropdownMenu.Separator />
-												{/if}
-												{#if canTranscribeSource(entry.media)}
-													<DropdownMenu.Item
-														disabled={Boolean(issue) ||
-															sourceTranscriptTask(id)?.status === 'cancelling' ||
-															transcriptionService.sourceTranscriptStatus(id) === 'loading' ||
-															(!sourceTranscriptTask(id) && otherMediaProcessingForTranscript(id))}
-														onclick={() => void runSourceTranscriptAction(entry.media)}
-													>
-														{#if sourceTranscriptTask(id)?.status === 'cancelling'}
-															<ProtectedIcon
-																icon="loading"
-																class="size-4 animate-spin motion-reduce:animate-none"
-															/>
-														{:else if sourceTranscriptTask(id)}
-															<ThemeIcon role="close" class="size-4" />
-														{:else}
-															<ProtectedIcon icon="editor-captions" class="size-4" />
-														{/if}
-														{sourceTranscriptActionLabel(id)}
-													</DropdownMenu.Item>
-													{#if transcriptionService.sourceTranscriptStatus(id) === 'ready' && !sourceTranscriptTask(id)}
-														<DropdownMenu.Item
-															class="text-destructive focus:text-destructive"
-															onclick={() => void removeSourceTranscript(entry.media)}
-														>
-															<ThemeIcon role="delete" class="size-4" />
-															{m.video_editor_source_transcript_delete()}
-														</DropdownMenu.Item>
-													{/if}
-												{/if}
-												{#if canExtractEmbeddedSubtitles(entry.media)}
-													<DropdownMenu.Item
-														disabled={Boolean(issue)}
-														onclick={() => openSubtitlePicker(entry.media)}
-													>
-														<ProtectedIcon icon="editor-captions" class="size-4" />
-														{m.video_editor_extract_embedded_subtitles()}
-													</DropdownMenu.Item>
-												{/if}
-												{#if isSceneAnalyzableMedia(entry.media)}
-													<DropdownMenu.Item
-														disabled={Boolean(issue) ||
-															(mediaProcessing(id) && !sceneBrowser.progress(id))}
-														onclick={() => void analyzeMedia(entry.media)}
-													>
-														{#if sceneBrowser.progress(id)}
-															<ThemeIcon role="close" class="size-4" />
-														{:else}
-															<ThemeIcon role="sparkles" class="size-4" />
-														{/if}
-														{sceneAnalysisLabel(entry.media)}
-													</DropdownMenu.Item>
-												{/if}
-												{#if canGenerateProxy(entry.media)}
-													<DropdownMenu.Item
-														disabled={Boolean(issue) ||
-															proxyTask(id)?.status === 'cancelling' ||
-															(!proxyTask(id) && otherMediaProcessing(id))}
-														onclick={() => runProxyAction(entry.media)}
-													>
-														{#if proxyTask(id)?.status === 'cancelling'}
-															<ProtectedIcon
-																icon="loading"
-																class="size-4 animate-spin motion-reduce:animate-none"
-															/>
-														{:else if proxyTask(id)}
-															<ThemeIcon role="close" class="size-4" />
-														{:else if mediaProxy(id)}
-															<ThemeIcon role="delete" class="size-4" />
-														{:else}
-															<ProtectedIcon icon="media-video" class="size-4" />
-														{/if}
-														{proxyActionLabel(entry.media)}
-													</DropdownMenu.Item>
-												{/if}
-												{#if canTranscribeSource(entry.media) || canExtractEmbeddedSubtitles(entry.media) || isSceneAnalyzableMedia(entry.media) || canGenerateProxy(entry.media)}
-													<DropdownMenu.Separator />
-												{/if}
-												<DropdownMenu.Sub>
-													<DropdownMenu.SubTrigger
-														disabled={Boolean(issue) ||
-															!upscaleService.canUpscaleMedia(entry.media) ||
-															mediaProcessing(id)}
-														aria-label={upscaleActionLabel(entry.media)}
-														title={upscaleActionLabel(entry.media)}
-													>
-														<ProtectedIcon icon="editor-upscale" class="size-4" />
-														{m.video_editor_media_upscale()}
-													</DropdownMenu.SubTrigger>
-													<DropdownMenu.SubContent class="video-editor-theme w-44">
-														<DropdownMenu.Item
-															onclick={() => upscaleMedia(entry.media, 'liveAction')}
-														>
-															{m.video_editor_media_upscale_live_action()}
-														</DropdownMenu.Item>
-														<DropdownMenu.Item
-															onclick={() => upscaleMedia(entry.media, 'animation')}
-														>
-															{m.video_editor_media_upscale_animation()}
-														</DropdownMenu.Item>
-														<DropdownMenu.Item onclick={() => upscaleMedia(entry.media, 'threeD')}>
-															{m.video_editor_media_upscale_3d()}
-														</DropdownMenu.Item>
-													</DropdownMenu.SubContent>
-												</DropdownMenu.Sub>
-												<DropdownMenu.Sub>
-													<DropdownMenu.SubTrigger
-														disabled={Boolean(issue) ||
-															!frameInterpolationService.canInterpolateMedia(entry.media) ||
-															mediaProcessing(id)}
-														aria-label={interpolationActionLabel(entry.media)}
-														title={interpolationActionLabel(entry.media)}
-													>
-														<ProtectedIcon icon="editor-speed" class="size-4" />
-														{m.video_editor_media_interpolate()}
-													</DropdownMenu.SubTrigger>
-													<DropdownMenu.SubContent class="video-editor-theme w-32">
-														{#each SUPPORTED_INTERPOLATION_FACTORS as factor}
-															<DropdownMenu.Item
-																onclick={() => interpolateMedia(entry.media, factor)}
-															>
-																{factor}x
-															</DropdownMenu.Item>
-														{/each}
-													</DropdownMenu.SubContent>
-												</DropdownMenu.Sub>
-												<DropdownMenu.Separator />
-												<DropdownMenu.Item
-													variant="destructive"
-													disabled={mediaProcessing(id)}
-													onclick={() =>
-														selectedMediaIds.has(id) && selectedAssetCount > 1
-															? confirmSelectedAssetDelete()
-															: confirmMediaDelete(entry.media)}
-												>
-													<ThemeIcon role="delete" class="size-4" />
-													{m.common_delete()}
-												</DropdownMenu.Item>
-											</DropdownMenu.Content>
-										</DropdownMenu.Root>
+												</DropdownMenu.Content>
+											</DropdownMenu.Root>
+										</div>
 									{/if}
-									<button
-										type="button"
-										class="flex size-11 shrink-0 items-center justify-center rounded text-muted-foreground opacity-70 hover:bg-accent hover:text-accent-foreground hover:opacity-100 focus:opacity-100 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-30 sm:size-7 {assetViewMode ===
-										'grid'
-											? 'justify-self-center'
-											: ''}"
-										disabled={entry?.status !== 'ready' || Boolean(issue)}
-										aria-label={`${m.video_editor_media_place()}: ${entry?.media.fileName ?? ''}`}
-										title={m.video_editor_media_place()}
-										onclick={() => entry && placeMedia(entry.media)}
-									>
-										<ThemeIcon role="add" class="size-3.5" />
-									</button>
+									{#if ready}
+										<Tip label={m.video_editor_media_place()}>
+											{#snippet trigger(props)}
+												<button
+													{...props}
+													type="button"
+													class="media-card-action {assetViewMode === 'grid'
+														? 'absolute end-2 top-2'
+														: ''}"
+													disabled={Boolean(issue)}
+													aria-label={`${m.video_editor_media_place()}: ${media.fileName}`}
+													onclick={(event) => placeMedia(event, media)}
+												>
+													<ThemeIcon role="add" class="size-3.5" />
+												</button>
+											{/snippet}
+										</Tip>
+									{/if}
 								</li>
 							{/snippet}
 						</ContextMenu.Trigger>
-						{#if entry?.status === 'ready'}
+						{#if ready}
 							<ContextMenu.Content class="video-editor-theme w-56">
-								{#if issue}
-									{#if issue.kind === 'permission'}
-										<ContextMenu.Item
-											disabled={recoveryBusyIds.has(id)}
-											onclick={() => void grantSourceAccess(entry.media)}
-										>
-											<ThemeIcon role="link" class="size-4" />
-											{m.video_editor_media_recovery_grant()}
-										</ContextMenu.Item>
-									{/if}
-									<ContextMenu.Item
-										disabled={recoveryBusyIds.has(id)}
-										onclick={() => void locateSourceFile(entry.media)}
-									>
-										<ThemeIcon role="search" class="size-4" />
-										{m.video_editor_media_recovery_locate()}
-									</ContextMenu.Item>
-									<ContextMenu.Separator />
-								{/if}
-								<ContextMenu.Item
-									disabled={Boolean(issue)}
-									onclick={() => addMedia(entry.media, 'playhead')}
-								>
-									<ThemeIcon role="add" class="size-4" />
-									{m.video_editor_stock_add_playhead()}
-								</ContextMenu.Item>
-								<ContextMenu.Item
-									disabled={Boolean(issue)}
-									onclick={() => addMedia(entry.media, 'end')}
-								>
-									<ThemeIcon role="add" class="size-4" />
-									{m.video_editor_add_sequence_end()}
-								</ContextMenu.Item>
-								<ContextMenu.Item disabled={Boolean(issue)} onclick={() => onsourceopen(id)}>
-									<ProtectedIcon icon="media-video" class="size-4" />
-									{m.video_editor_source_monitor()}
-								</ContextMenu.Item>
-								<ContextMenu.Item disabled={Boolean(issue)} onclick={() => placeMedia(entry.media)}>
-									<ThemeIcon role="add" class="size-4" />
-									{m.video_editor_media_place()}
-								</ContextMenu.Item>
-								{#if canTranscribeSource(entry.media)}
-									<ContextMenu.Separator />
-									<ContextMenu.Item
-										disabled={Boolean(issue) ||
-											sourceTranscriptTask(id)?.status === 'cancelling' ||
-											transcriptionService.sourceTranscriptStatus(id) === 'loading' ||
-											(!sourceTranscriptTask(id) && otherMediaProcessingForTranscript(id))}
-										onclick={() => void runSourceTranscriptAction(entry.media)}
-									>
-										{#if sourceTranscriptTask(id)?.status === 'cancelling'}
-											<ProtectedIcon
-												icon="loading"
-												class="size-4 animate-spin motion-reduce:animate-none"
-											/>
-										{:else if sourceTranscriptTask(id)}
-											<ThemeIcon role="close" class="size-4" />
-										{:else}
-											<ProtectedIcon icon="editor-captions" class="size-4" />
-										{/if}
-										{sourceTranscriptActionLabel(id)}
-									</ContextMenu.Item>
-									{#if transcriptionService.sourceTranscriptStatus(id) === 'ready' && !sourceTranscriptTask(id)}
-										<ContextMenu.Item
-											variant="destructive"
-											onclick={() => void removeSourceTranscript(entry.media)}
-										>
-											<ThemeIcon role="delete" class="size-4" />
-											{m.video_editor_source_transcript_delete()}
-										</ContextMenu.Item>
-									{/if}
-								{/if}
-								{#if canExtractEmbeddedSubtitles(entry.media)}
-									{#if !canTranscribeSource(entry.media)}
-										<ContextMenu.Separator />
-									{/if}
-									<ContextMenu.Item
-										disabled={Boolean(issue)}
-										onclick={() => openSubtitlePicker(entry.media)}
-									>
-										<ProtectedIcon icon="editor-captions" class="size-4" />
-										{m.video_editor_extract_embedded_subtitles()}
-									</ContextMenu.Item>
-								{/if}
-								{#if isSceneAnalyzableMedia(entry.media)}
-									<ContextMenu.Item
-										disabled={Boolean(issue) || (mediaProcessing(id) && !sceneBrowser.progress(id))}
-										onclick={() => void analyzeMedia(entry.media)}
-									>
-										{#if sceneBrowser.progress(id)}
-											<ThemeIcon role="close" class="size-4" />
-										{:else}
-											<ThemeIcon role="sparkles" class="size-4" />
-										{/if}
-										{sceneAnalysisLabel(entry.media)}
-									</ContextMenu.Item>
-								{/if}
-								{#if canGenerateProxy(entry.media)}
-									<ContextMenu.Item
-										disabled={Boolean(issue) ||
-											proxyTask(id)?.status === 'cancelling' ||
-											(!proxyTask(id) && otherMediaProcessing(id))}
-										onclick={() => runProxyAction(entry.media)}
-									>
-										{#if proxyTask(id)?.status === 'cancelling'}
-											<ProtectedIcon
-												icon="loading"
-												class="size-4 animate-spin motion-reduce:animate-none"
-											/>
-										{:else if proxyTask(id)}
-											<ThemeIcon role="close" class="size-4" />
-										{:else if mediaProxy(id)}
-											<ThemeIcon role="delete" class="size-4" />
-										{:else}
-											<ProtectedIcon icon="media-video" class="size-4" />
-										{/if}
-										{proxyActionLabel(entry.media)}
-									</ContextMenu.Item>
-								{/if}
-								<ContextMenu.Separator />
-								<ContextMenu.Sub>
-									<ContextMenu.SubTrigger
-										disabled={Boolean(issue) ||
-											!upscaleService.canUpscaleMedia(entry.media) ||
-											mediaProcessing(id)}
-										aria-label={upscaleActionLabel(entry.media)}
-										title={upscaleActionLabel(entry.media)}
-									>
-										<ProtectedIcon icon="editor-upscale" class="size-4" />
-										{m.video_editor_media_upscale()}
-									</ContextMenu.SubTrigger>
-									<ContextMenu.SubContent class="video-editor-theme w-44">
-										<ContextMenu.Item onclick={() => upscaleMedia(entry.media, 'liveAction')}>
-											{m.video_editor_media_upscale_live_action()}
-										</ContextMenu.Item>
-										<ContextMenu.Item onclick={() => upscaleMedia(entry.media, 'animation')}>
-											{m.video_editor_media_upscale_animation()}
-										</ContextMenu.Item>
-										<ContextMenu.Item onclick={() => upscaleMedia(entry.media, 'threeD')}>
-											{m.video_editor_media_upscale_3d()}
-										</ContextMenu.Item>
-									</ContextMenu.SubContent>
-								</ContextMenu.Sub>
-								<ContextMenu.Sub>
-									<ContextMenu.SubTrigger
-										disabled={Boolean(issue) ||
-											!frameInterpolationService.canInterpolateMedia(entry.media) ||
-											mediaProcessing(id)}
-										aria-label={interpolationActionLabel(entry.media)}
-										title={interpolationActionLabel(entry.media)}
-									>
-										<ProtectedIcon icon="editor-speed" class="size-4" />
-										{m.video_editor_media_interpolate()}
-									</ContextMenu.SubTrigger>
-									<ContextMenu.SubContent class="video-editor-theme w-32">
-										{#each SUPPORTED_INTERPOLATION_FACTORS as factor}
-											<ContextMenu.Item onclick={() => interpolateMedia(entry.media, factor)}>
-												{factor}x
-											</ContextMenu.Item>
-										{/each}
-									</ContextMenu.SubContent>
-								</ContextMenu.Sub>
-								<ContextMenu.Separator />
-								<ContextMenu.Item
-									variant="destructive"
-									disabled={mediaProcessing(id)}
-									onclick={() =>
-										selectedMediaIds.has(id) && selectedAssetCount > 1
-											? confirmSelectedAssetDelete()
-											: confirmMediaDelete(entry.media)}
-								>
-									<ThemeIcon role="delete" class="size-4" />
-									{m.common_delete()}
+								<MediaCardMenu kind="context" entries={mediaMenu(media, issue)} />
+							</ContextMenu.Content>
+						{:else if failed}
+							<ContextMenu.Content class="video-editor-theme w-48">
+								<ContextMenu.Item onclick={() => mediaPool.remove(id)}>
+									<ThemeIcon role="close" class="size-4" />
+									{m.common_dismiss()}
 								</ContextMenu.Item>
 							</ContextMenu.Content>
 						{/if}
@@ -2076,6 +1949,13 @@
 </div>
 
 <MediaUrlImportDialog bind:open={urlImportOpen} onimport={importUrl} />
+
+{#if infoMedia}
+	<MediaInfoPopover media={infoMedia} bind:open={infoOpen} anchor={infoAnchor} />
+{/if}
+{#if renameTarget}
+	<RenameDialog bind:open={renameOpen} name={renameTarget.fileName} onrename={commitMediaRename} />
+{/if}
 
 <DestructiveConfirmDialog
 	bind:open={mediaDeleteDialogOpen}
@@ -2100,3 +1980,40 @@
 	confirmLabel={m.common_delete()}
 	onConfirm={deleteConfirmedSequences}
 />
+
+<style>
+	.media-card-action {
+		display: grid;
+		width: 24px;
+		height: 24px;
+		place-items: center;
+		border: 1px solid var(--video-editor-border);
+		border-radius: 4px;
+		background: var(--video-editor-panel);
+		color: var(--video-editor-muted);
+		opacity: 0;
+	}
+	.media-card-action:hover {
+		color: var(--video-editor-text);
+	}
+	.media-card-action:focus-visible {
+		opacity: 1;
+		outline: 2px solid var(--video-editor-focus);
+		outline-offset: 1px;
+	}
+	.media-card-action:disabled {
+		opacity: 0;
+	}
+	.media-card:hover .media-card-action:not(:disabled),
+	.media-card:focus-within .media-card-action:not(:disabled),
+	.media-card-action[data-state='open'] {
+		opacity: 1;
+	}
+	@media (pointer: coarse) {
+		.media-card-action {
+			width: 44px;
+			height: 44px;
+			opacity: 1;
+		}
+	}
+</style>

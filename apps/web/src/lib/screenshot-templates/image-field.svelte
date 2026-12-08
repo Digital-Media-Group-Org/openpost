@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { Button } from '$lib/components/ui/button';
-	import MediaPicker from '$lib/components/media-picker.svelte';
-	import { getAuthenticatedMediaByID } from '$lib/media-url';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import { m } from '$lib/paraglide/messages';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import MediaPicker from '#lib/components/media-picker.svelte';
+	import { getAuthenticatedMediaByID } from '#lib/media-url.ts';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	let {
 		workspaceId,
 		mediaId,
@@ -31,6 +32,7 @@
 			class:rounded-md={!avatar}
 		/>{/if}
 	<Button
+		multiline
 		variant="outline"
 		size="sm"
 		class="h-auto min-h-8 min-w-0 flex-1 py-2 whitespace-normal"
@@ -41,12 +43,17 @@
 			>{label}</span
 		>
 	</Button>
-	{#if mediaId}<Button
-			variant="ghost"
-			size="icon-sm"
-			aria-label={m.templates_remove_photo({ label })}
-			onclick={() => onchange(undefined)}><ThemeIcon role="delete" class="size-4" /></Button
-		>{/if}
+	{#if mediaId}<Tip label={m.common_remove()}>
+			{#snippet trigger(tipProps)}
+				<Button
+					{...tipProps}
+					variant="ghost"
+					size="icon-sm"
+					aria-label={m.templates_remove_photo({ label })}
+					onclick={() => onchange(undefined)}><ThemeIcon role="delete" class="size-4" /></Button
+				>
+			{/snippet}
+		</Tip>{/if}
 </div>
 {#if open}<MediaPicker
 		bind:open

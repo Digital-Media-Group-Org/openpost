@@ -16,6 +16,7 @@ var metaInsightMetricByName = map[string]string{
 	"views":                              MetricViews,
 	"plays":                              MetricViews,
 	"fb_reels_total_plays":               MetricViews,
+	"total_video_views":                  MetricViews,
 	"impressions":                        MetricImpressions,
 	"post_media_view":                    MetricImpressions,
 	"page_story_impressions_by_story_id": MetricImpressions,
@@ -108,8 +109,12 @@ func facebookContentInsightRequest(input ContentAnalyticsRequest, externalID str
 			"post_clicks",
 		}, true
 	}
+	viewMetric := "fb_reels_total_plays"
+	if input.Profile == "long_video" || input.OutputProfile == "facebook.video" {
+		viewMetric = "total_video_views"
+	}
 	return "video_insights", []string{
-		"fb_reels_total_plays",
+		viewMetric,
 		"post_video_likes_by_reaction_type",
 		"post_video_social_actions",
 	}, false
@@ -152,7 +157,7 @@ func (i *InstagramAdapter) AnalyticsSupport() AnalyticsSupport {
 	return AnalyticsSupport{
 		Account:               true,
 		Content:               true,
-		ContentRequiredScopes: []string{"instagram_manage_insights"},
+		ContentRequiredScopes: []string{i.instagramScope("instagram_manage_insights")},
 	}
 }
 
@@ -284,22 +289,29 @@ func fetchMetaInsightsWithPeriod(
 	period string,
 ) (metaInsightsResponse, error) {
 	response, err := requestMetaInsights(ctx, endpoint, accessToken, metrics, period)
-	if err == nil || len(metrics) < 2 || !isBadRequest(err) {
+	if err == nil || len(metrics) < 2 || !isMetaInsightParameterError(err) {
 		return response, err
 	}
 
 	// Meta insight availability varies by content type. Retry the batch one
 	// metric at a time so one unsupported counter does not hide valid ones.
 	combined := metaInsightsResponse{}
+	succeeded := false
 	for _, metric := range metrics {
 		item, itemErr := requestMetaInsights(ctx, endpoint, accessToken, []string{metric}, period)
 		if itemErr != nil {
-			if isBadRequest(itemErr) {
+			if isMetaInsightParameterError(itemErr) {
 				continue
 			}
 			return metaInsightsResponse{}, itemErr
 		}
+		succeeded = true
 		combined.Data = append(combined.Data, item.Data...)
+	}
+	// Code 100 also covers invalid parameters unrelated to metrics. If no
+	// request succeeded, preserve the original failure instead of empty success.
+	if !succeeded {
+		return metaInsightsResponse{}, err
 	}
 	return combined, nil
 }
@@ -320,6 +332,11 @@ func requestMetaInsights(
 	}
 	body, err := DoRequest(ctx, http.MethodGet, endpoint+"?"+query.Encode(), nil, nil)
 	if err != nil {
+		if !isMetaInsightParameterError(err) {
+			// Graph often uses HTTP 400 for token, permission, and rate-limit
+			// failures. Preserve their recovery status for the analytics service.
+			err = normalizeMetaPublishError(err)
+		}
 		return metaInsightsResponse{}, err
 	}
 	var response metaInsightsResponse
@@ -329,9 +346,12 @@ func requestMetaInsights(
 	return response, nil
 }
 
-func isBadRequest(err error) bool {
+func isMetaInsightParameterError(err error) bool {
 	var providerErr *HTTPError
-	return errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusBadRequest
+	// Invalid parameters use Graph code 100 without a subcode. Keep
+	// subcoded errors visible: code 100/subcode 33, for example, means the
+	// requested object is unavailable, not that this metric can be skipped.
+	return errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusBadRequest && providerErr.Code == "100" && providerErr.Subcode == ""
 }
 
 func addMetaInsights(target AnalyticsValues, response metaInsightsResponse) {

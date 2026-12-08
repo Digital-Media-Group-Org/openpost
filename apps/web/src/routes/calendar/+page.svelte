@@ -1,64 +1,72 @@
 <script lang="ts">
-	import PublicationViewSwitch from '$lib/components/publication-view-switch.svelte';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { formatClockHour, formatClockTime } from '#lib/relative-time.ts';
+	import { appBranding } from '#lib/app-branding.svelte.ts';
+	import PublicationViewSwitch from '#lib/components/publication-view-switch.svelte';
 	import { goto } from '$app/navigation';
-	import { ThemeIcon, ProtectedIcon } from '$lib/themes/icons';
+	import { ThemeIcon, ProtectedIcon } from '#lib/themes/icons/index.ts';
 	import { onDestroy, tick, untrack } from 'svelte';
 	import { SvelteDate, SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { resolve } from '$app/paths';
-	import { resolveAppPath } from '$lib/app-path';
-	import { client, type SocialAccount } from '$lib/api/client';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import { client, type SocialAccount } from '#lib/api/client.ts';
 	import {
 		openPostQueryKeys,
 		schedulingPublicationsQueryOptions,
 		seedPublicationDetail
 	} from '@openpost/query-catalog';
-	import { queryClient } from '$lib/query/client';
+	import { queryClient } from '#lib/query/client.ts';
 	import {
 		captureQueryMutationSession,
 		queryMutationSessionIsCurrent,
 		settleQueryMutationSession,
 		type QueryMutationSession
-	} from '$lib/query/authorization-boundary';
-	import { reconcileQueryMutation } from '$lib/query/mutation-reconciliation';
-	import { schedulingQueryAPI } from '$lib/query/scheduling';
-	import { loadWorkspaceAccounts } from '$lib/api/performance-cache';
-	import type { components } from '$lib/api/types';
-	import { publicationCalendarOccurrence } from '$lib/publication-calendar';
-	import CalendarDragOverlay from '$lib/calendar/calendar-drag-overlay.svelte';
+	} from '#lib/query/authorization-boundary.ts';
+	import { reconcileQueryMutation } from '#lib/query/mutation-reconciliation.ts';
+	import { schedulingQueryAPI } from '#lib/query/scheduling.ts';
+	import { loadWorkspaceAccounts } from '#lib/api/performance-cache.ts';
+	import type { components } from '#lib/api/types.js';
+	import { publicationCalendarOccurrence } from '#lib/publication-calendar.ts';
+	import CalendarDragOverlay from '#lib/calendar/calendar-drag-overlay.svelte';
+	import { createCalendarTimeIndex } from '#lib/calendar/calendar-time-index.ts';
+	import { accountCountLabel } from '#lib/calendar/account-count.ts';
 	import {
 		resolveWeekCalendarTarget,
 		WeekCalendarDragController,
 		type WeekCalendarTarget
-	} from '$lib/calendar/calendar-drag';
+	} from '#lib/calendar/calendar-drag.ts';
 	import {
 		isFutureSchedule,
 		workspaceClock,
 		workspaceDateKeyFromISO,
 		workspaceScheduleMoveToDate,
 		workspaceScheduleToISO
-	} from '$lib/components/compose/schedule-timezone';
-	import PlatformIcon from '$lib/components/platform-icon.svelte';
-	import PageContainer from '$lib/components/page-container.svelte';
-	import PageLoading from '$lib/components/page-loading.svelte';
-	import EmptyState from '$lib/components/empty-state.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import { Badge } from '$lib/components/ui/badge';
-	import { Button } from '$lib/components/ui/button';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import * as Popover from '$lib/components/ui/popover';
-	import * as Sheet from '$lib/components/ui/sheet';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import { getLocaleTag } from '$lib/i18n';
-	import { formatSocialAccountName } from '$lib/utils';
-	import { workspaceColor } from '$lib/workspace-color';
-	import { m } from '$lib/paraglide/messages';
-	import { ui } from '$lib/stores/ui.svelte';
+	} from '#lib/components/compose/schedule-timezone.ts';
+	import { publicationPreviewMedia } from '#lib/publication-preview.ts';
+	import MediaPreviewImage from '#lib/components/media-preview-image.svelte';
+	import PlatformIcon from '#lib/components/platform-icon.svelte';
+	import SocialAccountAvatar from '#lib/components/social-account-avatar.svelte';
+	import PageContainer from '#lib/components/page-container.svelte';
+	import PageLoading from '#lib/components/page-loading.svelte';
+	import EmptyState from '#lib/components/empty-state.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import * as Popover from '#lib/components/ui/popover/index.ts';
+	import * as Sheet from '#lib/components/ui/sheet/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { formatSocialAccountName } from '#lib/utils.ts';
+	import { workspaceColor } from '#lib/workspace-color.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ui } from '#lib/stores/ui.svelte.ts';
 	import {
 		activityBucketForStatus,
 		publicationInvalidationForWorkspace
-	} from '$lib/publication-invalidation';
-	import { WorkspaceContextError, workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { cn } from '$lib/utils';
+	} from '#lib/publication-invalidation.ts';
+	import { WorkspaceContextError, workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 	import { CalendarDate } from '@internationalized/date';
 
 	type Publication = components['schemas']['PublicationResponse'];
@@ -77,6 +85,7 @@
 		id: string;
 		platform: string;
 		label: string;
+		avatarUrl: string;
 	};
 
 	type CalendarItem = {
@@ -116,6 +125,7 @@
 	let selectedStatus = $state<CalendarStatus>('all');
 	let selectedWorkspaceIds = $state<string[]>([]);
 	let selectedPlatform = $state('all');
+	let selectedAccountIds = $state<string[] | null>(null);
 	let publications = $state<Publication[]>([]);
 	let accountsByWorkspace = $state<Record<string, SocialAccount[]>>({});
 	let loading = $state(true);
@@ -135,6 +145,10 @@
 	let pendingCompactFocus = $state('');
 	let selectedMonthDayKey = $state('');
 	let monthDayOpen = $state(false);
+	let monthGridHeight = $state(0);
+	const monthRowHeight = $derived(monthGridHeight / 6);
+	// One-line chips are 22px tall with a 4px gap; a cell spends about 37px on its date row and padding.
+	const monthChipLimit = $derived(Math.max(1, Math.floor((monthRowHeight - 37) / 26)));
 	let calendarContent: HTMLElement | undefined = $state();
 	let filtersTriggerElement = $state<HTMLElement | null>(null);
 	let workspaceFilterTriggerElement = $state<HTMLElement | null>(null);
@@ -208,6 +222,33 @@
 		}
 		return Array.from(platforms).sort((a, b) => platformLabel(a).localeCompare(platformLabel(b)));
 	});
+	const availableAccounts = $derived.by(() => {
+		const accounts = new Map<string, AccountBadge>();
+		for (const workspaceId of activeWorkspaceIds)
+			for (const account of accountsByWorkspace[workspaceId] ?? [])
+				accounts.set(account.id, accountBadge(account));
+		for (const item of allItems)
+			for (const account of item.accounts)
+				if (!accounts.has(account.id)) accounts.set(account.id, account);
+		return Array.from(accounts.values()).sort((a, b) => a.label.localeCompare(b.label));
+	});
+	function toggleAccount(id: string) {
+		if (selectedAccountIds === null)
+			selectedAccountIds = availableAccounts
+				.map((account) => account.id)
+				.filter((candidate) => candidate !== id);
+		else if (selectedAccountIds.includes(id))
+			selectedAccountIds = selectedAccountIds.filter((candidate) => candidate !== id);
+		else selectedAccountIds = [...selectedAccountIds, id];
+	}
+	const selectedFilterAccounts = $derived(
+		selectedAccountIds !== null
+			? selectedAccountIds.flatMap((id) => {
+					const account = availableAccounts.find((candidate) => candidate.id === id);
+					return account ? [account] : [];
+				})
+			: []
+	);
 	const visibleItems = $derived.by(() =>
 		allItems.filter((item) => {
 			const scheduledDay = workspaceDateKeyFromISO(item.occursAt, viewerTimeZone);
@@ -215,11 +256,16 @@
 			const platformMatches =
 				selectedPlatform === 'all' || item.platforms.includes(selectedPlatform);
 			const statusMatches = selectedStatus === 'all' || item.status === selectedStatus;
-			return inVisibleMonth && platformMatches && statusMatches;
+			const accountMatches =
+				selectedAccountIds === null ||
+				item.accounts.some((account) => selectedAccountIds?.includes(account.id));
+			return inVisibleMonth && platformMatches && statusMatches && accountMatches;
 		})
 	);
+
 	const hasSelectedFilters = $derived(
 		selectedStatus !== 'all' ||
+			selectedAccountIds !== null ||
 			selectedPlatform !== 'all' ||
 			(selectedWorkspaceIds.length > 0 &&
 				workspaces.some((workspace) => !selectedWorkspaceIds.includes(workspace.id)))
@@ -231,6 +277,7 @@
 	function clearFilters() {
 		selectedStatus = 'all';
 		selectedPlatform = 'all';
+		selectedAccountIds = null;
 		selectedWorkspaceIds = [];
 	}
 
@@ -245,6 +292,7 @@
 		}
 		return map;
 	});
+	const calendarTimeIndex = $derived(createCalendarTimeIndex(itemsByDay, viewerTimeZone));
 	const selectedMonthDay = $derived(days.find((day) => day.key === selectedMonthDayKey) ?? null);
 	const selectedMonthDayItems = $derived(
 		selectedMonthDay ? (itemsByDay.get(selectedMonthDay.key) ?? []) : []
@@ -262,7 +310,8 @@
 			: selectedCompactDay.key
 	);
 	const activeFilterCount = $derived(
-		Number(selectedStatus !== 'all') +
+		Number(selectedAccountIds !== null) +
+			Number(selectedStatus !== 'all') +
 			Number(selectedPlatform !== 'all') +
 			Number(selectedWorkspaceIds.length > 0 && selectedWorkspaceIds.length !== workspaces.length)
 	);
@@ -309,6 +358,21 @@
 		});
 	});
 	const weekHours = Array.from({ length: 24 }, (_, hour) => hour);
+	const weekHourHeight = 80;
+	const weekWorkdayStartHour = 8;
+
+	function timeZoneCity(timeZone: string) {
+		return (timeZone.split('/').pop() ?? timeZone).replaceAll('_', ' ');
+	}
+
+	/** Opens the week at the current hour, or at the start of the working day for other weeks. */
+	function scrollWeekToWorkingHours(node: HTMLElement) {
+		const currentHour = Math.floor(workspaceClock(viewerTimeZone).minutes / 60);
+		const hour = weekDays.some((day) => day.today)
+			? Math.max(0, currentHour - 1)
+			: weekWorkdayStartHour;
+		node.scrollTop = hour * weekHourHeight;
+	}
 	const selectedWorkspaceLabel = $derived.by(() => {
 		if (selectedWorkspaceIds.length === 0 || selectedWorkspaceIds.length === workspaces.length) {
 			return m.calendar_all_workspaces();
@@ -357,6 +421,7 @@
 			const shouldRefresh = workspaceIds.some((workspaceId) => {
 				const invalidation = publicationInvalidationForWorkspace(batch, workspaceId);
 				if (!invalidation?.scopes.includes('calendar')) return false;
+
 				return (
 					invalidation.dateKeys.length === 0 ||
 					invalidation.dateKeys.some(
@@ -507,7 +572,8 @@
 				return {
 					id: rendition.social_account_id,
 					platform: rendition.platform,
-					label: platformLabel(rendition.platform)
+					label: platformLabel(rendition.platform),
+					avatarUrl: ''
 				};
 			})
 		);
@@ -524,10 +590,21 @@
 			id: account.id,
 			platform: account.platform,
 			label:
-				formatSocialAccountName(account.account_username, account.platform) ||
+				formatSocialAccountName(account.account_username, account.platform, account.alias) ||
 				account.slug ||
-				platformLabel(account.platform)
+				platformLabel(account.platform),
+			avatarUrl: account.account_avatar_url ?? ''
 		};
+	}
+
+	function accountMonogram(label: string) {
+		const normalized = label.trim().replace(/^@+/, '');
+		if (!normalized) return '?';
+		const words = normalized.split(/\s+/).filter(Boolean);
+		if (words.length > 1) {
+			return `${words[0][0]}${words.at(-1)?.[0] ?? ''}`.toUpperCase();
+		}
+		return normalized.slice(0, 2).toUpperCase();
 	}
 
 	function toggleWorkspace(workspaceId: string) {
@@ -637,7 +714,7 @@
 		if (time) params.set('time', time);
 		const workspaceId = composeWorkspaceId();
 		if (workspaceId) params.set('workspace_id', workspaceId);
-		goto(resolve(`/?${params.toString()}`));
+		goto(resolve(`?${params.toString()}`));
 	}
 
 	function onDragStart(event: DragEvent, item: CalendarItem) {
@@ -691,6 +768,7 @@
 			0,
 			Math.min(3, Math.floor(((event.clientY - bounds.top) / bounds.height) * 4))
 		);
+
 		return `${String(hour).padStart(2, '0')}:${String(quarter * 15).padStart(2, '0')}`;
 	}
 
@@ -788,6 +866,7 @@
 
 	function sameWeekDragSlot(item: CalendarItem, target: WeekDragTarget) {
 		const parts = timeParts(item.occursAt);
+
 		return (
 			workspaceDateKeyFromISO(item.occursAt, viewerTimeZone) === target.day.key &&
 			parts.hour * 60 + parts.minute === target.minutes
@@ -1046,7 +1125,7 @@
 
 	function workspaceDotStyle(workspaceId: string) {
 		const workspace = workspaces.find((candidate) => candidate.id === workspaceId);
-		return `background-color: ${workspace ? workspaceColor(workspace) : '#f97316'};`;
+		return `background-color: ${workspace ? workspaceColor(workspace) : 'var(--action-focal)'};`;
 	}
 
 	function platformLabel(platform: string) {
@@ -1055,6 +1134,7 @@
 			['twitter', 'X'],
 			['mastodon', 'Mastodon'],
 			['bluesky', 'Bluesky'],
+			['devnull', 'dev/null'],
 			['linkedin', 'LinkedIn'],
 			['threads', 'Threads'],
 			['facebook', 'Facebook'],
@@ -1091,28 +1171,15 @@
 	}
 
 	function formatTime(value: string) {
-		return new Date(value).toLocaleTimeString(getLocaleTag(), {
-			hour: '2-digit',
-			minute: '2-digit',
-			timeZone: viewerTimeZone
-		});
+		return formatClockTime(value, viewerTimeZone);
 	}
 
 	function timeParts(value: string) {
-		const parts = new Intl.DateTimeFormat('en-GB', {
-			hour: '2-digit',
-			minute: '2-digit',
-			hourCycle: 'h23',
-			timeZone: viewerTimeZone
-		}).formatToParts(new Date(value));
-		return {
-			hour: Number(parts.find((part) => part.type === 'hour')?.value ?? 0),
-			minute: Number(parts.find((part) => part.type === 'minute')?.value ?? 0)
-		};
+		return calendarTimeIndex.timeParts(value);
 	}
 
 	function itemsForHour(day: CalendarDay, hour: number) {
-		return (itemsByDay.get(day.key) ?? []).filter((item) => timeParts(item.occursAt).hour === hour);
+		return calendarTimeIndex.itemsForHour(day.key, hour);
 	}
 
 	function formatAgendaDate(value: Date) {
@@ -1127,7 +1194,7 @@
 		return new Date(value).toLocaleString(getLocaleTag(), {
 			month: 'short',
 			day: 'numeric',
-			hour: '2-digit',
+			hour: 'numeric',
 			minute: '2-digit',
 			timeZone: viewerTimeZone
 		});
@@ -1148,140 +1215,149 @@
 </script>
 
 <svelte:head>
-	<title>{m.activity_title()} · {m.sidebar_calendar()} · {m.common_openpost()}</title>
+	<title>{m.activity_title()} · {m.sidebar_calendar()} · {appBranding.profile.display_name}</title>
 </svelte:head>
 
 <div
 	class="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
 	style="container-type: inline-size;"
 >
+	{#snippet tinyAccountAvatar(account: AccountBadge)}
+		{@const monogram = accountMonogram(account.label)}
+		<span
+			class="relative flex size-5 shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted text-xs font-semibold text-muted-foreground ring-1 ring-background"
+			aria-hidden="true"
+		>
+			<span>{monogram}</span>
+			{#if account.avatarUrl}
+				<img
+					src={account.avatarUrl}
+					alt=""
+					loading="lazy"
+					referrerpolicy="no-referrer"
+					class="absolute inset-0 size-full object-cover"
+					onerror={(event) => {
+						const image = event.currentTarget;
+						if (image instanceof HTMLImageElement) image.style.display = 'none';
+					}}
+				/>
+			{/if}
+		</span>
+	{/snippet}
+	{#snippet chipStatus(item: CalendarItem)}
+		<span class="ms-auto flex shrink-0 items-center gap-1">
+			{#if item.status === 'published'}
+				<Tip label={m.calendar_published_locked()}>
+					{#snippet trigger(tipProps)}
+						<span {...tipProps} class="inline-flex items-center">
+							<ThemeIcon role="lock" class="size-3" />
+						</span>
+					{/snippet}
+				</Tip>
+				<span class="sr-only">{m.calendar_status_published()}</span>
+			{:else}
+				<span class="sr-only">{m.calendar_status_scheduled()}</span>
+			{/if}
+			{#if reschedulingKey === item.key}
+				<ProtectedIcon icon="loading" class="size-3 animate-spin motion-reduce:animate-none" />
+			{/if}
+		</span>
+	{/snippet}
 	<PageContainer
 		contentLayout="fill"
 		headerActionLayout="inline"
 		themeIconRole="publications"
 		title={m.activity_title()}
 	>
-		{#snippet actions()}
-			<Button href={resolve('/')} variant="focal" size="sm"
-				><ThemeIcon role="add" class="mr-1.5 size-3.5" />{m.activity_new_post()}</Button
-			>
-		{/snippet}
 		{#snippet navigation()}
 			<div class="space-y-3">
-				<PublicationViewSwitch view="calendar" />
-				<div class="flex flex-wrap items-center gap-2">
-					<div class="flex min-w-0 flex-1 items-center gap-1">
-						<Button
-							variant="ghost"
-							size="icon-sm"
-							aria-label={viewMode === 'month'
-								? m.calendar_previous_month()
-								: m.calendar_previous_week()}
-							onclick={() => changeMonth(-1)}
-						>
-							<ThemeIcon role="chevron-left" class="size-4" />
-						</Button>
-						<p class="min-w-0 flex-1 text-sm font-semibold sm:flex-none sm:px-2" aria-live="polite">
-							{formatCalendarTitle()}
-						</p>
-						<Button
-							variant="ghost"
-							size="icon-sm"
-							aria-label={viewMode === 'month' ? m.calendar_next_month() : m.calendar_next_week()}
-							onclick={() => changeMonth(1)}
-						>
-							<ThemeIcon role="chevron-right" class="size-4" />
-						</Button>
-						<Button variant="outline" size="sm" onclick={goToToday}>{m.calendar_today()}</Button>
-					</div>
-					<div class="flex w-full items-center justify-between gap-2 sm:w-auto">
-						<div
-							class="inline-flex gap-0.5 rounded-md bg-muted p-0.5"
-							role="group"
-							aria-label={m.sidebar_calendar()}
-						>
-							<Button
-								variant="ghost"
-								size="sm"
-								class={cn(viewMode === 'month' && 'bg-background text-foreground')}
-								aria-pressed={viewMode === 'month'}
-								onclick={() => changeView('month')}>{m.calendar_month_view()}</Button
+				<div class="flex w-full flex-wrap items-center gap-2">
+					<PublicationViewSwitch view="calendar" />
+					<div class="ms-auto flex items-center gap-1">
+						<Popover.Root>
+							<Popover.Trigger>
+								{#snippet child({ props })}
+									<Button
+										{...props}
+										bind:ref={filtersTriggerElement}
+										variant="outline"
+										size="sm"
+										class="gap-1.5"
+									>
+										<ThemeIcon role="filter" class="size-4" />
+										{m.media_filters()}
+										{#if activeFilterCount}<span class="rounded-sm bg-muted px-1.5 text-xs"
+												>{activeFilterCount}</span
+											>{/if}
+									</Button>
+								{/snippet}
+							</Popover.Trigger>
+							<Popover.Content
+								align="end"
+								class="w-72 space-y-2.5"
+								data-calendar-filters
+								onOpenAutoFocus={(event) => {
+									// Keep a choice made while the popover's opening animation finishes.
+									event.preventDefault();
+									if (document.activeElement === filtersTriggerElement)
+										// The workspace filter only renders for multi-workspace users.
+										(workspaceFilterTriggerElement?.isConnected
+											? workspaceFilterTriggerElement
+											: document.querySelector<HTMLElement>('[data-calendar-filters] button')
+										)?.focus();
+								}}
 							>
-							<Button
-								variant="ghost"
-								size="sm"
-								class={cn(viewMode === 'week' && 'bg-background text-foreground')}
-								aria-pressed={viewMode === 'week'}
-								onclick={() => changeView('week')}>{m.calendar_week_view()}</Button
-							>
-						</div>
-						<div class="flex items-center gap-1">
-							<Popover.Root>
-								<Popover.Trigger>
-									{#snippet child({ props })}
-										<Button
-											{...props}
-											bind:ref={filtersTriggerElement}
-											variant="outline"
-											size="sm"
-											class="gap-1.5"
-										>
-											<ThemeIcon role="filter" class="size-4" />
-											{m.media_filters()}
-											{#if activeFilterCount}<span class="rounded-sm bg-muted px-1.5 text-xs"
-													>{activeFilterCount}</span
-												>{/if}
-										</Button>
-									{/snippet}
-								</Popover.Trigger>
-								<Popover.Content
-									align="end"
-									class="w-72 space-y-2"
-									data-calendar-filters
-									onOpenAutoFocus={(event) => {
-										// Keep a choice made while the popover's opening animation finishes.
-										event.preventDefault();
-										if (document.activeElement === filtersTriggerElement)
-											workspaceFilterTriggerElement?.focus();
-									}}
-								>
-									<DropdownMenu.Root>
-										<DropdownMenu.Trigger>
-											{#snippet child({ props })}
-												<Button
-													{...props}
-													bind:ref={workspaceFilterTriggerElement}
-													variant="outline"
-													class="w-full justify-between"
-												>
-													<span class="truncate">{selectedWorkspaceLabel}</span>
-												</Button>
-											{/snippet}
-										</DropdownMenu.Trigger>
-										<DropdownMenu.Content class="w-64" align="end">
-											<DropdownMenu.Label>{m.calendar_workspace_filter()}</DropdownMenu.Label>
-											<DropdownMenu.CheckboxItem
-												checked={selectedWorkspaceIds.length === 0}
-												onCheckedChange={() => (selectedWorkspaceIds = [])}
-												class="gap-2"
-											>
-												<span>{m.calendar_all_workspaces()}</span>
-											</DropdownMenu.CheckboxItem>
-											<DropdownMenu.Separator />
-											{#each workspaces as workspace (workspace.id)}
+								{#if workspaces.length > 1}
+									<div class="space-y-1">
+										<p class="text-xs font-medium text-muted-foreground">
+											{m.calendar_workspace_filter()}
+										</p>
+										<DropdownMenu.Root>
+											<DropdownMenu.Trigger>
+												{#snippet child({ props })}
+													<Button
+														{...props}
+														bind:ref={workspaceFilterTriggerElement}
+														variant="outline"
+														class="w-full justify-between"
+													>
+														<span class="truncate">{selectedWorkspaceLabel}</span>
+													</Button>
+												{/snippet}
+											</DropdownMenu.Trigger>
+											<DropdownMenu.Content class="w-64" align="end">
+												<DropdownMenu.Label>{m.calendar_workspace_filter()}</DropdownMenu.Label>
 												<DropdownMenu.CheckboxItem
-													checked={workspaceSelected(workspace.id)}
-													onCheckedChange={() => toggleWorkspace(workspace.id)}
+													checked={selectedWorkspaceIds.length === 0}
+													onCheckedChange={() => (selectedWorkspaceIds = [])}
 													class="gap-2"
 												>
-													<span class="h-2 w-2 rounded-full" style={workspaceDotStyle(workspace.id)}
-													></span>
-													<span class="truncate">{workspace.name}</span>
+													<span>{m.calendar_all_workspaces()}</span>
 												</DropdownMenu.CheckboxItem>
-											{/each}
-										</DropdownMenu.Content>
-									</DropdownMenu.Root>
+												<DropdownMenu.Separator />
+												{#each workspaces as workspace (workspace.id)}
+													<DropdownMenu.CheckboxItem
+														checked={workspaceSelected(workspace.id)}
+														onCheckedChange={() => toggleWorkspace(workspace.id)}
+														class="gap-2"
+													>
+														<span
+															class="h-2 w-2 rounded-full"
+															data-menu-leading
+															style={workspaceDotStyle(workspace.id)}
+														></span>
+														<span class="truncate">{workspace.name}</span>
+													</DropdownMenu.CheckboxItem>
+												{/each}
+											</DropdownMenu.Content>
+										</DropdownMenu.Root>
+									</div>
+								{/if}
 
+								<div class="space-y-1">
+									<p class="text-xs font-medium text-muted-foreground">
+										{m.calendar_platform_filter()}
+									</p>
 									<DropdownMenu.Root>
 										<DropdownMenu.Trigger>
 											{#snippet child({ props })}
@@ -1309,7 +1385,12 @@
 											</DropdownMenu.RadioGroup>
 										</DropdownMenu.Content>
 									</DropdownMenu.Root>
+								</div>
 
+								<div class="space-y-1">
+									<p class="text-xs font-medium text-muted-foreground">
+										{m.calendar_status_filter()}
+									</p>
 									<DropdownMenu.Root>
 										<DropdownMenu.Trigger>
 											{#snippet child({ props })}
@@ -1333,33 +1414,224 @@
 											</DropdownMenu.RadioGroup>
 										</DropdownMenu.Content>
 									</DropdownMenu.Root>
+								</div>
 
-									{#if hasSelectedFilters}
-										<Button variant="ghost" size="sm" class="w-full" onclick={clearFilters}
-											>{m.messages_clear_filters()}</Button
-										>
-									{/if}
-									<div class="border-t pt-2">
-										<Button
-											variant="ghost"
-											size="sm"
-											class="w-full justify-start gap-2"
-											href={resolve('/settings') + '?tab=schedule#posting-schedule'}
-										>
-											<ThemeIcon role="settings" class="size-4" />{m.settings_posting_schedule()}
-										</Button>
-									</div>
-								</Popover.Content>
-							</Popover.Root>
+								<div class="space-y-1">
+									<p class="text-xs font-medium text-muted-foreground">
+										{m.sidebar_accounts()}
+									</p>
+									<DropdownMenu.Root>
+										<DropdownMenu.Trigger>
+											{#snippet child({ props })}<Button
+													{...props}
+													variant="outline"
+													class="w-full justify-between"
+													><span class="flex min-w-0 items-center gap-2"
+														>{#if selectedAccountIds === null}
+															<span class="truncate">{m.analytics_all_accounts()}</span>
+														{:else}
+															<span
+																class="flex shrink-0 items-center -space-x-1"
+																aria-hidden="true"
+															>
+																{#each selectedFilterAccounts.slice(0, 3) as account (account.id)}
+																	{@render tinyAccountAvatar(account)}
+																{/each}
+															</span>
+															<span class="truncate"
+																>{`${m.sidebar_accounts()} (${selectedAccountIds?.length ?? 0})`}</span
+															>
+														{/if}</span
+													></Button
+												>{/snippet}
+										</DropdownMenu.Trigger>
+										<DropdownMenu.Content class="w-64" align="end">
+											<DropdownMenu.Label>{m.sidebar_accounts()}</DropdownMenu.Label>
+											<DropdownMenu.CheckboxItem
+												checked={selectedAccountIds === null}
+												onCheckedChange={() => (selectedAccountIds = null)}
+												class="gap-2"
+											>
+												<span>{m.analytics_all_accounts()}</span>
+											</DropdownMenu.CheckboxItem>
+											<DropdownMenu.Separator />
+											{#each availableAccounts as account (account.id)}
+												<DropdownMenu.CheckboxItem
+													checked={selectedAccountIds === null ||
+														selectedAccountIds.includes(account.id)}
+													onCheckedChange={() => toggleAccount(account.id)}
+													class="min-h-11 gap-2"
+												>
+													<SocialAccountAvatar
+														name={account.label}
+														platform={account.platform}
+														avatarUrl={account.avatarUrl}
+														size="sm"
+													/><span class="truncate">{account.label}</span>
+												</DropdownMenu.CheckboxItem>
+											{/each}
+										</DropdownMenu.Content>
+									</DropdownMenu.Root>
+								</div>
+								{#if hasSelectedFilters}
+									<Button variant="ghost" size="sm" class="w-full" onclick={clearFilters}
+										>{m.messages_clear_filters()}</Button
+									>
+								{/if}
+							</Popover.Content>
+						</Popover.Root>
+						<Button
+							variant="ghost"
+							size="sm"
+							class="hidden gap-1.5 sm:inline-flex"
+							href={resolve('settings') + '?tab=schedule#posting-schedule'}
+						>
+							<ThemeIcon role="calendar" class="size-4" />{m.settings_posting_schedule()}
+						</Button>
+						<Tip label={m.common_refresh()}>
+							{#snippet trigger(tipProps)}
+								<Button
+									{...tipProps}
+									variant="ghost"
+									size="icon-sm"
+									class="hidden sm:inline-flex"
+									aria-label={m.common_refresh()}
+									disabled={loading || Boolean(reschedulingKey)}
+									onclick={() => loadCalendarData(loadKey, true)}
+								>
+									<ThemeIcon
+										role="refresh"
+										class={cn('size-4', loading && 'animate-spin motion-reduce:animate-none')}
+									/>
+								</Button>
+							{/snippet}
+						</Tip>
+					</div>
+				</div>
+				{#if hasSelectedFilters}
+					<div
+						class="flex flex-wrap items-center gap-1.5"
+						role="group"
+						aria-label={m.media_filters()}
+					>
+						{#if selectedStatus !== 'all'}
+							<button
+								type="button"
+								class="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(pointer:coarse)]:h-11"
+								onclick={() => (selectedStatus = 'all')}
+								aria-label={`${m.common_remove()}: ${statusFilterLabel()}`}
+							>
+								<span>{statusFilterLabel()}</span>
+								<ThemeIcon role="close" class="size-3 text-muted-foreground" />
+							</button>
+						{/if}
+						{#if selectedPlatform !== 'all'}
+							<button
+								type="button"
+								class="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(pointer:coarse)]:h-11"
+								onclick={() => (selectedPlatform = 'all')}
+								aria-label={`${m.common_remove()}: ${platformLabel(selectedPlatform)}`}
+							>
+								<PlatformIcon platform={selectedPlatform} class="size-3.5" />
+								<span>{platformLabel(selectedPlatform)}</span>
+								<ThemeIcon role="close" class="size-3 text-muted-foreground" />
+							</button>
+						{/if}
+						{#if selectedAccountIds !== null}
+							<button
+								type="button"
+								class="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(pointer:coarse)]:h-11"
+								onclick={() => (selectedAccountIds = null)}
+								aria-label={`${m.common_remove()}: ${m.sidebar_accounts()} (${selectedAccountIds.length})`}
+							>
+								<span>{`${m.sidebar_accounts()} (${selectedAccountIds.length})`}</span>
+								<ThemeIcon role="close" class="size-3 text-muted-foreground" />
+							</button>
+						{/if}
+						{#if selectedWorkspaceIds.length > 0}
+							<button
+								type="button"
+								class="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(pointer:coarse)]:h-11"
+								onclick={() => (selectedWorkspaceIds = [])}
+								aria-label={`${m.common_remove()}: ${selectedWorkspaceLabel}`}
+							>
+								<span>{selectedWorkspaceLabel}</span>
+								<ThemeIcon role="close" class="size-3 text-muted-foreground" />
+							</button>
+						{/if}
+					</div>
+				{/if}
+				<div class="flex flex-wrap items-center gap-2">
+					<div class="flex min-w-0 flex-1 items-center gap-1">
+						<Tip
+							label={viewMode === 'month'
+								? m.calendar_previous_month()
+								: m.calendar_previous_week()}
+						>
+							{#snippet trigger(tipProps)}
+								<Button
+									{...tipProps}
+									variant="ghost"
+									size="icon-sm"
+									aria-label={viewMode === 'month'
+										? m.calendar_previous_month()
+										: m.calendar_previous_week()}
+									onclick={() => changeMonth(-1)}
+								>
+									<ThemeIcon role="chevron-left" class="size-4" />
+								</Button>
+							{/snippet}
+						</Tip>
+						<p class="min-w-0 flex-1 text-sm font-semibold sm:flex-none sm:px-2" aria-live="polite">
+							{formatCalendarTitle()}
+						</p>
+						<Tip label={viewMode === 'month' ? m.calendar_next_month() : m.calendar_next_week()}>
+							{#snippet trigger(tipProps)}
+								<Button
+									{...tipProps}
+									variant="ghost"
+									size="icon-sm"
+									aria-label={viewMode === 'month'
+										? m.calendar_next_month()
+										: m.calendar_next_week()}
+									onclick={() => changeMonth(1)}
+								>
+									<ThemeIcon role="chevron-right" class="size-4" />
+								</Button>
+							{/snippet}
+						</Tip>
+						<Button variant="outline" size="sm" onclick={goToToday}>{m.calendar_today()}</Button>
+					</div>
+					<div class="flex items-center gap-2 sm:ms-auto">
+						<div
+							class="inline-flex gap-0.5 rounded-md border border-border/60 bg-muted p-0.5"
+							role="group"
+							aria-label={m.sidebar_calendar()}
+						>
 							<Button
 								variant="ghost"
-								size="icon-sm"
-								aria-label={m.common_refresh()}
-								disabled={loading || Boolean(reschedulingKey)}
-								onclick={() => loadCalendarData(loadKey, true)}
+								size="sm"
+								class={cn(
+									'h-7 px-2.5',
+									viewMode === 'month'
+										? 'bg-background font-medium text-foreground shadow-xs hover:bg-background'
+										: 'text-muted-foreground'
+								)}
+								aria-pressed={viewMode === 'month'}
+								onclick={() => changeView('month')}>{m.calendar_month_view()}</Button
 							>
-								<ThemeIcon role="refresh" class={cn('size-4', loading && 'animate-spin')} />
-							</Button>
+							<Button
+								variant="ghost"
+								size="sm"
+								class={cn(
+									'h-7 px-2.5',
+									viewMode === 'week'
+										? 'bg-background font-medium text-foreground shadow-xs hover:bg-background'
+										: 'text-muted-foreground'
+								)}
+								aria-pressed={viewMode === 'week'}
+								onclick={() => changeView('week')}>{m.calendar_week_view()}</Button
+							>
 						</div>
 					</div>
 				</div>
@@ -1404,7 +1676,7 @@
 		<div
 			bind:this={calendarContent}
 			data-calendar-content
-			class="-mx-4 min-h-0 flex-1 overflow-auto px-4 sm:mx-0 sm:px-0"
+			class="@container -mx-4 min-h-0 flex-1 overflow-auto px-4 sm:mx-0 sm:px-0"
 		>
 			{#if initialLoading}
 				<PageLoading layout="calendar" label={m.common_loading()} />
@@ -1432,7 +1704,7 @@
 					</InlineNotice>
 				{/if}
 				<section
-					class="grid min-w-0 gap-5 sm:grid-cols-[minmax(20rem,22rem)_minmax(0,1fr)] xl:hidden"
+					class="compact-calendar grid min-w-0 gap-5 xl:hidden @2xl:grid-cols-[minmax(20rem,22rem)_minmax(0,1fr)]"
 					aria-label={viewMode === 'week' ? m.calendar_week_grid() : m.calendar_month_grid()}
 				>
 					<div
@@ -1471,11 +1743,13 @@
 									onkeydown={(event) => void onCompactDateKeyDown(event, day)}
 								>
 									<span>{day.date.getDate()}</span>
+
 									<span class="flex h-1 items-center gap-0.5" aria-hidden="true">
-										{#each dayItems.slice(0, 3) as item (item.key)}<span
-												class="size-1 rounded-full bg-current"
-											></span>{/each}
+										{#each dayItems.slice(0, 3) as item (item.key)}
+											<span class="size-1 rounded-full bg-current"></span>
+										{/each}
 									</span>
+
 									<span class="sr-only" id={`calendar-date-count-${day.key}`}
 										>{formatDayPostCount(dayItems.length)}</span
 									>
@@ -1501,8 +1775,9 @@
 									size="sm"
 									class="gap-1.5"
 									onclick={() => createPostOnDate(selectedCompactDay.date)}
-									><ThemeIcon role="add" class="size-4" />{m.calendar_create_post()}</Button
 								>
+									<ThemeIcon role="add" class="size-4" />{m.calendar_create_post()}
+								</Button>
 							{/if}
 						</div>
 						{#if compactDayItems.length === 0}
@@ -1517,7 +1792,7 @@
 								{#each compactDayItems as item (item.key)}
 									<button
 										type="button"
-										class="flex w-full items-start gap-3 py-4 text-left transition-colors hover:bg-muted/45 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+										class="flex w-full items-start gap-3 py-4 text-start transition-colors hover:bg-muted/45 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
 										onclick={() => openItem(item)}
 									>
 										<time
@@ -1529,6 +1804,7 @@
 											<span class="line-clamp-2 block text-sm leading-snug font-medium"
 												>{item.title}</span
 											>
+
 											<span
 												class="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
 											>
@@ -1540,8 +1816,8 @@
 												<span>{item.workspaceName}</span>
 												{#each item.accounts.slice(0, 3) as account (account.id)}<span
 														class="inline-flex max-w-28 items-center gap-1"
-														><PlatformIcon platform={account.platform} class="size-3" /><span
-															class="truncate">{account.label}</span
+														>{@render tinyAccountAvatar(account)}<span class="truncate"
+															>{account.label}</span
 														></span
 													>{/each}
 											</span>
@@ -1555,7 +1831,7 @@
 
 				{#if viewMode === 'month'}
 					<section
-						class="month-shell hidden min-w-[980px] overflow-hidden rounded-lg border bg-card xl:grid"
+						class="month-shell hidden min-w-0 overflow-hidden rounded-lg border bg-card xl:grid"
 						aria-label={m.calendar_month_grid()}
 					>
 						<div class="grid grid-cols-7 border-b bg-muted/45">
@@ -1565,15 +1841,16 @@
 								</div>
 							{/each}
 						</div>
-						<div class="month-grid grid min-h-0 grid-cols-7">
+						<div class="month-grid grid min-h-0 grid-cols-7" bind:clientHeight={monthGridHeight}>
 							{#each days as day (day.key)}
 								{@const dayItems = itemsByDay.get(day.key) ?? []}
+								{@const visibleLimit = dayItems.length === 1 ? 1 : monthChipLimit}
 								<div
 									role="group"
 									aria-label={formatAgendaDate(day.date)}
 									data-calendar-day={day.key}
 									class={cn(
-										'group/day relative flex min-h-0 flex-col overflow-hidden border-r border-b bg-background/70 p-1.5 transition-colors last:border-r-0',
+										'group/day relative flex min-h-0 flex-col overflow-hidden border-e border-b bg-background/70 p-1.5 transition-colors last:border-e-0',
 										day.outsideMonth && 'bg-muted/25 text-muted-foreground',
 										day.today && 'bg-primary/[0.035]',
 										dropTargetKey === day.key && 'bg-primary/10 ring-2 ring-primary ring-inset'
@@ -1582,135 +1859,138 @@
 									ondragleave={() => onDragLeave(day)}
 									ondrop={(event) => onDrop(event, day)}
 								>
-									<div class="mb-1 flex h-5 items-center justify-between gap-1.5">
-										<div class="flex min-w-0 items-center gap-1">
-											<span
-												class={cn(
-													'flex size-5 shrink-0 items-center justify-center rounded-sm text-[11px] font-semibold',
-													day.today && 'bg-primary text-primary-foreground',
-													day.outsideMonth && !day.today && 'text-muted-foreground'
-												)}
+									<div class="mb-1 flex h-6 items-center">
+										<button
+											type="button"
+											class={cn(
+												'flex size-6 items-center justify-center rounded-sm text-xs font-medium hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+												day.today && 'bg-primary text-primary-foreground'
+											)}
+											aria-label={m.calendar_view_day_posts({
+												count: dayItems.length,
+												date: formatAgendaDate(day.date)
+											})}
+											onclick={() => openMonthDay(day)}>{day.date.getDate()}</button
+										>
+										{#if dayItems.length > visibleLimit}
+											<button
+												type="button"
+												class="ms-auto rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+												aria-label={m.calendar_view_day_posts({
+													count: dayItems.length,
+													date: formatAgendaDate(day.date)
+												})}
+												onclick={() => openMonthDay(day)}>+{dayItems.length - visibleLimit}</button
 											>
-												{day.date.getDate()}
-											</span>
-											{#if dayItems.length > 0}
-												<Tooltip.Root>
-													<Tooltip.Trigger>
-														{#snippet child({ props })}
-															<button
-																{...props}
-																type="button"
-																class="relative flex h-5 min-w-5 items-center justify-center rounded-sm bg-muted px-1 text-[10px] font-semibold text-muted-foreground transition-colors before:absolute before:-inset-1.5 hover:bg-muted/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-																aria-label={m.calendar_view_day_posts({
-																	count: dayItems.length,
-																	date: formatAgendaDate(day.date)
-																})}
-																data-calendar-day-count
-																onclick={(event) => {
-																	event.stopPropagation();
-																	openMonthDay(day);
-																}}
-															>
-																{m.calendar_day_item_count({ count: dayItems.length })}
-															</button>
-														{/snippet}
-													</Tooltip.Trigger>
-													<Tooltip.Content>
-														{m.calendar_view_day_posts({
-															count: dayItems.length,
-															date: formatAgendaDate(day.date)
-														})}
-													</Tooltip.Content>
-												</Tooltip.Root>
-											{/if}
-										</div>
-										<Tooltip.Root>
-											<Tooltip.Trigger>
-												{#snippet child({ props })}
-													<Button
-														{...props}
-														type="button"
-														variant="ghost"
-														size="icon-xs"
-														class="relative size-5 shrink-0 rounded-sm opacity-60 group-hover/day:opacity-100 before:absolute before:-inset-1.5 hover:bg-muted"
-														aria-label={`${m.calendar_create_post()} ${day.key}`}
-														disabled={isPastDay(day)}
-														data-calendar-day-action
-														onclick={(event) => {
-															event.stopPropagation();
-															createPostOnDate(day.date);
-														}}
-													>
-														<ThemeIcon role="add" class="size-3" />
-													</Button>
-												{/snippet}
-											</Tooltip.Trigger>
-											<Tooltip.Content>{m.calendar_create_post()}</Tooltip.Content>
-										</Tooltip.Root>
+										{/if}
 									</div>
 
 									<div class="min-h-0 flex-1 space-y-1 overflow-hidden">
-										{#each dayItems.slice(0, 2) as item (item.key)}
-											<button
-												type="button"
-												draggable={item.movable}
-												data-calendar-item
-												class={cn(
-													'month-event flex h-6 w-full items-center gap-1 overflow-hidden rounded-sm border px-1.5 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-													itemTone(item),
-													draggingKey === item.key && 'opacity-50',
-													reschedulingKey === item.key && 'pointer-events-none opacity-60'
-												)}
-												aria-label={item.accounts.length > 0
-													? `${m.calendar_publication_card({ title: item.title })} · ${m.calendar_account_count({ count: item.accounts.length })}`
-													: m.calendar_publication_card({ title: item.title })}
-												title={`${formatTime(item.occursAt)} · ${item.title} · ${item.workspaceName}`}
-												ondragstart={(event) => onDragStart(event, item)}
-												ondragend={onDragEnd}
-												onclick={() => openItem(item)}
+										{#each dayItems.slice(0, visibleLimit) as item (item.key)}
+											{@const richChip = dayItems.length === 1 && monthRowHeight >= 100}
+											{@const media =
+												richChip && item.publication
+													? publicationPreviewMedia(item.publication)
+													: undefined}
+											<Tip
+												label={item.title}
+												hint={`${formatTime(item.occursAt)} · ${item.status === 'published' ? m.calendar_status_published() : m.calendar_status_scheduled()} · ${item.workspaceName}`}
 											>
-												<span
-													class="size-1.5 shrink-0 rounded-full"
-													style={workspaceDotStyle(item.workspaceId)}
-													aria-hidden="true"
-												></span>
-												{#if item.accounts.length > 0}
-													<!-- Decorative avatar stack: the button label already announces the account count. -->
-													<span class="flex shrink-0 items-center -space-x-1" aria-hidden="true">
-														{#each item.accounts.slice(0, 3) as account (account.id)}
-															<span
-																class="flex size-4 items-center justify-center rounded-full border border-border bg-background ring-1 ring-background"
-																title={`${platformLabel(account.platform)} ${account.label}`}
-															>
-																<PlatformIcon platform={account.platform} class="size-2.5" />
+												{#snippet trigger(tipProps)}
+													<button
+														{...tipProps}
+														type="button"
+														draggable={item.movable}
+														data-calendar-item
+														class={cn(
+															'month-event @container/chip flex w-full flex-col overflow-hidden rounded-sm border px-1.5 text-start text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+															richChip ? 'gap-0.5 py-1' : 'py-0.5',
+															itemTone(item),
+															draggingKey === item.key && 'opacity-50',
+															reschedulingKey === item.key && 'pointer-events-none opacity-60'
+														)}
+														aria-label={item.accounts.length > 0
+															? `${m.calendar_publication_card({ title: item.title })} · ${accountCountLabel(item.accounts.length)}`
+															: m.calendar_publication_card({ title: item.title })}
+														ondragstart={(event) => onDragStart(event, item)}
+														ondragend={onDragEnd}
+														onclick={() => openItem(item)}
+													>
+														{#if richChip}
+															<span class="flex w-full min-w-0 items-start gap-1.5">
+																{#if media?.mime_type.startsWith('image/')}<MediaPreviewImage
+																		mediaId={media.id}
+																		alt=""
+																		thumbnailSize="sm"
+																		class="size-9 shrink-0 rounded-sm object-cover"
+																	/>{/if}
+																<span class="line-clamp-2 min-w-0 flex-1 leading-4 font-medium"
+																	>{item.title}</span
+																>
 															</span>
-														{/each}
-														{#if item.accounts.length > 3}
 															<span
-																class="flex size-4 items-center justify-center rounded-full border border-border bg-muted text-[8px] font-medium text-muted-foreground ring-1 ring-background"
+																class="flex w-full min-w-0 items-center gap-1 text-xs leading-3 text-current/80"
 															>
-																+{item.accounts.length - 3}
+																{#if item.accounts.length > 0}
+																	<!-- Decorative avatar stack: the button label already announces the account count. It gives way before the time does. -->
+																	<span
+																		class="flex min-w-0 shrink items-center -space-x-1 overflow-hidden"
+																		aria-hidden="true"
+																	>
+																		{#each item.accounts.slice(0, 3) as account, index (account.id)}
+																			<span
+																				class={cn(
+																					'flex',
+																					index === 2 && 'hidden @min-[9rem]/chip:flex'
+																				)}>{@render tinyAccountAvatar(account)}</span
+																			>
+																		{/each}
+																		{#if item.accounts.length > 3}
+																			<span
+																				class="hidden size-5 items-center justify-center rounded-full border border-border bg-muted text-xs font-medium text-muted-foreground ring-1 ring-background @min-[9rem]/chip:flex"
+																			>
+																				+{item.accounts.length - 3}
+																			</span>
+																		{/if}
+																	</span>
+																{/if}
+																<time
+																	class="shrink-0 text-xs font-medium text-current/75 tabular-nums"
+																>
+																	{formatTime(item.occursAt)}
+																</time>
+																{#if activeWorkspaceIds.length > 1}
+																	<span
+																		class="size-1.5 shrink-0 rounded-full"
+																		style={workspaceDotStyle(item.workspaceId)}
+																		aria-hidden="true"
+																	></span>
+																	<span class="min-w-0 truncate">{item.workspaceName}</span>
+																{/if}
+																{@render chipStatus(item)}
+															</span>
+														{:else}
+															<span class="flex w-full min-w-0 items-center gap-1.5 leading-4">
+																<time
+																	class="shrink-0 text-xs font-medium text-current/75 tabular-nums"
+																>
+																	{formatTime(item.occursAt)}
+																</time>
+																{#if activeWorkspaceIds.length > 1}
+																	<span
+																		class="size-1.5 shrink-0 rounded-full"
+																		style={workspaceDotStyle(item.workspaceId)}
+																		aria-hidden="true"
+																	></span>
+																{/if}
+																<span class="min-w-0 flex-1 truncate font-medium">{item.title}</span
+																>
+																{@render chipStatus(item)}
 															</span>
 														{/if}
-													</span>
-												{/if}
-												<time class="shrink-0 text-[11px] font-medium text-current/75 tabular-nums">
-													{formatTime(item.occursAt)}
-												</time>
-												<span class="min-w-0 flex-1 truncate font-medium">{item.title}</span>
-												{#if item.status === 'published'}
-													<ThemeIcon role="lock" class="size-3 shrink-0 text-current/65" />
-													<span class="sr-only">{m.calendar_status_published()}</span>
-												{:else}
-													<span class="sr-only">{m.calendar_status_scheduled()}</span>
-												{/if}
-												{#if reschedulingKey === item.key}
-													<ProtectedIcon
-														icon="loading"
-														class="size-3 shrink-0 animate-spin text-current/60"
-													/>
-												{/if}
-											</button>
+													</button>
+												{/snippet}
+											</Tip>
 										{/each}
 									</div>
 								</div>
@@ -1720,18 +2000,29 @@
 				{:else}
 					<section
 						bind:this={weekScrollElement}
-						class="hidden h-full min-h-[720px] overflow-auto rounded-lg border bg-card shadow-sm xl:block"
+						use:scrollWeekToWorkingHours
+						class="week-shell hidden h-full min-h-[720px] overflow-auto rounded-lg border bg-card xl:block"
 						aria-label={m.calendar_week_grid()}
 					>
-						<div class="min-w-[1120px]">
+						<div>
 							<div
 								class="sticky top-0 z-30 grid grid-cols-[4.5rem_repeat(7,minmax(0,1fr))] border-b bg-background/95 backdrop-blur"
 							>
-								<div class="border-r p-2 text-xs text-muted-foreground">{viewerTimeZone}</div>
+								<Tip label={viewerTimeZone}>
+									{#snippet trigger(tipProps)}
+										<div
+											{...tipProps}
+											tabindex="-1"
+											class="min-w-0 border-e px-1 py-2 text-xs text-muted-foreground"
+										>
+											<span class="block truncate">{timeZoneCity(viewerTimeZone)}</span>
+										</div>
+									{/snippet}
+								</Tip>
 								{#each weekDays as day (day.key)}
 									<div
 										class={cn(
-											'border-r px-2 py-2 text-center last:border-r-0',
+											'border-e px-2 py-2 text-center last:border-e-0',
 											day.today && 'bg-primary/[0.045]'
 										)}
 									>
@@ -1758,16 +2049,16 @@
 									<div class="grid grid-cols-[4.5rem_repeat(7,minmax(0,1fr))]">
 										<div
 											data-week-time-gutter={hour === 0 ? '' : undefined}
-											class="border-r border-b px-2 pt-1 text-right text-xs text-muted-foreground tabular-nums"
+											class="border-e border-b px-2 pt-1 text-end text-xs text-muted-foreground tabular-nums"
 										>
-											{String(hour).padStart(2, '0')}:00
+											{formatClockHour(hour)}
 										</div>
 										{#each weekDays as day (day.key)}
 											<div
 												role="group"
-												aria-label={`${formatAgendaDate(day.date)} ${String(hour).padStart(2, '0')}:00`}
+												aria-label={`${formatAgendaDate(day.date)} ${formatClockHour(hour)}`}
 												class={cn(
-													'week-hour relative h-20 border-r border-b last:border-r-0',
+													'week-hour relative h-20 border-e border-b last:border-e-0',
 													day.today && 'bg-primary/[0.025]'
 												)}
 											>
@@ -1775,7 +2066,7 @@
 													type="button"
 													class="absolute inset-0 w-full cursor-crosshair focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset disabled:cursor-not-allowed"
 													disabled={isPastDay(day)}
-													aria-label={`${m.calendar_create_post()} ${day.key} ${String(hour).padStart(2, '0')}:00`}
+													aria-label={`${m.calendar_create_post()} ${day.key} ${formatClockHour(hour)}`}
 													onclick={(event) => createPostOnDate(day.date, snappedTime(event, hour))}
 												></button>
 												{#each itemsForHour(day, hour) as item (item.key)}
@@ -1783,16 +2074,18 @@
 														type="button"
 														data-calendar-week-item
 														class={cn(
-															'absolute right-1 left-1 z-10 min-h-9 touch-none rounded-md border px-2 py-1 text-left text-xs shadow-xs transition-[opacity,box-shadow,border-color] hover:shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+															'@container/chip absolute start-1 end-1 z-10 min-h-9 touch-none rounded-md border px-2 py-1 text-start text-xs shadow-xs transition-[opacity,box-shadow,border-color] hover:shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
 															item.movable && 'cursor-grab active:cursor-grabbing',
 															itemTone(item),
 															draggingKey === item.key && 'border-dashed opacity-30 shadow-none',
 															reschedulingKey === item.key && 'pointer-events-none opacity-60'
 														)}
 														style={`top: calc(${(timeParts(item.occursAt).minute / 60) * 100}% + 0.125rem);`}
-														aria-label={m.calendar_publication_card({
-															title: item.title
-														})}
+														aria-label={item.accounts.length > 0
+															? `${m.calendar_publication_card({ title: item.title })} · ${accountCountLabel(item.accounts.length)}`
+															: m.calendar_publication_card({
+																	title: item.title
+																})}
 														onpointerdown={(event) => onWeekPointerDown(event, item)}
 														onpointermove={onWeekPointerMove}
 														onpointerup={onWeekPointerUp}
@@ -1806,9 +2099,19 @@
 																	role="lock"
 																	class="size-3 shrink-0"
 																/>{/if}
-															<span class="truncate"
-																>{formatTime(item.occursAt)} · {item.title}</span
-															>
+															<time class="shrink-0 tabular-nums">{formatTime(item.occursAt)}</time>
+															<span class="min-w-0 flex-1 truncate">{item.title}</span>
+															{#if item.accounts.length > 0}
+																<!-- Decorative avatar stack: the button label already announces the account count. -->
+																<span
+																	class="hidden shrink-0 items-center -space-x-1 @min-[9rem]/chip:flex"
+																	aria-hidden="true"
+																>
+																	{#each item.accounts.slice(0, 3) as account (account.id)}
+																		{@render tinyAccountAvatar(account)}
+																	{/each}
+																</span>
+															{/if}
 														</span>
 													</button>
 												{/each}
@@ -1839,7 +2142,7 @@
 
 <Sheet.Root open={monthDayOpen} onOpenChange={handleMonthDayOpenChange}>
 	<Sheet.Content side="right" class="w-full! p-0 sm:max-w-lg!" data-testid="calendar-day-drawer">
-		<Sheet.Header class="border-b px-4 py-4 pr-14 sm:px-5">
+		<Sheet.Header class="border-b px-4 py-4 pe-14 sm:px-5">
 			<div class="flex items-center justify-between gap-3">
 				<div class="min-w-0">
 					<Sheet.Title class="truncate text-base font-semibold">
@@ -1851,7 +2154,7 @@
 				</div>
 				{#if selectedMonthDay && !isPastDay(selectedMonthDay)}
 					<Button size="sm" onclick={createPostFromMonthDay}>
-						<ThemeIcon role="add" class="mr-1.5 size-4" />
+						<ThemeIcon role="add" class="me-1.5 size-4" />
 						{m.calendar_create_post()}
 					</Button>
 				{/if}
@@ -1863,7 +2166,7 @@
 				{#each selectedMonthDayItems as item (item.key)}
 					<button
 						type="button"
-						class="flex w-full items-start gap-3 py-4 text-left transition-colors hover:bg-muted/35 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+						class="flex w-full items-start gap-3 py-4 text-start transition-colors hover:bg-muted/35 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
 						onclick={() => openItem(item)}
 					>
 						<time
@@ -1889,21 +2192,25 @@
 								</span>
 								{#if item.accounts.length > 0}
 									<!-- Decorative avatar stack: the sr-only label announces the account count. -->
-									<span class="sr-only"
-										>{m.calendar_account_count({ count: item.accounts.length })}</span
-									>
+									<span class="sr-only">{accountCountLabel(item.accounts.length)}</span>
 									<span class="flex items-center -space-x-1" aria-hidden="true">
 										{#each item.accounts.slice(0, 5) as account (account.id)}
-											<span
-												class="flex size-6 items-center justify-center rounded-full border border-border bg-background ring-2 ring-background"
-												title={`${platformLabel(account.platform)} ${account.label}`}
-											>
-												<PlatformIcon platform={account.platform} class="size-3.5" />
-											</span>
+											<Tip label={account.label} hint={platformLabel(account.platform)}>
+												{#snippet trigger(tipProps)}
+													<span {...tipProps} tabindex="-1">
+														<SocialAccountAvatar
+															name={account.label}
+															platform={account.platform}
+															avatarUrl={account.avatarUrl}
+															size="sm"
+														/>
+													</span>
+												{/snippet}
+											</Tip>
 										{/each}
 										{#if item.accounts.length > 5}
 											<span
-												class="flex size-6 items-center justify-center rounded-full border border-border bg-muted text-[10px] font-medium text-muted-foreground ring-2 ring-background"
+												class="flex size-6 items-center justify-center rounded-full border border-border bg-muted text-xs font-medium text-muted-foreground ring-2 ring-background"
 											>
 												{m.calendar_more_accounts({ count: item.accounts.length - 5 })}
 											</span>
@@ -1920,6 +2227,16 @@
 </Sheet.Root>
 
 <style>
+	@media (pointer: coarse) {
+		.compact-calendar {
+			display: grid;
+		}
+		.month-shell,
+		.week-shell {
+			display: none;
+		}
+	}
+
 	.month-shell {
 		grid-template-rows: auto minmax(0, 1fr);
 		height: 100%;
@@ -1929,12 +2246,6 @@
 
 	.month-grid {
 		grid-template-rows: repeat(6, minmax(0, 1fr));
-	}
-
-	@media (max-height: 52rem) {
-		.month-event:nth-child(n + 2) {
-			display: none;
-		}
 	}
 
 	@media (min-width: 90rem) {

@@ -1,100 +1,99 @@
-package database
+package database_test
 
 import (
-	"context"
-	"fmt"
-	"os"
+	"encoding/json"
 	"testing"
 	"time"
 
+	"github.com/openpost/backend/internal/database"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
-	"github.com/uptrace/bun/dialect"
 )
 
-func TestInitDBWithDriverRejectsUnsupportedDriver(t *testing.T) {
-	db, err := InitDBWithDriver("mysql", "mysql://example")
+func TestOpenRequiresADatabaseURL(t *testing.T) {
+	db, err := database.Open("  ", "all")
 	require.Nil(t, db)
-	require.ErrorContains(t, err, "unsupported database driver")
+	require.ErrorContains(t, err, "OPENPOST_DATABASE_URL is required")
 }
 
-func TestJSONTextExprForDialect(t *testing.T) {
-	require.Equal(t, "json_extract(job.payload, '$.post_id')", JSONTextExprForDialect(dialect.SQLite, "job.payload", "post_id"))
-	require.Equal(t, "(job.payload::jsonb ->> 'post_id')", JSONTextExprForDialect(dialect.PG, "job.payload", "post_id"))
-}
-
-func TestDateExprForDialect(t *testing.T) {
-	require.Equal(t, "DATE(p.scheduled_at)", DateExprForDialect(dialect.SQLite, "p.scheduled_at", ""))
-	require.Equal(t, "DATE(datetime(p.scheduled_at, '+01:30'))", DateExprForDialect(dialect.SQLite, "p.scheduled_at", "+01:30"))
-	require.Equal(t, "DATE(p.scheduled_at + (-300 * INTERVAL '1 minute'))", DateExprForDialect(dialect.PG, "p.scheduled_at", "-05:00"))
-}
-
-func TestInitDBWithDriverDoesNotExposeMalformedPostgresCredentials(t *testing.T) {
+func TestOpenDoesNotExposeMalformedCredentials(t *testing.T) {
 	const password = "do-not-log-this-password"
-	db, err := InitDBWithDriver("postgres", "postgres://openpost:"+password+"%@localhost/openpost")
+	db, err := database.Open("postgres://openpost:"+password+"%@localhost/openpost", "all")
 	require.Nil(t, db)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), password)
+
+	pool, err := database.OpenPool(t.Context(), "postgres://openpost:"+password+"%@localhost/openpost", "all")
+	require.Nil(t, pool)
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), password)
 }
 
-func TestPostgresPoolBudgetsFollowProcessRole(t *testing.T) {
+func TestPoolBudgetsFollowProcessRole(t *testing.T) {
 	dsn := "postgres://openpost:secret@localhost:5432/openpost?sslmode=disable"
 	expected := map[string]int{
-		"all":     20,
-		"web":     16,
-		"worker":  8,
-		"migrate": 2,
+		"all":         20,
+		"web":         16,
+		"worker":      8,
+		"migrate":     2,
+		"maintenance": 2,
 	}
-
 	for role, maxOpen := range expected {
 		t.Run(role, func(t *testing.T) {
-			db, err := InitDBWithDriverAndRole("postgres", dsn, role)
+			db, err := database.Open(dsn, role)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
-
 			require.Equal(t, maxOpen, db.Stats().MaxOpenConnections)
+
+			pool, err := database.OpenPool(t.Context(), dsn, role)
+			require.NoError(t, err)
+			t.Cleanup(pool.Close)
+			require.EqualValues(t, maxOpen, pool.Config().MaxConns)
 		})
 	}
 }
 
-func TestPostgresConnectionsUseUTC(t *testing.T) {
-	dsn := os.Getenv("OPENPOST_TEST_POSTGRES_URL")
-	if dsn == "" {
-		t.Skip("OPENPOST_TEST_POSTGRES_URL is not configured")
-	}
-	db, err := InitDBWithDriver("postgres", dsn)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
+func TestConnectionsUseUTCWithoutAStatementTimeout(t *testing.T) {
+	db := testdb.Open(t, testdb.AdminURL(t))
+	var timezone, statementTimeout string
+	require.NoError(t, db.NewRaw("SELECT current_setting('TimeZone'), current_setting('statement_timeout')").Scan(t.Context(), &timezone, &statementTimeout))
+	require.Equal(t, "UTC", timezone)
+	require.Equal(t, "0", statementTimeout, "long migrations are bounded by their context, not the session")
 
-	var timezone string
-	require.NoError(t, db.NewSelect().ColumnExpr("current_setting('TimeZone')").Scan(t.Context(), &timezone))
+	pool, err := database.OpenPool(t.Context(), testdb.AdminURL(t), "worker")
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	require.NoError(t, pool.QueryRow(t.Context(), "SELECT current_setting('TimeZone')").Scan(&timezone))
 	require.Equal(t, "UTC", timezone)
 }
 
-func TestPoolObserverReportsConnectionPressureOncePerChange(t *testing.T) {
-	db, err := InitDB("file::memory:?cache=shared")
+// Times read from the database come back in UTC whatever the process zone,
+// so callers need not normalize them.
+func TestScannedTimesAreUTCWhateverTheProcessZone(t *testing.T) {
+	local := time.Local
+	time.Local = time.FixedZone("UTC+9", 9*60*60)
+	t.Cleanup(func() { time.Local = local })
+
+	db := testdb.Open(t, testdb.AdminURL(t))
+	var scanned time.Time
+	require.NoError(t, db.NewRaw("SELECT TIMESTAMPTZ '2026-01-02 03:04:05+00'").Scan(t.Context(), &scanned))
+	require.Equal(t, time.UTC, scanned.Location())
+	require.Equal(t, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), scanned)
+
+	pool, err := database.OpenPool(t.Context(), testdb.AdminURL(t), "worker")
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	t.Cleanup(pool.Close)
+	require.NoError(t, pool.QueryRow(t.Context(), "SELECT TIMESTAMPTZ '2026-01-02 03:04:05+00'").Scan(&scanned))
+	require.Equal(t, time.UTC, scanned.Location())
+}
 
-	conn, err := db.Conn(t.Context())
+func TestStripJSONNULKeepsEscapedBackslashes(t *testing.T) {
+	t.Parallel()
+	encoded, err := json.Marshal(map[string]string{"nul": "a\x00b", "text": `\u0000`, "both": "\\\x00"})
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, conn.Close()) })
-
-	waitCtx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
-	_, err = db.Conn(waitCtx)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-
-	var messages []string
-	observer := newPoolObserver(func(format string, args ...any) {
-		messages = append(messages, fmt.Sprintf(format, args...))
-	})
-	observer.Observe(db.Stats())
-	require.Len(t, messages, 1)
-	require.Contains(t, messages[0], "max_open=1")
-	require.Contains(t, messages[0], "in_use=1")
-	require.Contains(t, messages[0], "wait_count=1")
-	require.Contains(t, messages[0], "wait_delta=1")
-
-	observer.Observe(db.Stats())
-	require.Len(t, messages, 1, "unchanged saturation must not flood logs")
+	var decoded map[string]string
+	require.NoError(t, json.Unmarshal(database.StripJSONNUL(encoded), &decoded))
+	require.Equal(t, map[string]string{"nul": "ab", "text": `\u0000`, "both": `\`}, decoded)
+	plain := []byte(`{"a":1}`)
+	require.Equal(t, plain, database.StripJSONNUL(plain))
 }

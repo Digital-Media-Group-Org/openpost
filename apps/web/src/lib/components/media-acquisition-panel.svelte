@@ -1,25 +1,37 @@
 <script lang="ts">
+	import TruncatedText from '#lib/components/truncated-text.svelte';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
 	import { untrack } from 'svelte';
 	import { captureTelemetryEvent } from '@openpost/telemetry';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import CameraCapture from '$lib/components/camera-capture.svelte';
-	import StockMediaBrowser from '$lib/components/stock-media-browser.svelte';
-	import VideoEditorDialog from '$lib/components/video-editor-dialog.svelte';
-	import { uploadMediaFile, type MediaUploadResult } from '$lib/media-upload-client';
-	import { formatBytes } from '$lib/video/constraints';
-	import { videoPreparationErrorMessage } from '$lib/video/errors';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import CameraCapture from '#lib/components/camera-capture.svelte';
+	import StockMediaBrowser from '#lib/components/stock-media-browser.svelte';
+	import VideoEditorDialog from '#lib/components/video-editor-dialog.svelte';
+	import { uploadMediaFile, type MediaUploadResult } from '#lib/media-upload-client.ts';
+	import {
+		MEDIA_IMAGE_MAX_BYTES,
+		MEDIA_VIDEO_MAX_BYTES,
+		isVideoMediaFile as isVideoFile,
+		mediaFileSignature,
+		mediaInputRejection,
+		selectMediaInputFiles,
+		type MediaInputRejectionReason,
+		type MediaInputRules
+	} from '#lib/media-input.ts';
+	import { formatBytes } from '#lib/video/constraints.ts';
+	import { videoPreparationErrorMessage } from '#lib/video/errors.ts';
 	import type {
 		VideoConstraint,
 		VideoPreparationProgress,
 		VideoPreparationStage
-	} from '$lib/video/types';
-	import type { StockAsset } from '$lib/stock-media';
-	import type { StockMediaProvenance } from '$lib/stock-media';
-	import { m } from '$lib/paraglide/messages';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import ProgressMeter from '$lib/components/progress-meter.svelte';
+	} from '#lib/video/types.ts';
+	import type { StockAsset } from '#lib/stock-media.ts';
+	import type { StockMediaProvenance } from '#lib/stock-media.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import ProgressMeter from '#lib/components/progress-meter.svelte';
 
 	type AcquisitionMode = 'device' | 'camera' | 'stock';
 	type QueueStatus = 'ready' | 'uploading' | 'success' | 'error';
@@ -48,6 +60,7 @@
 		tagId,
 		videoConstraints = [],
 		initialFiles = [],
+		autoUpload = true,
 		onInitialFilesConsumed,
 		onUploaded
 	}: {
@@ -59,6 +72,8 @@
 		tagId?: string;
 		videoConstraints?: VideoConstraint[];
 		initialFiles?: File[];
+		/** Start uploading device files as soon as they are added. */
+		autoUpload?: boolean;
 		onInitialFilesConsumed?: () => void;
 		onUploaded: (
 			results: MediaUploadResult[],
@@ -77,6 +92,14 @@
 	let resolveVideoEdit: ((file: File | null) => void) | null = null;
 
 	const readyCount = $derived(queue.filter((item) => item.status === 'ready').length);
+	const pending = $derived(
+		queue.filter((item) => item.status === 'ready' || item.status === 'uploading').length
+	);
+
+	/** Files queued or uploading, which closing the dialog would discard. */
+	export function pendingCount(): number {
+		return pending;
+	}
 	const successfulCount = $derived(queue.filter((item) => item.status === 'success').length);
 	const allowedVideoAspectRatios = $derived(
 		videoConstraints.flatMap((constraint) => constraint.aspect_ratios ?? [])
@@ -89,7 +112,7 @@
 	function initialize(): () => void {
 		untrack(() => {
 			if (initialFiles.length > 0) {
-				addFiles(initialFiles, 'upload');
+				addDeviceFiles(initialFiles);
 				onInitialFilesConsumed?.();
 			}
 		});
@@ -122,24 +145,77 @@
 	}
 
 	function handlePaste(event: ClipboardEvent): void {
-		if (mode !== 'device' || busy) return;
+		if (mode !== 'device') return;
 		const files = Array.from(event.clipboardData?.files ?? []);
 		if (files.length === 0) return;
 		event.preventDefault();
-		addFiles(files, 'upload');
+		addDeviceFiles(files);
+	}
+
+	/** Queues device files and, unless the caller confirms first, starts uploading. */
+	function addDeviceFiles(files: File[]): void {
+		const additions = addFiles(files, 'upload');
+		if (autoUpload && additions.some((item) => item.status === 'ready')) void uploadReady();
 	}
 
 	function handleDrop(event: DragEvent): void {
 		event.preventDefault();
 		dragging = false;
-		if (busy) return;
-		addFiles(Array.from(event.dataTransfer?.files ?? []), 'upload');
+		addDeviceFiles(Array.from(event.dataTransfer?.files ?? []));
 	}
 
 	function handleFileInput(): void {
 		const files = Array.from(fileInput?.files ?? []);
-		if (files.length > 0) addFiles(files, 'upload');
+		if (files.length > 0) addDeviceFiles(files);
 		if (fileInput) fileInput.value = '';
+	}
+
+	function inputRules(): MediaInputRules {
+		return {
+			accept,
+			maxBytes: MEDIA_IMAGE_MAX_BYTES,
+			maxVideoBytes: MEDIA_VIDEO_MAX_BYTES,
+			maxFiles
+		};
+	}
+
+	function mediaInputErrorMessage(file: File, reason: MediaInputRejectionReason): string {
+		switch (reason) {
+			case 'empty':
+				return m.media_upload_empty_file({ name: file.name });
+			case 'unsupported':
+				return m.media_upload_unsupported({ name: file.name });
+			case 'video_too_large':
+				return m.media_upload_video_too_large({ name: file.name });
+			case 'file_too_large':
+				return m.media_upload_file_too_large({ name: file.name });
+			case 'duplicate':
+				return m.media_upload_duplicates();
+			case 'capacity':
+				return m.media_upload_too_many({ maximum: maxFiles });
+		}
+	}
+
+	function createQueueItem(
+		file: File,
+		validationError: string,
+		status: QueueStatus,
+		source: QueueItem['source'],
+		provenance?: StockMediaProvenance
+	): QueueItem {
+		return {
+			id: crypto.randomUUID(),
+			file,
+			previewURL:
+				file.type.startsWith('image/') || isVideoFile(file) ? URL.createObjectURL(file) : '',
+			status,
+			progress: 0,
+			progressIndeterminate: false,
+			stage: 'ready' as const,
+			error: validationError,
+			source,
+			provenance
+		};
 	}
 
 	function addFiles(
@@ -149,30 +225,29 @@
 	): QueueItem[] {
 		error = '';
 		const remaining = Math.max(0, maxFiles - queue.length);
-		const accepted = files.slice(0, remaining);
-		const signatures = queue.map(
-			(item) => `${item.file.name}:${item.file.size}:${item.file.lastModified}`
+		const selection = selectMediaInputFiles(
+			files,
+			inputRules(),
+			queue.map((item) => mediaFileSignature(item.file))
 		);
-		const additions = accepted.flatMap((file) => {
-			const signature = `${file.name}:${file.size}:${file.lastModified}`;
-			if (signatures.includes(signature)) return [];
-			signatures.push(signature);
-			const validationError = validateFile(file);
-			return [
-				{
-					id: crypto.randomUUID(),
-					file,
-					previewURL:
-						file.type.startsWith('image/') || isVideoFile(file) ? URL.createObjectURL(file) : '',
-					status: validationError ? ('error' as const) : ('ready' as const),
-					progress: 0,
-					progressIndeterminate: false,
-					stage: 'ready' as const,
-					error: validationError,
-					source,
-					provenance
-				}
-			];
+		const skipped = new Set(
+			selection.rejected
+				.filter(({ reason }) => reason === 'duplicate' || reason === 'capacity')
+				.map(({ file }) => file)
+		);
+		const invalidReasons = new Map<File, MediaInputRejectionReason>();
+		for (const { file, reason } of selection.rejected) {
+			if (!skipped.has(file)) invalidReasons.set(file, reason);
+		}
+		const additions = files.flatMap((file) => {
+			if (skipped.has(file)) return [];
+			const reason = invalidReasons.get(file);
+			if (reason) {
+				return [
+					createQueueItem(file, mediaInputErrorMessage(file, reason), 'error', source, provenance)
+				];
+			}
+			return [createQueueItem(file, '', 'ready', source, provenance)];
 		});
 		queue = [...queue, ...additions];
 		if (files.length > remaining) {
@@ -184,39 +259,9 @@
 	}
 
 	function validateFile(file: File): string {
-		if (file.size <= 0) return m.media_upload_empty_file({ name: file.name });
-		if (!mimeAllowed(file)) return m.media_upload_unsupported({ name: file.name });
-		const video = isVideoFile(file);
-		const limit = video ? 16 * 1024 * 1024 * 1024 : 50 * 1024 * 1024;
-		if (file.size > limit) {
-			return video
-				? m.media_upload_video_too_large({ name: file.name })
-				: m.media_upload_file_too_large({ name: file.name });
-		}
-		return '';
-	}
-
-	function mimeAllowed(file: File): boolean {
-		const inferred = inferredMIME(file.name);
-		return accept.some((accepted) => {
-			if (accepted === '*/*') return true;
-			if (accepted.endsWith('/*')) {
-				const prefix = accepted.slice(0, -1);
-				return file.type.startsWith(prefix) || inferred.startsWith(prefix);
-			}
-			return file.type === accepted || inferred === accepted;
-		});
-	}
-
-	function inferredMIME(name: string): string {
-		if (/\.(png|jpe?g|gif|webp|avif|svg|heic|heif)$/i.test(name)) return 'image/unknown';
-		if (/\.(mp4|mov|m4v|webm|mkv|avi|mpeg|mpg)$/i.test(name)) return 'video/unknown';
-		if (/\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(name)) return 'audio/unknown';
-		return '';
-	}
-
-	function isVideoFile(file: File): boolean {
-		return file.type.startsWith('video/') || inferredMIME(file.name).startsWith('video/');
+		const rejection = mediaInputRejection(file, inputRules());
+		if (!rejection) return '';
+		return mediaInputErrorMessage(file, rejection.reason);
 	}
 
 	async function uploadReady(): Promise<void> {
@@ -224,9 +269,13 @@
 		busy = true;
 		error = '';
 		const completed: MediaUploadResult[] = [];
+		const attempted = new Set<string>();
 		try {
-			for (const item of queue) {
-				if (item.status !== 'ready') continue;
+			// Files added while a run is going join it.
+			for (;;) {
+				const item = queue.find((entry) => entry.status === 'ready' && !attempted.has(entry.id));
+				if (!item) break;
+				attempted.add(item.id);
 				const result = await uploadOne(item);
 				if (result) completed.push(result);
 			}
@@ -256,7 +305,7 @@
 		currentController = new AbortController();
 		try {
 			let uploadFile = item.preparedFile ?? item.file;
-			if (!item.preparedFile && isVideoFile(item.file)) {
+			if (!item.preparedFile && isVideoFile(item.file) && videoConstraints.length > 0) {
 				const edited = await requestVideoEdit(item.file);
 				if (!edited) {
 					updateItem(item.id, {
@@ -449,12 +498,13 @@
 		<button
 			type="button"
 			class={[
-				'group flex min-h-52 w-full flex-col items-center justify-center rounded-2xl border border-dashed px-5 py-8 text-center transition-[border-color,background-color,transform] duration-200 focus-visible:ring-2 focus-visible:ring-ring',
+				'group flex w-full items-center justify-center rounded-2xl border border-dashed text-center transition-[border-color,background-color,transform] duration-200 focus-visible:ring-2 focus-visible:ring-ring',
+				queue.length > 0 ? 'min-h-16 gap-3 px-4 py-3' : 'min-h-52 flex-col px-5 py-8',
 				dragging
 					? 'scale-[1.005] border-primary bg-primary/7'
 					: 'border-border/80 bg-background shadow-sm hover:border-primary/45 hover:bg-primary/[0.025]'
 			]}
-			disabled={busy || queue.length >= maxFiles}
+			disabled={queue.length >= maxFiles}
 			onclick={() => fileInput?.click()}
 			ondragenter={(event) => {
 				event.preventDefault();
@@ -464,18 +514,22 @@
 			ondragleave={() => (dragging = false)}
 			ondrop={handleDrop}
 		>
-			<span
-				class="mb-4 flex size-14 items-center justify-center rounded-2xl bg-primary/8 ring-1 ring-primary/15 transition-transform duration-200 group-hover:-translate-y-0.5"
-			>
-				<ThemeIcon role="upload" class="size-6 text-primary" />
-			</span>
-			<span class="text-base font-semibold">{m.media_upload_drop_title()}</span>
-			<span class="mt-1.5 max-w-md text-sm leading-6 text-muted-foreground">
-				{m.media_upload_drop_body()}
-			</span>
-			<span class="mt-4 rounded-full bg-muted/60 px-3 py-1 text-xs text-muted-foreground">
-				{uploadLimits}
-			</span>
+			{#if queue.length > 0}
+				<ThemeIcon role="add" class="size-4 text-primary" />
+				<span class="text-sm font-medium">{m.media_upload_add_more()}</span>
+			{:else}
+				<span
+					class="mb-4 flex size-14 items-center justify-center rounded-2xl bg-primary/8 ring-1 ring-primary/15 transition-transform duration-200 group-hover:-translate-y-0.5"
+				>
+					<ThemeIcon role="upload" class="size-6 text-primary" />
+				</span>
+				<span class="text-base font-semibold"
+					>{maxFiles === 1 ? m.media_upload_drop_title_one() : m.media_upload_drop_title()}</span
+				>
+				<span class="mt-4 rounded-full bg-muted/60 px-3 py-1 text-xs text-muted-foreground">
+					{uploadLimits}
+				</span>
+			{/if}
 		</button>
 		<Input
 			bind:ref={fileInput}
@@ -542,11 +596,9 @@
 							</div>
 							<div class="min-w-0">
 								<div class="flex min-w-0 items-center gap-2">
-									<p class="truncate text-sm font-medium" title={item.file.name}>
-										{item.file.name}
-									</p>
-									<span class="shrink-0 font-mono text-xs text-muted-foreground">
-										{formatBytes(item.file.size)}
+									<TruncatedText as="p" text={item.file.name} class="text-sm font-medium" />
+									<span class="shrink-0 text-xs text-muted-foreground tabular-nums">
+										<bdi>{formatBytes(item.file.size)}</bdi>
 									</span>
 								</div>
 								{#if item.error}
@@ -577,14 +629,19 @@
 							</div>
 							<div class="flex items-center">
 								{#if item.status === 'uploading'}
-									<Button
-										variant="ghost"
-										size="icon-sm"
-										onclick={cancelCurrent}
-										aria-label={m.video_upload_cancel()}
-									>
-										<ThemeIcon role="close" />
-									</Button>
+									<Tip label={m.video_upload_cancel()}>
+										{#snippet trigger(tipProps)}
+											<Button
+												{...tipProps}
+												variant="ghost"
+												size="icon-sm"
+												onclick={cancelCurrent}
+												aria-label={m.video_upload_cancel()}
+											>
+												<ThemeIcon role="close" />
+											</Button>
+										{/snippet}
+									</Tip>
 								{:else if item.status === 'success'}
 									<span
 										class="flex size-8 items-center justify-center text-success-foreground"
@@ -594,24 +651,34 @@
 										<ProtectedIcon icon="success" class="size-4" />
 									</span>
 								{:else if item.status === 'error' && !validateFile(item.file)}
-									<Button
-										variant="ghost"
-										size="icon-sm"
-										onclick={() => retryItem(item.id)}
-										aria-label={m.common_retry()}
-									>
-										<ThemeIcon role="refresh" />
-									</Button>
+									<Tip label={m.common_retry()}>
+										{#snippet trigger(tipProps)}
+											<Button
+												{...tipProps}
+												variant="ghost"
+												size="icon-sm"
+												onclick={() => retryItem(item.id)}
+												aria-label={m.common_retry()}
+											>
+												<ThemeIcon role="refresh" />
+											</Button>
+										{/snippet}
+									</Tip>
 								{/if}
 								{#if item.status !== 'uploading'}
-									<Button
-										variant="ghost"
-										size="icon-sm"
-										onclick={() => removeItem(item.id)}
-										aria-label={m.media_upload_remove({ name: item.file.name })}
-									>
-										<ThemeIcon role="delete" />
-									</Button>
+									<Tip label={m.common_remove()}>
+										{#snippet trigger(tipProps)}
+											<Button
+												{...tipProps}
+												variant="ghost"
+												size="icon-sm"
+												onclick={() => removeItem(item.id)}
+												aria-label={m.media_upload_remove({ name: item.file.name })}
+											>
+												<ThemeIcon role="delete" />
+											</Button>
+										{/snippet}
+									</Tip>
 								{/if}
 							</div>
 						</li>
@@ -620,24 +687,18 @@
 			</div>
 		{/if}
 
-		{#if queue.length > 0}
-			<div class="flex flex-wrap items-center justify-between gap-3">
-				<p class="text-xs text-muted-foreground">
-					{m.media_upload_paste_hint()}
-				</p>
-				<Button onclick={uploadReady} disabled={busy || readyCount === 0 || !workspaceId}>
-					{#if busy}<ProtectedIcon icon="loading" class="animate-spin" />{:else}<ThemeIcon
-							role="upload"
-						/>{/if}
+		{#if readyCount > 0 && !busy}
+			<div class="sticky bottom-0 flex flex-wrap items-center justify-end gap-3 bg-background py-2">
+				<Button onclick={uploadReady} disabled={readyCount === 0 || !workspaceId}>
+					{#if busy}<ProtectedIcon
+							icon="loading"
+							class="size-4 animate-spin motion-reduce:animate-none"
+						/>{:else}<ThemeIcon role="upload" />{/if}
 					{readyCount === 1
 						? m.media_upload_one_file_action()
 						: m.media_upload_files_action({ count: readyCount })}
 				</Button>
 			</div>
-		{:else}
-			<p class="text-center text-xs text-muted-foreground">
-				{m.media_upload_paste_hint()}
-			</p>
 		{/if}
 	</div>
 {:else if mode === 'camera'}
@@ -645,7 +706,7 @@
 		<CameraCapture onCapture={capturePhoto} />
 		{#if busy}
 			<p class="mt-3 flex items-center gap-2 text-sm text-muted-foreground" role="status">
-				<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+				<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
 				{m.media_uploading()}
 			</p>
 		{/if}
