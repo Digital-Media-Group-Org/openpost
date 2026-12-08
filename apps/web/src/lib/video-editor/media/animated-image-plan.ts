@@ -6,25 +6,7 @@
  * geometry), retargeted to OpenPost's TimelineItem model.
  */
 
-import type { MediaMetadata } from './types';
-
-export type AnimatedImageFormat = 'gif' | 'webp';
-
-export function animatedImageFormat(media: {
-	mimeType: string;
-	fileName: string;
-}): AnimatedImageFormat | null {
-	const mime = media.mimeType.toLowerCase();
-	if (mime === 'image/gif') return 'gif';
-	if (mime === 'image/webp') return 'webp';
-	if (mime !== '' && mime !== 'application/octet-stream' && mime !== 'binary/octet-stream') {
-		return null;
-	}
-	const name = media.fileName.toLowerCase();
-	if (name.endsWith('.gif')) return 'gif';
-	if (name.endsWith('.webp')) return 'webp';
-	return null;
-}
+import type { MediaMetadata } from '@openpost/editor-shared/media';
 
 /** True for image-pool media that carries a real multi-frame animation. */
 export function isAnimatedImageMedia(
@@ -45,23 +27,6 @@ export function computeCumulativeDelays(durationsMs: readonly number[]): number[
 		cumulative.push(sum);
 	}
 	return cumulative;
-}
-
-/**
- * The frame covering `timeMs` in a forward loop over the total animation
- * duration. Binary search on cumulative delays; time normalizes into
- * [0, total).
- */
-export function animatedFrameIndexAtTime(
-	cumulativeDelaysMs: readonly number[],
-	totalDurationMs: number,
-	timeMs: number
-): number {
-	const frameCount = cumulativeDelaysMs.length - 1;
-	if (frameCount <= 0) return 0;
-	const normalized =
-		totalDurationMs > 0 ? ((timeMs % totalDurationMs) + totalDurationMs) % totalDurationMs : 0;
-	return lastIndexAtOrBefore(cumulativeDelaysMs, normalized);
 }
 
 function lastIndexAtOrBefore(cumulativeDelaysMs: readonly number[], timeMs: number): number {
@@ -87,7 +52,7 @@ function lastIndexStrictlyBefore(cumulativeDelaysMs: readonly number[], timeMs: 
 	return low;
 }
 
-export interface AnimatedFrameLookupInput {
+interface AnimatedFrameLookupInput {
 	/** Elapsed clip milliseconds (timeline position already scaled by speed). */
 	elapsedMs: number;
 	reversed: boolean;
@@ -101,7 +66,7 @@ export interface AnimatedFrameLookupInput {
  * EXCLUSIVE end, so elapsed 0 shows the final frame and each cycle restarts on
  * the last frame instead of freezing on the first.
  */
-export function animatedFrameIndexAtElapsed(input: AnimatedFrameLookupInput): number {
+function animatedFrameIndexAtElapsed(input: AnimatedFrameLookupInput): number {
 	const { cumulativeDelaysMs, totalDurationMs } = input;
 	if (cumulativeDelaysMs.length <= 1 || !(totalDurationMs > 0)) return 0;
 	const looped = ((input.elapsedMs % totalDurationMs) + totalDurationMs) % totalDurationMs;
@@ -128,7 +93,7 @@ export interface AnimatedImageTimingInput {
 }
 
 /** Elapsed animation-clock milliseconds for a timeline frame (forward loop). */
-export function animatedImageElapsedMs(input: AnimatedImageTimingInput): number {
+function animatedImageElapsedMs(input: AnimatedImageTimingInput): number {
 	if (!(input.totalDurationMs > 0)) return 0;
 	const localSeconds = (input.frame - input.fromFrame) / input.fps;
 	const sourceFps = input.sourceFps && input.sourceFps > 0 ? input.sourceFps : input.fps;
@@ -137,9 +102,6 @@ export function animatedImageElapsedMs(input: AnimatedImageTimingInput): number 
 		1000;
 	return input.reversed ? elapsedMs : elapsedMs % input.totalDurationMs;
 }
-
-/** @deprecated Use animatedImageElapsedMs. Kept for tests that still import the old name. */
-export const animatedImageTimeMs = animatedImageElapsedMs;
 
 /** The decoded frame index a timeline frame must show for one clip. */
 export function animatedFrameIndexForItem(

@@ -1,19 +1,18 @@
 package billing
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
+
+	"github.com/openpost/backend/internal/textutil"
 
 	"github.com/PaddleHQ/paddle-go-sdk/v5"
+	"github.com/openpost/backend/internal/discordwebhook"
 	"github.com/openpost/backend/internal/models"
 )
 
@@ -90,7 +89,7 @@ func newBillingDiscordNotifier(webhookURL string) (*billingDiscordNotifier, erro
 	if webhookURL == "" {
 		return nil, nil
 	}
-	return &billingDiscordNotifier{webhookURL: webhookURL, client: &http.Client{Timeout: 8 * time.Second}}, nil
+	return &billingDiscordNotifier{webhookURL: webhookURL, client: discordwebhook.NewClient()}, nil
 }
 
 func validateBillingDiscordWebhookURL(rawURL string) error {
@@ -112,25 +111,7 @@ func validateBillingDiscordWebhookURL(rawURL string) error {
 }
 
 func (n *billingDiscordNotifier) send(ctx context.Context, payload discordWebhookPayload) error {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("encoding billing Discord notification: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.webhookURL, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("creating billing Discord notification request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := n.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("sending billing Discord notification: %w", err)
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("billing Discord notification returned HTTP %d", resp.StatusCode)
-	}
-	return nil
+	return discordwebhook.Send(ctx, n.client, n.webhookURL, payload)
 }
 
 func (s *Service) notifyPaddleEvent(ctx context.Context, event paddleEvent, customer *paddle.Customer, subscription *paddle.Subscription, transaction *paddle.Transaction) error {
@@ -184,18 +165,18 @@ func newPaddleBillingNotification(event paddleEvent, customer *paddle.Customer, 
 		notification.name = customerName(customer.Name)
 	}
 	if subscription != nil {
-		notification.customerID = firstNonEmpty(notification.customerID, subscription.CustomerID)
+		notification.customerID = textutil.FirstNonEmpty(notification.customerID, subscription.CustomerID)
 		notification.subscriptionID = strings.TrimSpace(subscription.ID)
 		notification.status = strings.TrimSpace(string(subscription.Status))
 	}
 	if transaction != nil {
-		notification.customerID = firstNonEmpty(notification.customerID, pointerString(transaction.CustomerID), transaction.Customer.ID)
+		notification.customerID = textutil.FirstNonEmpty(notification.customerID, pointerString(transaction.CustomerID), transaction.Customer.ID)
 		notification.transactionID = strings.TrimSpace(transaction.ID)
-		notification.status = firstNonEmpty(string(transaction.Status), notification.status)
+		notification.status = textutil.FirstNonEmpty(string(transaction.Status), notification.status)
 		notification.amount = formatPaddleAmount(transaction.Details.Totals.Total, transaction.CurrencyCode)
-		notification.email = firstNonEmpty(notification.email, transaction.Customer.Email)
-		notification.name = firstNonEmpty(notification.name, customerName(transaction.Customer.Name))
-		notification.subscriptionID = firstNonEmpty(notification.subscriptionID, pointerString(transaction.SubscriptionID))
+		notification.email = textutil.FirstNonEmpty(notification.email, transaction.Customer.Email)
+		notification.name = textutil.FirstNonEmpty(notification.name, customerName(transaction.Customer.Name))
+		notification.subscriptionID = textutil.FirstNonEmpty(notification.subscriptionID, pointerString(transaction.SubscriptionID))
 	}
 	return notification
 }
@@ -206,14 +187,14 @@ func (s *Service) applyBillingNotificationUser(ctx context.Context, notification
 		return err
 	}
 	notification.checkout, notification.organization, notification.user = attempt, organization, user
-	notification.email = firstNonEmpty(notification.email, s.billingCustomerEmail(ctx, notification.customerID))
+	notification.email = textutil.FirstNonEmpty(notification.email, s.billingCustomerEmail(ctx, notification.customerID))
 	if user != nil {
-		notification.email = firstNonEmpty(user.Email, notification.email)
-		notification.name = firstNonEmpty(user.DisplayName, user.Username, notification.name)
+		notification.email = textutil.FirstNonEmpty(user.Email, notification.email)
+		notification.name = textutil.FirstNonEmpty(user.DisplayName, user.Username, notification.name)
 		notification.avatarURL = s.publicAvatarURL(user.AvatarURL)
 	}
-	notification.email = firstNonEmpty(notification.email, "Unavailable")
-	notification.name = firstNonEmpty(notification.name, "Unavailable")
+	notification.email = textutil.FirstNonEmpty(notification.email, "Unavailable")
+	notification.name = textutil.FirstNonEmpty(notification.name, "Unavailable")
 	return nil
 }
 
@@ -232,9 +213,9 @@ func (s *Service) resolveBillingNotificationPlan(notification *paddleBillingNoti
 		}
 	}
 	if plan, ok := s.paddle.Plans[planID]; ok {
-		notification.planName = firstNonEmpty(plan.Name, planID)
+		notification.planName = textutil.FirstNonEmpty(plan.Name, planID)
 	} else {
-		notification.planName = firstNonEmpty(planID, "Unavailable")
+		notification.planName = textutil.FirstNonEmpty(planID, "Unavailable")
 	}
 }
 
@@ -356,7 +337,7 @@ func (s *Service) loadBillingUser(ctx context.Context, userID string) (*models.U
 
 func (s *Service) loadBillingUserByEmail(ctx context.Context, email string) (*models.User, error) {
 	var user models.User
-	err := s.db.NewSelect().Model(&user).Where("LOWER(email) = LOWER(?)", strings.TrimSpace(email)).Scan(ctx)
+	err := s.db.NewSelect().Model(&user).Where("email = ?", strings.TrimSpace(email)).Scan(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -425,7 +406,7 @@ func formatPaddleAmount(raw string, currency paddle.CurrencyCode) string {
 		return ""
 	}
 	if !allDigitsWithOptionalSign(raw) {
-		return firstNonEmpty(code+" "+raw, raw)
+		return textutil.FirstNonEmpty(code+" "+raw, raw)
 	}
 	digits := 2
 	switch code {
@@ -477,13 +458,4 @@ func pointerString(value *string) string {
 		return ""
 	}
 	return strings.TrimSpace(*value)
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }

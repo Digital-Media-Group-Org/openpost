@@ -1,19 +1,20 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Slider } from '$lib/components/ui/slider';
-	import CameraCapture from '$lib/components/camera-capture.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import { applyAPIRequestHeaders } from '$lib/api/client';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Tabs from '#lib/components/ui/tabs/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Slider } from '#lib/components/ui/slider/index.ts';
+	import CameraCapture from '#lib/components/camera-capture.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import { applyAPIRequestHeaders } from '#lib/api/client.ts';
 	import {
 		parseAvatarUploadErrorDetail,
 		parseAvatarUploadResponse
-	} from '$lib/avatar-upload-response';
-	import { formatBytes } from '$lib/video/constraints';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { m } from '$lib/paraglide/messages';
+	} from '#lib/avatar-upload-response.ts';
+	import { formatBytes } from '#lib/video/constraints.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
 
 	let {
 		open = $bindable(false),
@@ -229,33 +230,30 @@
 
 <Dialog.Root bind:open onOpenChange={handleOpenChange}>
 	<Dialog.Content
-		class="top-0 left-0 flex h-dvh max-h-dvh max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none p-0 sm:top-1/2 sm:left-1/2 sm:h-auto sm:max-h-[min(760px,calc(100dvh-2rem))] sm:max-w-2xl sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-xl"
+		mobileLayout="fullscreen"
+		class="flex flex-col gap-0 overflow-hidden p-0 sm:max-h-[min(760px,calc(100dvh-2rem))] sm:max-w-2xl"
 	>
-		<Dialog.Header class="border-b px-5 py-4 pr-14">
+		<Dialog.Header class="border-b px-5 py-4 pe-14">
 			<Dialog.Title>{m.avatar_upload_title()}</Dialog.Title>
 			<Dialog.Description>{m.avatar_upload_description()}</Dialog.Description>
 		</Dialog.Header>
 
-		<div class="flex gap-1 border-b px-4 py-2">
-			<Button
-				variant={mode === 'device' ? 'secondary' : 'ghost'}
-				size="sm"
-				class="min-h-11 sm:min-h-9"
-				onclick={() => (mode = 'device')}
-			>
-				<ThemeIcon role="upload" />
-				{m.media_upload_device()}
-			</Button>
-			<Button
-				variant={mode === 'camera' ? 'secondary' : 'ghost'}
-				size="sm"
-				class="min-h-11 sm:min-h-9"
-				onclick={() => (mode = 'camera')}
-			>
-				<ThemeIcon role="camera" />
-				{m.media_camera()}
-			</Button>
-		</div>
+		<Tabs.Root
+			value={mode}
+			onValueChange={(next) => (mode = next as typeof mode)}
+			class="border-b px-4 py-2"
+		>
+			<Tabs.List class="w-full">
+				<Tabs.Trigger value="device">
+					<ThemeIcon role="upload" />
+					{m.media_upload_device()}
+				</Tabs.Trigger>
+				<Tabs.Trigger value="camera">
+					<ThemeIcon role="camera" />
+					{m.media_camera()}
+				</Tabs.Trigger>
+			</Tabs.List>
+		</Tabs.Root>
 
 		<div class="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
 			{#if mode === 'camera'}
@@ -309,10 +307,6 @@
 									ariaLabel={m.avatar_upload_vertical()}
 								/>
 							</label>
-						{:else}
-							<p class="text-xs text-muted-foreground">
-								{m.avatar_upload_gif_preserved()}
-							</p>
 						{/if}
 						<Button variant="outline" onclick={() => fileInput?.click()} disabled={uploading}>
 							<ThemeIcon role="image" />
@@ -372,9 +366,10 @@
 				>{m.common_cancel()}</Button
 			>
 			<Button onclick={upload} disabled={!file || uploading}>
-				{#if uploading}<ProtectedIcon icon="loading" class="animate-spin" />{:else}<ThemeIcon
-						role="upload"
-					/>{/if}
+				{#if uploading}<ProtectedIcon
+						icon="loading"
+						class="animate-spin motion-reduce:animate-none"
+					/>{:else}<ThemeIcon role="upload" />{/if}
 				{m.avatar_upload_action()}
 			</Button>
 		</Dialog.Footer>

@@ -73,6 +73,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/accounts/devnull/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Connect a dev/null account using an SSH private key */
+        post: operations["devnull-login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/accounts/discord/webhook": {
         parameters: {
             query?: never;
@@ -280,6 +297,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/accounts/x/messaging/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Complete X messaging authorization as the initiating user */
+        post: operations["complete-x-messaging"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/accounts/x/messaging/subscriptions/{subscription_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Stop a known X messaging subscription */
+        delete: operations["stop-x-messaging-subscription"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/accounts/{account_id}": {
         parameters: {
             query?: never;
@@ -327,6 +378,74 @@ export interface paths {
         post?: never;
         /** Revoke a provider grant and disconnect every destination that uses it */
         delete: operations["revoke-account-grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/accounts/{account_id}/mentions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Find native mention targets for one destination */
+        get: operations["lookup-account-mentions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/accounts/{account_id}/messaging/x": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect supplemental X legacy messaging authorization */
+        get: operations["get-x-messaging-readiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/accounts/{account_id}/messaging/x/authorize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Authorize supplemental X messaging without changing publishing */
+        post: operations["authorize-x-messaging"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/accounts/{account_id}/messaging/x/subscriptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Explicitly activate an expiring X legacy DM subscription */
+        post: operations["subscribe-x-messaging"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -768,6 +887,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/analytics/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export stored analytics as CSV, Excel, or JSON
+         * @description Exports the same stored measurements shown in Analytics. Missing provider metrics stay empty instead of becoming zero.
+         */
+        get: operations["export-analytics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/analytics/refresh": {
         parameters: {
             query?: never;
@@ -835,6 +974,74 @@ export interface paths {
         post?: never;
         /** Revoke an API token */
         delete: operations["revoke-api-token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app-branding/{workspace_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get effective app branding and inheritance */
+        get: operations["get-app-branding"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app-branding/{workspace_id}/images/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read an authorized app branding image */
+        get: operations["get-app-branding-image"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app-branding/{workspace_id}/organization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set organization app branding and workspace policy */
+        put: operations["update-organization-app-branding"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app-branding/{workspace_id}/workspace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set workspace app branding or restore inheritance */
+        put: operations["update-workspace-app-branding"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2078,7 +2285,8 @@ export interface paths {
         };
         /**
          * Get maintainer diagnostics reporting settings
-         * @description Whether this instance sends privacy-limited diagnostic reports to OpenPost. No receiver URL, token, or installation identifier is exposed.
+         * @deprecated
+         * @description Deprecated: read GET /diagnostics/public-config, which returns the same switch without authentication. Whether this instance sends privacy-limited diagnostic reports to OpenPost. No receiver URL, token, or installation identifier is exposed.
          */
         get: operations["get-diagnostics-config"];
         put?: never;
@@ -2446,6 +2654,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/engagement/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mark all matching engagement read across every page */
+        post: operations["mark-engagement-read"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/engagement/refresh": {
         parameters: {
             query?: never;
@@ -2474,6 +2699,57 @@ export interface paths {
         put?: never;
         /** Mark engagement read or archived */
         post: operations["set-engagement-state"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/engagement/{id}/automation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect automatic replies for a comment */
+        get: operations["list-engagement-automation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/engagement/{id}/automation/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Take over a comment and stop pending automatic replies */
+        post: operations["stop-engagement-automation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/engagement/{item_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a stored comment and its known parent chain */
+        get: operations["get-engagement-item"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3106,6 +3382,109 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/image-generations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the current user's image generation history */
+        get: operations["list-image-generations"];
+        put?: never;
+        /** Generate, edit or fill an image for review */
+        post: operations["create-image-generation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/image-generations/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read signed-in image generation capabilities */
+        get: operations["image-generation-config"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/image-generations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a saved image generation request */
+        get: operations["get-image-generation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/inbox/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Keep an inbox view fresh while it is open */
+        post: operations["inbox-activity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/inbox/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Wait for stored inbox changes */
+        get: operations["inbox-changes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/inbox/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Workspace unread conversation and comment counts */
+        get: operations["inbox-summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/jobs": {
         parameters: {
             query?: never;
@@ -3132,6 +3511,26 @@ export interface paths {
         };
         /** Get a background job */
         get: operations["get-job"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/link-previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read link card metadata for a URL
+         * @description Returns Open Graph metadata for a post link card. An unreachable page returns only the URL.
+         */
+        get: operations["get-link-preview"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3384,6 +3783,40 @@ export interface paths {
         patch: operations["update-media-favorite"];
         trace?: never;
     };
+    "/media/{id}/optimize-image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a smaller lossless image copy while retaining the original */
+        post: operations["optimize-media-image"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/media/{id}/prepare-image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a ready image copy fitted to a connected destination */
+        post: operations["prepare-media-image"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/media/{id}/restore": {
         parameters: {
             query?: never;
@@ -3568,6 +4001,40 @@ export interface paths {
         get: operations["list-conversation-messages"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/messages/{conversation_id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Collect an older page of conversation history */
+        post: operations["collect-conversation-history"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/messages/{conversation_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry a definitely rejected message */
+        post: operations["retry-conversation-message"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4000,7 +4467,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List organization members */
+        /**
+         * List organization members
+         * @description Requires the Organization Owner or Admin role.
+         */
         get: operations["list-organization-team"];
         put?: never;
         post?: never;
@@ -4129,6 +4599,26 @@ export interface paths {
          * @description Creates canonical and destination-specific copy for review. It does not save, schedule, or publish anything.
          */
         post: operations["generate-post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/post-builder/shorten": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Shorten post text to fit a character limit
+         * @description Returns lightly edited copy that fits the limit, or truncated copy when meaning cannot be kept. It does not save anything.
+         */
+        post: operations["shorten-post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4360,6 +4850,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/publication-builds/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read whether AI post generation is available */
+        get: operations["get-publication-builder-config"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/publication-builds/{id}": {
         parameters: {
             query?: never;
@@ -4403,8 +4910,46 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Send a ready build to the composer */
+        /**
+         * Send a ready build to the composer
+         * @deprecated
+         * @description Deprecated: choose an alternative with POST /publication-builds/{id}/options/{option_id}/commit instead.
+         */
         post: operations["commit-publication-build"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publication-builds/{id}/options/{option_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save author edits to one alternative */
+        put: operations["save-publication-option"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publication-builds/{id}/options/{option_id}/commit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Choose one creative alternative and create a draft */
+        post: operations["commit-publication-option"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4422,6 +4967,40 @@ export interface paths {
         put?: never;
         /** Retry a failed publication build */
         post: operations["retry-publication-build"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publication-builds/{id}/series/{item_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Edit a series concept before generating its post */
+        put: operations["update-series-concept"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publication-builds/{id}/series/{item_id}/generate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Generate one explicitly selected series post */
+        post: operations["generate-series-post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4460,6 +5039,57 @@ export interface paths {
         put?: never;
         /** Create a publication */
         post: operations["create-publication"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publications/batch-schedule/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Schedule selected dates with independently replayable post receipts */
+        post: operations["confirm-batch-schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publications/batch-schedule/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview exact dates for selected drafts without queuing them */
+        post: operations["preview-batch-schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publications/preview-text-card": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview text as publishing images */
+        post: operations["preview-text-card"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4631,6 +5261,41 @@ export interface paths {
          * @description Queues one publication job. Destinations that already succeeded and failures that require editing or reconnection are left unchanged.
          */
         post: operations["retry-failed-publication-renditions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publications/{id}/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the last 50 review requests and submitted versions */
+        get: operations["list-publication-reviews"];
+        put?: never;
+        /** Send this version to a client for required approval */
+        post: operations["request-publication-review"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publications/{id}/reviews/{review_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Approve a submitted version or request changes */
+        put: operations["decide-publication-review"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4871,8 +5536,25 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Save the editable recipe for a screenshot export */
+        /** Export a screenshot template design */
         post: operations["save-screenshot-template-export"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/screenshot-templates/previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview a screenshot template with the publishing renderer */
+        post: operations["preview-screenshot-template"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5351,6 +6033,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/video-project-summaries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Cloud Video Project summaries
+         * @description Project metadata for browsing, without the authored editing documents. Load a project by ID when opening it.
+         */
+        get: operations["list-video-project-summaries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/video-projects": {
         parameters: {
             query?: never;
@@ -5736,6 +6438,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workflow-run-summaries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the latest 50 workflow runs without source data or step payloads */
+        get: operations["list-workflow-run-summaries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workflow-runs": {
         parameters: {
             query?: never;
@@ -5798,6 +6517,23 @@ export interface paths {
         put?: never;
         /** Cancel remaining steps; an action already dispatched may finish */
         post: operations["cancel-workflow-run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workflow-runs/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry a finished workflow run from its failed step */
+        post: operations["retry-workflow-run"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5909,6 +6645,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workflows/{id}/stop-replies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop new runs and pending automatic replies */
+        post: operations["stop-workflow-replies"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workflows/{id}/test-node": {
         parameters: {
             query?: never;
@@ -5937,6 +6690,26 @@ export interface paths {
         put?: never;
         /** Accept a workspace invitation */
         post: operations["accept-workspace-invitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspace-invitations/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview a workspace invitation
+         * @description Names the workspace, the inviter, and the invited email for the holder of an invitation link, before they sign in or create an account.
+         */
+        get: operations["preview-workspace-invitation"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -6194,6 +6967,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workspaces/{workspace_id}/mentions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List reusable Workspace mentions */
+        get: operations["list-saved-mentions"];
+        put?: never;
+        /** Save a reusable Workspace mention */
+        post: operations["save-saved-mention"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/mentions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a saved mention without changing existing posts */
+        delete: operations["delete-saved-mention"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -6229,7 +7037,7 @@ export interface components {
         APITokenResponse: {
             /** @description Creation time */
             created_at: string;
-            /** @description Token expiry time */
+            /** @description Token expiry time. Omitted when the token never expires. */
             expires_at?: string;
             /** @description API token ID */
             id: string;
@@ -6285,6 +7093,8 @@ export interface components {
             accepted: boolean;
             role: string;
             workspace_id: string;
+            /** @description Name of the joined workspace */
+            workspace_name: string;
         };
         AccountConnectionResponse: {
             /**
@@ -6508,6 +7318,23 @@ export interface components {
             status: string;
             username: string;
         };
+        AccountPerformance: {
+            account_id: string;
+            avatar_url?: string;
+            engagement: components["schemas"]["MetricSummary"];
+            /** Format: int64 */
+            follower_delta?: number;
+            /** Format: int64 */
+            followers?: number;
+            platform: string;
+            /** Format: int64 */
+            publication_count: number;
+            /** Format: int64 */
+            published: number;
+            status: string;
+            username: string;
+            visibility: components["schemas"]["MetricSummary"];
+        };
         AccountReauthenticationInputBody: {
             /**
              * Format: uri
@@ -6535,6 +7362,8 @@ export interface components {
             account_kind?: string;
             /** @description Account username */
             account_username: string;
+            /** @description Internal account label. Does not change the provider identity. */
+            alias?: string;
             /**
              * Format: date-time
              * @description When account-specific publishing limits were last verified
@@ -6596,6 +7425,8 @@ export interface components {
             account_kind?: string;
             /** @description Account username */
             account_username: string;
+            /** @description Internal account label. Does not change the provider identity. */
+            alias?: string;
             /**
              * Format: date-time
              * @description When account-specific publishing limits were last verified
@@ -6813,6 +7644,8 @@ export interface components {
             name: string;
             /** Format: int64 */
             random_delay_minutes: number;
+            /** @description Whether every post needs an assigned client's approval of its current version before it can be scheduled or published */
+            require_client_review: boolean;
             /** Format: int64 */
             slot_end_hour: number;
             /** Format: int64 */
@@ -6823,6 +7656,63 @@ export interface components {
             /** Format: int64 */
             week_start: number;
         } | null;
+        AppBrandingImage: {
+            id: string;
+            url?: string;
+        };
+        AppBrandingImageInput: {
+            /** @description PNG, JPEG or WebP, at most 1 MiB; normalized to PNG */
+            content_base64?: string;
+            /** @description Retain an image from this profile or copy the current organization image */
+            id?: string;
+        };
+        AppBrandingProfile: {
+            dark_logo?: components["schemas"]["AppBrandingImage"];
+            dark_wordmark?: components["schemas"]["AppBrandingImage"];
+            display_name: string;
+            logo?: components["schemas"]["AppBrandingImage"];
+            wordmark?: components["schemas"]["AppBrandingImage"];
+        };
+        AppBrandingProfileInput: {
+            dark_logo?: components["schemas"]["AppBrandingImageInput"];
+            dark_wordmark?: components["schemas"]["AppBrandingImageInput"];
+            display_name: string;
+            logo?: components["schemas"]["AppBrandingImageInput"];
+            wordmark?: components["schemas"]["AppBrandingImageInput"];
+        };
+        AppBrandingSettings: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AppBrandingSettings.json
+             */
+            readonly $schema?: string;
+            allow_workspace_override: boolean;
+            can_manage_organization: boolean;
+            can_manage_workspace: boolean;
+            effective: components["schemas"]["AppBrandingProfile"];
+            organization_default: components["schemas"]["AppBrandingProfile"];
+            organization_id: string;
+            /** Format: int64 */
+            organization_revision: number;
+            workspace_id: string;
+            workspace_override?: components["schemas"]["AppBrandingProfile"];
+            /** Format: int64 */
+            workspace_revision: number;
+        };
+        AppBrandingUpdate: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AppBrandingUpdate.json
+             */
+            readonly $schema?: string;
+            allow_workspace_override?: boolean;
+            /** Format: int64 */
+            expected_revision: number;
+            /** @description Null restores OpenPost for an organization or inheritance for a workspace */
+            profile?: components["schemas"]["AppBrandingProfileInput"];
+        };
         AppendProviderApprovalReviewInputBody: {
             /**
              * Format: uri
@@ -7004,6 +7894,8 @@ export interface components {
             terms_url?: string;
             terms_version?: string;
             waitlist_enabled: boolean;
+            /** @description Whether an organization identity provider with a verified domain exists, so sign-in can find a work account by email */
+            work_account_sign_in: boolean;
         };
         AuthOutputBody: {
             /**
@@ -7069,6 +7961,22 @@ export interface components {
             installation_id?: string;
             redirect_url: string;
         };
+        AutomationReply: {
+            body: string;
+            channel: string;
+            /** Format: date-time */
+            created_at: string;
+            id: string;
+            item_id: string;
+            job_id?: string;
+            run_id: string;
+            state: string;
+            step_id: string;
+            /** Format: date-time */
+            updated_at: string;
+            workflow_id: string;
+            workspace_id: string;
+        };
         BatchDeleteMediaInputBody: {
             /**
              * Format: uri
@@ -7105,6 +8013,63 @@ export interface components {
             ids: string[] | null;
             /** @description Workspace owning the schedule slots */
             workspace_id: string;
+        };
+        BatchScheduleConfirmInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/BatchScheduleConfirmInputBody.json
+             */
+            readonly $schema?: string;
+            batch_id: string;
+            items: components["schemas"]["BatchScheduleItem"][] | null;
+            workspace_id: string;
+        };
+        BatchScheduleItem: {
+            error?: string;
+            /** Format: int64 */
+            expected_revision: number;
+            preserved: boolean;
+            publication_id: string;
+            scheduled_at?: string;
+            title?: string;
+        };
+        BatchScheduleOutcome: {
+            error?: string;
+            publication_id: string;
+            /** @enum {string} */
+            state: "scheduled" | "failed";
+        };
+        BatchSchedulePreviewInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/BatchSchedulePreviewInputBody.json
+             */
+            readonly $schema?: string;
+            /** Format: date */
+            end_date: string;
+            /** Format: int64 */
+            hour: number;
+            /** Format: int64 */
+            interval_days: number;
+            /** Format: int64 */
+            minute: number;
+            publication_ids: string[] | null;
+            /** Format: date */
+            start_date: string;
+            use_slots: boolean;
+            workspace_id: string;
+        };
+        BatchSchedulePreviewOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/BatchSchedulePreviewOutputBody.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["BatchScheduleItem"][] | null;
+            timezone: string;
         };
         BeginEmailChangeInputBody: {
             /**
@@ -7188,7 +8153,7 @@ export interface components {
             readonly $schema?: string;
             /** @description Whether failed payment currently restricts paid-plan access */
             access_restricted: boolean;
-            /** @description Billing contact email from the latest Paddle customer snapshot */
+            /** @description Billing contact email from the latest Paddle customer snapshot, only for people who can manage billing */
             billing_contact_email?: string;
             /** @description Whether the current user may manage organization billing */
             can_manage_billing: boolean;
@@ -7326,6 +8291,7 @@ export interface components {
             result?: components["schemas"]["BuildResult"];
             /** Format: int64 */
             revision: number;
+            series_origin?: components["schemas"]["SeriesOrigin"];
             social_set_id?: string;
             state: string;
             /** Format: date-time */
@@ -7344,13 +8310,25 @@ export interface components {
             destinations: components["schemas"]["Destination"][] | null;
             direction: components["schemas"]["DirectionInput"];
             idea: string;
+            /**
+             * Format: int64
+             * @description Generate four complete alternatives; zero keeps the single-package workflow
+             * @enum {integer}
+             */
+            option_count?: 0 | 4;
+            /** Format: int64 */
+            series_count?: number;
             sources?: components["schemas"]["SourceMaterial"][] | null;
         };
         BuildResult: {
             canonical_text: string;
             destinations: components["schemas"]["DestinationPlan"][] | null;
             direction: components["schemas"]["DirectorPlan"];
+            /** @description Four complete alternatives. Choosing one is an explicit author action */
+            options?: components["schemas"]["PostOption"][] | null;
             review_flags: components["schemas"]["ReviewFlag"][] | null;
+            selected_option_id?: string;
+            series?: components["schemas"]["SeriesConcept"][] | null;
             skipped: components["schemas"]["SkippedDestination"][] | null;
             sources?: components["schemas"]["ResolvedSource"][] | null;
         };
@@ -7408,6 +8386,7 @@ export interface components {
                 [key: string]: string;
             };
             native_scheduling: boolean;
+            notices?: components["schemas"]["SettingNotice"][] | null;
             openpost_queued: boolean;
             output_profile: string;
             profile: string;
@@ -7420,6 +8399,16 @@ export interface components {
             title_required?: boolean;
             unavailable_reason?: string;
             validation_categories?: string[] | null;
+        };
+        Change: {
+            conversation_id?: string;
+            deleted?: boolean;
+            engagement_id?: string;
+            /** @enum {string} */
+            kind: "conversation" | "message" | "engagement";
+            message_id?: string;
+            /** Format: int64 */
+            revision: number;
         };
         ChangeNotificationsInputBody: {
             /**
@@ -7594,6 +8583,23 @@ export interface components {
             href: string;
             /** @description Draft Publication created from the approved build */
             publication_id: string;
+        };
+        CommitPublicationOptionInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CommitPublicationOptionInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Author-edited text and visual recipes for the chosen alternative */
+            edits?: components["schemas"]["OptionEdit"][] | null;
+            /**
+             * Format: int64
+             * @description Revision read with the selected option snapshot
+             */
+            expected_revision: number;
+            /** @description Rendered Workspace image IDs for the selected alternative */
+            media?: components["schemas"]["OptionMedia"][] | null;
         };
         CompleteAccountSelectionInputBody: {
             /**
@@ -7836,12 +8842,21 @@ export interface components {
             status: string;
             title: string;
             username: string;
+            visibility?: components["schemas"]["ContentVisibility"];
         };
         ContentReference: {
             publication_id?: string;
             rendition_id?: string;
             /** @enum {string} */
             type: "openpost";
+        };
+        ContentVisibility: {
+            /** @enum {string} */
+            basis: "post_displays" | "content_views" | "video_views";
+            /** @enum {string} */
+            metric: "views" | "impressions";
+            /** Format: int64 */
+            value: number;
         };
         Context: {
             /**
@@ -7913,11 +8928,13 @@ export interface components {
             readonly $schema?: string;
             /**
              * Format: date-time
-             * @description Expiry time. Omitted or null defaults to 90 days; the maximum lifetime is one year.
+             * @description Expiry time. Omitted or null defaults to 90 days; the maximum lifetime is one year. Use never_expires for a token without an expiry.
              */
             expires_at?: string | null;
             /** @description Required user-visible token name */
             name: string;
+            /** @description Create a token that never expires. It stays valid until it is revoked. Cannot be combined with expires_at. An organization token lifetime policy still applies. */
+            never_expires?: boolean;
             /**
              * @description Token scope. Defaults to cli:full.
              * @enum {string}
@@ -8184,7 +9201,7 @@ export interface components {
              * @description Media provenance
              * @enum {string}
              */
-            source?: "upload" | "media_copy" | "camera" | "image_editor_export" | "image_editor_edit" | "background_removal" | "video_editor_source" | "video_editor_export" | "stock_import" | "meme_generator" | "screenshot_template";
+            source?: "upload" | "media_copy" | "image_optimization" | "image_fit" | "camera" | "image_editor_export" | "image_editor_edit" | "background_removal" | "video_editor_source" | "video_editor_export" | "stock_import" | "meme_generator" | "screenshot_template" | "image_generation";
             /** @description License and creator provenance for a selected stock asset */
             stock_provenance?: components["schemas"]["StockMediaProvenance"];
             /** @description Optional tag to assign to this upload */
@@ -8366,10 +9383,21 @@ export interface components {
              * @enum {string}
              */
             destination_policy?: "recommend" | "require_all";
-            /** @description Optional outcome, audience, angle, tone, and media direction */
+            /** @description Optional writing instructions, outcome, audience, angle, tone, and media direction */
             direction?: components["schemas"]["DirectionInput"];
             /** @description Idea, note, update, or Markdown source text */
             idea?: string;
+            /**
+             * Format: int64
+             * @description Four complete creative alternatives, or the existing single package
+             * @enum {integer}
+             */
+            option_count?: 0 | 4;
+            /**
+             * Format: int64
+             * @description Plan up to three complementary posts before generating selected drafts
+             */
+            series_count?: number;
             /** @description Optional Social Set candidate snapshot */
             social_set_id?: string;
             /** @description Optional build-level Voice Profile override */
@@ -8528,7 +9556,7 @@ export interface components {
              * @description Workspace role to grant
              * @enum {string}
              */
-            role: "admin" | "editor" | "viewer";
+            role: "admin" | "editor" | "client" | "viewer";
         };
         CreateWorkspaceOutputBody: {
             /**
@@ -8543,6 +9571,7 @@ export interface components {
             organization_id: string;
         };
         DailyBreakdownItem: {
+            account_id?: string;
             key: string;
             label: string;
             platform: string;
@@ -8806,6 +9835,8 @@ export interface components {
         DestinationDecision: {
             account_id: string;
             include: boolean;
+            /** @description Optional destination-specific visual choice for a creative alternative */
+            media?: components["schemas"]["MediaPlan"];
             reason: string;
         };
         DestinationFormat: {
@@ -8841,6 +9872,25 @@ export interface components {
             preview: string;
             segments: components["schemas"]["SegmentPlan"][] | null;
             warnings: string[] | null;
+        };
+        DevNullLoginInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/DevNullLoginInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description Typed execution intent; certification_test requires an unscoped instance administrator
+             * @enum {string}
+             */
+            intent?: "production" | "certification_test";
+            /** @description OpenSSH private key whose public half is on your GitHub account (stored encrypted, used only to sign commits) */
+            private_key: string;
+            /** @description dev/null username (your GitHub username) */
+            username: string;
+            /** @description Workspace ID */
+            workspace_id: string;
         };
         Diagnostics: {
             browser: string;
@@ -8891,12 +9941,17 @@ export interface components {
             attachments_json: string;
             author_remote_id: string;
             body: string;
+            client_operation_id?: string;
             conversation_id: string;
             /** Format: date-time */
             created_at: string;
+            /** Format: date-time */
+            deleted_at?: string;
             direction: string;
             error_message: string;
             id: string;
+            /** Format: date-time */
+            provider_read_at?: string;
             /** Format: date-time */
             remote_created_at: string;
             remote_message_id: string;
@@ -8908,6 +9963,8 @@ export interface components {
         DirectionInput: {
             angle?: string;
             audience?: string;
+            /** @description Author's writing requirements, kept separate from source evidence and the short outcome */
+            instructions?: string;
             media_preference?: string;
             outcome?: string;
             tone_adjustment?: string;
@@ -9039,6 +10096,11 @@ export interface components {
             /** @enum {string} */
             editor_kind: "video" | "image";
             project_id: string;
+            project_name?: string;
+            revision?: string;
+            /** @enum {string} */
+            storage?: "local" | "cloud";
+            tab_id?: string;
             workspace_id: string;
         };
         EditorAgentRegisterOutputBody: {
@@ -9061,6 +10123,7 @@ export interface components {
             epoch: string;
             error: unknown;
             result: unknown;
+            state?: components["schemas"]["StateStruct"];
         };
         EditorAssistantInputBody: {
             /**
@@ -9125,10 +10188,12 @@ export interface components {
             /** Format: int64 */
             input_tokens: number | null;
             model: string;
+            operation: string;
             organization_id: string;
             /** Format: int64 */
             output_tokens: number | null;
             project_id: string;
+            provider: string;
             provider_request_id: string;
             requested_model: string;
             run_id: string;
@@ -9276,9 +10341,19 @@ export interface components {
              */
             readonly $schema?: string;
             /** @enum {string} */
-            action: "reply" | "hide" | "delete" | "like" | "unlike";
+            action: "reply" | "delete_reply" | "hide" | "delete" | "like" | "unlike";
+            client_operation_id?: string;
             message?: string;
             workspace_id: string;
+        };
+        EngagementActionOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/EngagementActionOutputBody.json
+             */
+            readonly $schema?: string;
+            job_id: string;
         };
         EngagementAttachment: {
             alt_text?: string;
@@ -9287,6 +10362,16 @@ export interface components {
             thumbnail?: string;
             type: string;
             url: string;
+        };
+        EngagementDetail: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/EngagementDetail.json
+             */
+            readonly $schema?: string;
+            item: components["schemas"]["EngagementItem"];
+            parents: components["schemas"]["EngagementItem"][] | null;
         };
         EngagementItem: {
             account_username?: string;
@@ -9297,8 +10382,13 @@ export interface components {
             author_handle: string;
             author_name: string;
             author_remote_id: string;
+            automation_run_id?: string;
+            automation_state?: string;
+            /** Format: date-time */
+            automation_stopped_at?: string;
             body: string;
             can_delete: boolean;
+            can_delete_reply?: boolean;
             can_hide: boolean;
             can_like: boolean;
             can_reply: boolean;
@@ -9313,6 +10403,7 @@ export interface components {
             hidden: boolean;
             id: string;
             is_ours: boolean;
+            kind?: string;
             /** Format: date-time */
             last_seen_at: string;
             liked: boolean;
@@ -9327,8 +10418,13 @@ export interface components {
             /** Format: date-time */
             remote_created_at?: string;
             remote_id: string;
-            rendition_id: string;
+            rendition_id?: string;
+            /** Format: date-time */
+            replied_at?: string;
+            reply_job_id?: string;
+            reply_operation_state?: string;
             social_account_id: string;
+            subject?: components["schemas"]["EngagementSubject"];
             /** Format: date-time */
             updated_at: string;
             workspace_id: string;
@@ -9346,9 +10442,19 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
+        EngagementSubject: {
+            kind: string;
+            parent?: components["schemas"]["PostReference"];
+            remote_id: string;
+            review?: components["schemas"]["ReviewContext"];
+            root?: components["schemas"]["PostReference"];
+            url?: string;
+            visibility?: string;
+        };
         EngagementSyncState: {
             error_code: string;
             error_message: string;
+            feed?: string;
             id: string;
             /** Format: date-time */
             last_success_at?: string;
@@ -9374,6 +10480,11 @@ export interface components {
              * @example https://example.com/api/v1/schemas/ErrorModel.json
              */
             readonly $schema?: string;
+            /**
+             * @description A stable, machine-readable error code. Clients branch on this value rather than on detail text.
+             * @example not_found
+             */
+            code: string;
             /**
              * @description A human-readable explanation specific to this occurrence of the problem.
              * @example Property foo is required but is missing.
@@ -9847,6 +10958,8 @@ export interface components {
              * @description Storage limit, or zero when no fixed limit is exposed
              */
             limit_bytes: number;
+            /** @description Per-kind upload ceilings matching the enforced admission limits */
+            upload_limits: components["schemas"]["MediaUploadLimits"];
             /**
              * Format: int64
              * @description Quota-counted media bytes
@@ -9898,6 +11011,8 @@ export interface components {
             name: string;
             /** Format: int64 */
             random_delay_minutes: number;
+            /** @description Whether every post needs an assigned client's approval of its current version before it can be scheduled or published */
+            require_client_review: boolean;
             /** Format: int64 */
             slot_end_hour: number;
             /** Format: int64 */
@@ -9972,6 +11087,19 @@ export interface components {
             /** Format: date-time */
             verified_at?: string;
         };
+        ImageEditorAnimation: {
+            frames: components["schemas"]["ImageEditorAnimationFrame"][] | null;
+            /** Format: int64 */
+            repeat: number;
+            /** Format: int64 */
+            source_frame_count: number;
+        };
+        ImageEditorAnimationFrame: {
+            /** Format: int64 */
+            duration_ms: number;
+            /** Format: int64 */
+            source_index: number;
+        };
         ImageEditorBrandColor: {
             id: string;
             name: string;
@@ -10004,12 +11132,18 @@ export interface components {
             exists: boolean;
             fonts: components["schemas"]["ImageEditorBrandFont"][] | null;
             id?: string;
+            logos: components["schemas"]["ImageEditorBrandLogo"][] | null;
             name: string;
             /** Format: int64 */
             revision: number;
             text_styles: components["schemas"]["ImageEditorBrandTextStyle"][] | null;
             updated_at?: string;
             workspace_id: string;
+        };
+        ImageEditorBrandLogo: {
+            id: string;
+            media_id: string;
+            name: string;
         };
         ImageEditorBrandTextStyle: {
             color: string;
@@ -10164,7 +11298,7 @@ export interface components {
         };
         ImageEditorExportDefaults: {
             /** @enum {string} */
-            format: "png" | "jpeg" | "webp";
+            format: "png" | "jpeg" | "webp" | "gif";
             matte_color: string;
             /** Format: double */
             quality: number;
@@ -10210,6 +11344,7 @@ export interface components {
         };
         ImageEditorImageValue: {
             adjustments: components["schemas"]["ImageEditorImageAdjustments"];
+            animation?: components["schemas"]["ImageEditorAnimation"];
             /**
              * Format: int64
              * @enum {integer}
@@ -10219,6 +11354,7 @@ export interface components {
             /** @enum {string} */
             fit: "cover" | "contain" | "stretch";
             intrinsic_pending?: boolean;
+            lens_effect?: components["schemas"]["ImageEditorLensEffect"];
             media_id: string;
             /** Format: int64 */
             source_height: number;
@@ -10258,6 +11394,20 @@ export interface components {
             radius: number;
             /** @enum {string} */
             shape: "rectangle" | "rounded_rectangle" | "circle" | "ellipse" | "diamond";
+        };
+        ImageEditorLensEffect: {
+            /** Format: double */
+            amount: number;
+            /** Format: double */
+            angle: number;
+            /** Format: int64 */
+            blades: number;
+            /** @enum {string} */
+            kind: "flare" | "starburst" | "mist" | "prism" | "bokeh";
+            /** Format: double */
+            size: number;
+            /** Format: double */
+            threshold: number;
         };
         ImageEditorPageBackground: {
             color?: string;
@@ -10514,13 +11664,121 @@ export interface components {
             /** Format: double */
             y: number;
         };
+        ImageGenerationConfigOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ImageGenerationConfigOutputBody.json
+             */
+            readonly $schema?: string;
+            available: boolean;
+            default_model: string;
+            models: components["schemas"]["ImageModel"][] | null;
+        };
+        ImageGenerationRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ImageGenerationRequest.json
+             */
+            readonly $schema?: string;
+            /** @enum {string} */
+            background: "auto" | "opaque" | "transparent";
+            /** @description Base64 PNG; transparent pixels are selected. Fill only. */
+            mask_png?: string;
+            /** @enum {string} */
+            model: "gpt-image-2.5-flare" | "gpt-image-2.5-sunburst";
+            /** @enum {string} */
+            operation: "generate" | "edit" | "fill";
+            page_id: string;
+            project_id: string;
+            prompt: string;
+            /** @enum {string} */
+            quality: "low" | "medium" | "high" | "xhigh" | "max" | "auto";
+            /** @enum {string} */
+            size: "square_hd" | "portrait_4_3" | "portrait_16_9" | "landscape_4_3" | "landscape_16_9" | "auto";
+            source_media_id?: string;
+            /** @description Browser snapshot fingerprint used to prevent stale application */
+            target_fingerprint?: string;
+            target_layer_id?: string;
+            workspace_id: string;
+        };
+        ImageGenerationRun: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ImageGenerationRun.json
+             */
+            readonly $schema?: string;
+            billing_state: string;
+            /** Format: int64 */
+            cost_microusd: number | null;
+            /** Format: date-time */
+            created_at: string;
+            error_message: string;
+            id: string;
+            model: string;
+            operation: string;
+            page_id: string;
+            project_id: string;
+            prompt: string;
+            result_media_id: string;
+            source_media_id: string;
+            state: string;
+            target_fingerprint: string;
+            target_layer_id: string;
+            workspace_id: string;
+        };
+        ImageModel: {
+            id: string;
+            name: string;
+        };
         ImportedPostResponse: {
+            external_id: string;
             external_url: string;
             id: string;
             /** Format: date-time */
             published_at: string;
             text: string;
             title: string;
+        };
+        InboxActivityInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/InboxActivityInputBody.json
+             */
+            readonly $schema?: string;
+            client_id: string;
+            conversation_id?: string;
+            /** @enum {string} */
+            view: "chats" | "comments" | "conversation" | "away";
+            workspace_id: string;
+        };
+        InboxChangePage: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/InboxChangePage.json
+             */
+            readonly $schema?: string;
+            changes: components["schemas"]["Change"][] | null;
+            conversations: components["schemas"]["Conversation"][] | null;
+            cursor: string;
+            messages: components["schemas"]["DirectMessage"][] | null;
+            reset: boolean;
+        };
+        InboxSummary: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/InboxSummary.json
+             */
+            readonly $schema?: string;
+            /** Format: int64 */
+            unread_comments: number;
+            /** Format: int64 */
+            unread_conversations: number;
         };
         IngestDiagnosticsInputBody: {
             /**
@@ -10968,6 +12226,24 @@ export interface components {
             role: string;
             version?: string;
         };
+        LinkPreviewBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/LinkPreviewBody.json
+             */
+            readonly $schema?: string;
+            /** @description Open Graph description */
+            description?: string;
+            /** @description Absolute http(s) preview image URL */
+            image_url?: string;
+            /** @description Open Graph site name */
+            site_name?: string;
+            /** @description Open Graph title */
+            title?: string;
+            /** @description Requested page URL */
+            url: string;
+        };
         ListImageEditorDesignsOutputBody: {
             /**
              * Format: uri
@@ -10999,6 +12275,15 @@ export interface components {
             readonly $schema?: string;
             can_edit: boolean;
             templates: components["schemas"]["ImageEditorTemplateResponse"][] | null;
+        };
+        ListImageGenerationsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListImageGenerationsOutputBody.json
+             */
+            readonly $schema?: string;
+            runs: components["schemas"]["ImageGenerationRun"][] | null;
         };
         ListMediaOutputBody: {
             /**
@@ -11132,6 +12417,36 @@ export interface components {
             /** @description Workspace associated with the call, when provided */
             workspace_id?: string;
         };
+        MarkEngagementReadInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/MarkEngagementReadInputBody.json
+             */
+            readonly $schema?: string;
+            account_id?: string;
+            archived?: boolean;
+            /** @enum {string} */
+            kind?: "comment" | "mention" | "review";
+            platform?: string;
+            publication_id?: string;
+            /** @description Limit to items whose text or author matches, as in list-engagement */
+            search?: string;
+            workspace_id: string;
+        };
+        MarkEngagementReadOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/MarkEngagementReadOutputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Number of matching unread items marked read across all pages. Read state is shared by the Workspace.
+             */
+            updated_count: number;
+        };
         MastodonServerInfo: {
             /** @description Mastodon instance URL */
             instance_url: string;
@@ -11155,6 +12470,16 @@ export interface components {
             max_height?: number;
             /** Format: int64 */
             max_image_size_bytes?: number;
+            /**
+             * Format: int64
+             * @description Maximum total decoded image pixels, width times height
+             */
+            max_pixels?: number;
+            /**
+             * Format: int64
+             * @description Maximum image dimension on its shorter side
+             */
+            max_short_side?: number;
             /** Format: int64 */
             max_size_bytes?: number;
             max_video_aspect_ratio?: string;
@@ -11302,10 +12627,14 @@ export interface components {
             workspace_id: string;
         };
         MediaPlan: {
+            alt_text?: string;
             brief: string;
+            /** @description Validated editable visual recipe, awaiting rendering and upload */
+            document?: components["schemas"]["ScreenshotTemplateDocument"];
             role: string;
             /** @description Exact source ID for source-bound media treatments */
             source_ref?: string;
+            template_id?: string;
             treatment: string;
         };
         MediaSummary: {
@@ -11357,6 +12686,23 @@ export interface components {
             name: string;
             workspace_id: string;
         };
+        MediaUploadLimits: {
+            /**
+             * Format: int64
+             * @description Upload ceiling in bytes for brand-font assets
+             */
+            brand_font_bytes: number;
+            /**
+             * Format: int64
+             * @description Upload ceiling in bytes for non-video, non-brand-font assets
+             */
+            default_bytes: number;
+            /**
+             * Format: int64
+             * @description Upload ceiling in bytes for video assets
+             */
+            video_bytes: number;
+        };
         MediaUploadResult: {
             /**
              * Format: uri
@@ -11378,6 +12724,11 @@ export interface components {
             design_document_id?: string;
             /** @description Producing OpenPost Image Editor page ID */
             design_page_id?: string;
+            /**
+             * Format: int64
+             * @description Known image height in pixels
+             */
+            height?: number;
             /** @description Media ID */
             id: string;
             /** @description MIME type */
@@ -11409,6 +12760,11 @@ export interface components {
             source: string;
             /** @description URL to access the media */
             url: string;
+            /**
+             * Format: int64
+             * @description Known image width in pixels
+             */
+            width?: number;
         };
         MediaUsageItem: {
             /** @description Publication content (truncated) */
@@ -11494,6 +12850,80 @@ export interface components {
             template: components["schemas"]["Template"];
             template_id: string;
         };
+        MentionCandidate: {
+            /** @description Provider account address or company vanity name */
+            detail: string;
+            /** @description Exact visible text inserted into the post */
+            label: string;
+            target: components["schemas"]["MentionTarget"];
+        };
+        MentionLookupOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/MentionLookupOutputBody.json
+             */
+            readonly $schema?: string;
+            candidates: components["schemas"]["MentionCandidate"][] | null;
+            /** @enum {string} */
+            mode: "accounts" | "exact_company";
+        };
+        MentionProfile: {
+            authority?: string;
+            provider: string;
+            /** @description Validated native identity, or omitted for an ordinary text replacement */
+            target?: components["schemas"]["NativeMentionTarget"];
+            text: string;
+        };
+        MentionSpan: {
+            /**
+             * Format: int64
+             * @description Exclusive UTF-8 byte offset
+             */
+            end: number;
+            /**
+             * Format: int64
+             * @description Inclusive UTF-8 byte offset in the exact authored text
+             */
+            start: number;
+            target: components["schemas"]["MentionTarget"];
+            /** @description Exact visible text covered by the range */
+            text: string;
+        };
+        MentionTarget: {
+            /** @description Connected instance origin for Mastodon or guild ID for Discord broadcast selections; empty for global identity namespaces */
+            authority?: string;
+            /** @description Native account address returned by the provider lookup */
+            handle?: string;
+            id: string;
+            /**
+             * @description Discord uses person, role, or everyone (ID everyone or here)
+             * @enum {string}
+             */
+            kind: "person" | "page" | "profile" | "role" | "everyone";
+            /** @description Immutable per-network snapshot for a reusable Workspace mention */
+            profiles?: components["schemas"]["MentionProfile"][] | null;
+            /** @enum {string} */
+            provider: "bluesky" | "mastodon" | "linkedin" | "discord" | "workspace";
+        };
+        Mentions: {
+            /** @description Ordered, nonoverlapping native mention selections; an empty list explicitly contains no selected mentions */
+            spans: components["schemas"]["MentionSpan"][];
+            /**
+             * Format: int64
+             * @enum {integer}
+             */
+            version: 1;
+        };
+        MessageHistoryInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/MessageHistoryInputBody.json
+             */
+            readonly $schema?: string;
+            workspace_id: string;
+        };
         MessageOutputBody: {
             /**
              * Format: uri
@@ -11510,6 +12940,8 @@ export interface components {
              * @example https://example.com/api/v1/schemas/MessagePage.json
              */
             readonly $schema?: string;
+            conversation?: components["schemas"]["Conversation"];
+            history_available?: boolean;
             items: components["schemas"]["DirectMessage"][] | null;
             next_cursor?: string;
         };
@@ -11563,6 +12995,15 @@ export interface components {
             identity: string;
             sourceUrl: string;
         };
+        NativeMentionTarget: {
+            authority?: string;
+            handle?: string;
+            id: string;
+            /** @enum {string} */
+            kind: "person" | "page";
+            /** @enum {string} */
+            provider: "bluesky" | "mastodon" | "linkedin";
+        };
         NextAvailableSlotOutputBody: {
             /**
              * Format: uri
@@ -11576,6 +13017,10 @@ export interface components {
             slot?: components["schemas"]["PostingScheduleResponse"];
             /** @description The suggested time in ISO 8601 format */
             slot_time: string;
+        };
+        NoticeLink: {
+            label: string;
+            url: string;
         };
         NotificationAction: {
             href?: string;
@@ -11616,9 +13061,6 @@ export interface components {
              */
             readonly $schema?: string;
             authorization_url: string;
-        };
-        OIDCBackchannelLogoutOutputBody: {
-            ok: boolean;
         };
         OIDCDiscoverOutputBody: {
             /**
@@ -11834,9 +13276,29 @@ export interface components {
             why_it_fits: string;
             why_now: string;
         };
+        OptimizeMediaImageOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/OptimizeMediaImageOutputBody.json
+             */
+            readonly $schema?: string;
+            media: components["schemas"]["MediaUploadResult"];
+            /** @description True only when a smaller lossless copy was created or reused */
+            optimized: boolean;
+        };
         Option: {
             label: string;
             value: string;
+        };
+        OptionEdit: {
+            account_id: string;
+            document?: components["schemas"]["ScreenshotTemplateDocument"];
+            segments: components["schemas"]["SegmentPlan"][] | null;
+        };
+        OptionMedia: {
+            account_id: string;
+            media_id: string;
         };
         OrganizationAuditEvent: {
             action: string;
@@ -11981,6 +13443,8 @@ export interface components {
             /** Format: int64 */
             media_max_count: number;
             /** Format: int64 */
+            media_min_count?: number;
+            /** Format: int64 */
             text_limit: number;
         };
         Override: {
@@ -12005,23 +13469,32 @@ export interface components {
             account_growth_scope: "account_wide";
             accounts: components["schemas"]["AccountOverview"][] | null;
             content: components["schemas"]["ContentOverview"][] | null;
+            content_metric_keys?: string[] | null;
             content_next_cursor?: string;
             /** Format: int64 */
             content_total: number;
             follower_series: components["schemas"]["SeriesPoint"][] | null;
             /** Format: date-time */
             generated_at: string;
+            highlights: components["schemas"]["ContentOverview"][] | null;
             insights: components["schemas"]["Insight"][] | null;
             /** Format: date-time */
             last_synced_at?: string;
+            performance: components["schemas"]["AccountPerformance"][] | null;
             publication_next_cursor?: string;
             /** Format: int64 */
             publication_total: number;
             publications: components["schemas"]["PublicationOverview"][] | null;
             /** Format: int64 */
             range_days: number;
+            /** Format: date-time */
+            range_end?: string;
+            /** Format: date-time */
+            range_start?: string;
             summary: components["schemas"]["Summary"];
+            takeaways: components["schemas"]["Takeaway"][] | null;
             trends: components["schemas"]["TrendSeries"];
+            visibility_breakdown: components["schemas"]["VisibilityBreakdown"][] | null;
         };
         OwnershipTransferResponse: {
             /**
@@ -12190,6 +13663,19 @@ export interface components {
             supported: boolean;
             unavailable_reason?: string;
         };
+        PostOption: {
+            canonical_text: string;
+            destinations: components["schemas"]["DestinationPlan"][] | null;
+            direction: components["schemas"]["DirectorPlan"];
+            id: string;
+            label: string;
+            review_flags: components["schemas"]["ReviewFlag"][] | null;
+            skipped: components["schemas"]["SkippedDestination"][] | null;
+        };
+        PostReference: {
+            cid: string;
+            uri: string;
+        };
         PostingScheduleResponse: {
             /**
              * Format: uri
@@ -12292,6 +13778,38 @@ export interface components {
                 [key: string]: components["schemas"]["ChannelPreference"];
             };
         };
+        PrepareMediaImageBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/PrepareMediaImageBody.json
+             */
+            readonly $schema?: string;
+            /** @description Connected destination in the original image's Workspace */
+            account_id: string;
+            /** @description Optional alt text for the fitted copy */
+            alt_text?: string;
+            /** @description Explicit destination format from resolve-capabilities */
+            output_profile: string;
+            /** @description Destination settings used when resolving its limits */
+            settings?: {
+                [key: string]: unknown;
+            };
+        };
+        PrepareMediaImageOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/PrepareMediaImageOutputBody.json
+             */
+            readonly $schema?: string;
+            media: components["schemas"]["MediaUploadResult"];
+            /**
+             * @description The derivative is fully processed before returning. Select its media ID explicitly when authoring a post.
+             * @enum {string}
+             */
+            status: "ready";
+        };
         PreviewMemeInputBody: {
             /**
              * Format: uri
@@ -12325,6 +13843,84 @@ export interface components {
             data_base64: string;
             mime_type: string;
             template_id: string;
+        };
+        PreviewScreenshotTemplateInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/PreviewScreenshotTemplateInputBody.json
+             */
+            readonly $schema?: string;
+            document: components["schemas"]["ScreenshotTemplateDocument"];
+            /**
+             * @description jpeg for live previews (default) or png for a lossless download
+             * @enum {string}
+             */
+            format?: "jpeg" | "png";
+            /**
+             * Format: double
+             * @description Device pixel ratio of the preview. Defaults to 2.
+             * @enum {number}
+             */
+            scale?: 1 | 2;
+            workspace_id: string;
+        };
+        PreviewScreenshotTemplateOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/PreviewScreenshotTemplateOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Base64-encoded JPEG preview from the publishing renderer */
+            data_base64: string;
+            /**
+             * Format: int64
+             * @description Pixel height of the preview image
+             */
+            height: number;
+            mime_type: string;
+            /** @description Selectable content boxes in CSS pixels at the 540 px template width */
+            regions: components["schemas"]["Region"][];
+            /** Format: double */
+            scale: number;
+            /**
+             * Format: int64
+             * @description Pixel width of the preview image
+             */
+            width: number;
+        };
+        PreviewTextCardInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/PreviewTextCardInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Following attachments; adds a next-slide arrow
+             */
+            attachment_count?: number;
+            /** @description Provider format, including instagram.story for a vertical Story */
+            output_profile?: string;
+            /** @description Text card style settings, also accepted in rendition and Social Set defaults */
+            settings?: {
+                [key: string]: unknown;
+            };
+            /** @description Connected account whose name, handle and profile photo appear on the card */
+            social_account_id: string;
+            /** @description Effective destination text */
+            text: string;
+        };
+        PreviewTextCardOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/PreviewTextCardOutputBody.json
+             */
+            readonly $schema?: string;
+            images: components["schemas"]["TextCardPreviewImage"][] | null;
         };
         Profile: {
             description: string;
@@ -12671,6 +14267,16 @@ export interface components {
             /** @description Display label */
             name: string;
         };
+        PublicationBuilderConfigOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/PublicationBuilderConfigOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Whether this server can generate posts and post ideas with AI. Writing, scheduling and publishing work without it. */
+            available: boolean;
+        };
         PublicationLifecycleActor: {
             /** @enum {string} */
             kind: "user" | "automation" | "system";
@@ -12678,6 +14284,8 @@ export interface components {
             origin?: string;
         };
         PublicationLifecycleDestination: {
+            /** @description Stored account avatar URL, empty when the account has no photo */
+            avatar_url?: string;
             label: string;
             platform: string;
             rendition_id: string;
@@ -12770,6 +14378,7 @@ export interface components {
             published_at: string;
             renditions: components["schemas"]["ContentOverview"][] | null;
             title: string;
+            visibility: components["schemas"]["MetricSummary"];
         };
         PublicationResponse: {
             /**
@@ -12803,6 +14412,11 @@ export interface components {
             renditions: components["schemas"]["RenditionResponse"][] | null;
             repost_override: components["schemas"]["Override"];
             /** Format: int64 */
+            review_epoch?: number;
+            review_id?: string;
+            /** @enum {string} */
+            review_state?: "pending" | "approved" | "changes_requested" | "needs_review";
+            /** Format: int64 */
             revision: number;
             scheduled_at?: string;
             segments: components["schemas"]["PublicationSegmentResponse"][] | null;
@@ -12812,6 +14426,56 @@ export interface components {
             status: string;
             title: string;
             updated_at: string;
+            workspace_id: string;
+        };
+        PublicationReviewDecisionInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/PublicationReviewDecisionInputBody.json
+             */
+            readonly $schema?: string;
+            /** @enum {string} */
+            decision: "approved" | "changes_requested";
+            /** Format: int64 */
+            expected_epoch: number;
+            feedback: string;
+        };
+        PublicationReviewInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/PublicationReviewInputBody.json
+             */
+            readonly $schema?: string;
+            /** Format: int64 */
+            expected_revision: number;
+            note: string;
+            reviewer_id: string;
+        };
+        PublicationReviewResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/PublicationReviewResponse.json
+             */
+            readonly $schema?: string;
+            /** Format: date-time */
+            created_at: string;
+            current: boolean;
+            /** Format: date-time */
+            decided_at?: string;
+            decision?: string;
+            /** Format: int64 */
+            epoch: number;
+            feedback?: string;
+            id: string;
+            includes_schedule: boolean;
+            note: string;
+            publication_id: string;
+            requested_by: string;
+            reviewer_id: string;
+            snapshot: components["schemas"]["PublicationResponse"];
             workspace_id: string;
         };
         PublicationSegmentInput: {
@@ -12825,6 +14489,8 @@ export interface components {
             media?: components["schemas"]["PublicationMediaInput"][] | null;
             /** @description Canonical segment settings */
             settings?: {
+                mentions?: components["schemas"]["Mentions"];
+            } & {
                 [key: string]: unknown;
             };
             /** @description Canonical segment title */
@@ -12840,10 +14506,24 @@ export interface components {
             /** Format: int64 */
             position: number;
             settings: {
+                mentions?: components["schemas"]["Mentions"];
+            } & {
                 [key: string]: unknown;
             };
             title: string;
             url?: string;
+        };
+        PublicationSeriesConceptInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/PublicationSeriesConceptInputBody.json
+             */
+            readonly $schema?: string;
+            brief: string;
+            /** Format: int64 */
+            expected_revision: number;
+            title: string;
         };
         PublicationUpdateBody: {
             /**
@@ -13055,6 +14735,19 @@ export interface components {
             /** Format: int64 */
             runway_days: number;
         };
+        Readiness: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/Readiness.json
+             */
+            readonly $schema?: string;
+            authorized: boolean;
+            can_send: boolean;
+            can_subscribe: boolean;
+            encrypted_chat: boolean;
+            reason?: string;
+        };
         "Readiness-checkResponse": {
             /**
              * Format: uri
@@ -13213,6 +14906,8 @@ export interface components {
              */
             readonly $schema?: string;
             error_code?: string;
+            /** @description Durable collection jobs to observe before presenting upstream refresh completion */
+            job_ids?: string[] | null;
             /** Format: int64 */
             queued: number;
             /** @enum {string} */
@@ -13244,6 +14939,17 @@ export interface components {
             /** @description Queued status */
             status: string;
         };
+        Region: {
+            /** Format: double */
+            height: number;
+            id: string;
+            /** Format: double */
+            width: number;
+            /** Format: double */
+            x: number;
+            /** Format: double */
+            y: number;
+        };
         RegisterInputBody: {
             /**
              * Format: uri
@@ -13258,6 +14964,8 @@ export interface components {
              * @description User email address
              */
             email: string;
+            /** @description Pending workspace invitation token for this email; lets the invitee register while public registration is closed */
+            invitation_token?: string;
             /** @description User password (min 12 characters) */
             password: string;
             /** @description Integrity-protected hosted plan and billing-period choice; required for hosted registration */
@@ -13344,6 +15052,14 @@ export interface components {
             body: string;
             social_account_id: string;
         };
+        RenditionAccountIdentity: {
+            /** @description Stored account avatar URL, empty when the account has no photo */
+            avatar_url?: string;
+            /** @description Account slug, @username, or platform fallback */
+            display_name: string;
+            /** @description Destination platform */
+            platform: string;
+        };
         RenditionActionOutcome: {
             delivery?: components["schemas"]["ProviderDeliveryResponse"];
             id: string;
@@ -13357,7 +15073,7 @@ export interface components {
             body?: string;
             /** @description Platform-specific description */
             description?: string;
-            /** @description Preserve an explicitly selected format when source content changes */
+            /** @description Preserve the selected format when source content changes. Defaults to true when output_profile is provided. Pass false to keep future format selection automatic. */
             format_locked?: boolean;
             /** @description Legacy client reference; replacement IDs are server-generated */
             id?: string;
@@ -13386,6 +15102,8 @@ export interface components {
             title?: string;
         };
         RenditionResponse: {
+            /** @description Bounded destination account identity resolved from stored account state; no provider I/O */
+            account?: components["schemas"]["RenditionAccountIdentity"];
             body: string;
             delivery?: components["schemas"]["ProviderDeliveryResponse"];
             description: string;
@@ -13435,6 +15153,8 @@ export interface components {
             publication_segment_id?: string;
             /** @description Segment-scoped destination settings */
             settings?: {
+                mentions?: components["schemas"]["Mentions"];
+            } & {
                 [key: string]: unknown;
             };
             /** @description Authored canonical-source overrides for a single joined destination output */
@@ -13466,10 +15186,14 @@ export interface components {
             id: string;
             media: components["schemas"]["MediaSummary"][] | null;
             media_inherited: boolean;
+            /** @description Ordered delivery media, including generated text cards. Use media for editing source attachments. */
+            output_media?: components["schemas"]["MediaSummary"][] | null;
             /** Format: int64 */
             position: number;
             publication_segment_id: string;
             settings: {
+                mentions?: components["schemas"]["Mentions"];
+            } & {
                 [key: string]: unknown;
             };
             source_overrides?: components["schemas"]["RenditionSourceOverride"][] | null;
@@ -13486,6 +15210,8 @@ export interface components {
             media?: components["schemas"]["PublicationMediaInput"][] | null;
             /** @description Whether this source contributes its canonical media */
             media_inherited: boolean;
+            /** @description Mention selections paired with this explicit source body; omit to inherit */
+            mentions?: components["schemas"]["Mentions"];
             /** @description Canonical source segment ID, or matching client reference in the same request */
             publication_segment_id: string;
         };
@@ -13599,10 +15325,12 @@ export interface components {
         RepurposeRange: {
             /**
              * Format: int64
-             * @description Reporting window in days
+             * @description Reporting window in days; 0 means all time
              * @enum {integer}
              */
-            days: 7 | 30 | 90;
+            days: 0 | 7 | 30 | 90 | 365;
+            from?: string;
+            to?: string;
         };
         RepurposeSource: {
             /**
@@ -13784,6 +15512,10 @@ export interface components {
             id: string;
             /** @description Ordered segment media */
             media?: components["schemas"]["ResolveCapabilityMediaInput"][] | null;
+            /** @description Authored segment settings, including attachment requirements */
+            settings?: {
+                [key: string]: unknown;
+            };
             /** @description Canonical segment title */
             title?: string;
             /** @description Canonical segment URL */
@@ -13872,8 +15604,11 @@ export interface components {
                 [key: string]: string;
             };
             native_scheduling: boolean;
+            notices?: components["schemas"]["SettingNotice"][] | null;
             openpost_queued: boolean;
             output_profile: string;
+            /** @description Provider-reported name of the account this destination posts to */
+            posting_as?: string;
             profile: string;
             provider: string;
             requires_app_review: boolean;
@@ -13926,6 +15661,7 @@ export interface components {
             id: string;
             kind: string;
             label: string;
+            mime_type?: string;
             publishable: boolean;
         };
         ResolvedTheme: {
@@ -13998,11 +15734,34 @@ export interface components {
             /** @description Current processing status */
             processing_status: string;
         };
+        RetryMessageInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/RetryMessageInputBody.json
+             */
+            readonly $schema?: string;
+            message_id: string;
+            workspace_id: string;
+        };
+        ReviewContext: {
+            anonymous: boolean;
+            owner_reply?: components["schemas"]["ReviewReply"];
+            /** Format: int64 */
+            stars?: number;
+        };
         ReviewFlag: {
             account_id?: string;
             field: string;
             message: string;
             severity: string;
+        };
+        ReviewReply: {
+            policy_violation?: string;
+            state: string;
+            text: string;
+            /** Format: date-time */
+            updated_at?: string;
         };
         "Revoke-organization-ownership-transferResponse": {
             /**
@@ -14230,6 +15989,17 @@ export interface components {
             /** @description Whether the server must restart before adapter changes apply */
             requires_restart: boolean;
         };
+        SavePublicationOptionInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SavePublicationOptionInputBody.json
+             */
+            readonly $schema?: string;
+            edits: components["schemas"]["OptionEdit"][] | null;
+            /** Format: int64 */
+            expected_revision: number;
+        };
         SaveRepostSettingsInputBody: {
             /**
              * Format: uri
@@ -14251,9 +16021,34 @@ export interface components {
              * @example https://example.com/api/v1/schemas/SaveScreenshotTemplateExportInputBody.json
              */
             readonly $schema?: string;
-            media_id: string;
+            /** @description Alt text for a server-rendered export */
+            alt_text?: string;
+            /** @description A PNG the client rendered. Omit it to have the server render and save the export. */
+            media_id?: string;
             /** Format: int64 */
             revision: number;
+        };
+        SavedMentionResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SavedMentionResponse.json
+             */
+            readonly $schema?: string;
+            id: string;
+            name: string;
+            profiles: components["schemas"]["MentionProfile"][] | null;
+        };
+        SavedMentionSaveInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SavedMentionSaveInputBody.json
+             */
+            readonly $schema?: string;
+            id?: string;
+            name: string;
+            profiles: components["schemas"]["MentionProfile"][] | null;
         };
         Screenshot: {
             data: string;
@@ -14368,6 +16163,8 @@ export interface components {
              */
             readonly $schema?: string;
             document: components["schemas"]["ScreenshotTemplateDocument"];
+            /** @description The exported image when the server rendered it */
+            media?: components["schemas"]["MediaUploadResult"];
             workspace_id: string;
         };
         ScreenshotTemplateStatus: {
@@ -14438,8 +16235,25 @@ export interface components {
              * @example https://example.com/api/v1/schemas/SendMessageInputBody.json
              */
             readonly $schema?: string;
+            client_operation_id?: string;
             message: string;
             workspace_id: string;
+        };
+        SeriesConcept: {
+            brief: string;
+            child_build_id?: string;
+            evidence: string;
+            id: string;
+            /** Format: int64 */
+            revision: number;
+            source_refs: string[] | null;
+            title: string;
+        };
+        SeriesOrigin: {
+            build_id: string;
+            item_id: string;
+            /** Format: int64 */
+            item_revision: number;
         };
         SeriesPoint: {
             date: string;
@@ -14454,8 +16268,13 @@ export interface components {
             expires_at: string;
             id: string;
             /** Format: date-time */
+            last_activity_at: string | null;
+            /** Format: date-time */
             last_seen_at: string;
             project_id: string;
+            project_name: string;
+            revision: string;
+            storage: string;
             workspace_id: string;
         };
         SetConversationStateInputBody: {
@@ -14526,6 +16345,8 @@ export interface components {
         };
         SettingConstraint: {
             accept?: string[] | null;
+            /** @description Value must be an RFC 3339 timestamp with a timezone */
+            date_time?: boolean;
             local_date_time?: boolean;
             /** Format: int64 */
             max_items?: number;
@@ -14550,24 +16371,56 @@ export interface components {
             control: string;
             default?: unknown;
             dependencies?: components["schemas"]["SettingCondition"][] | null;
+            /** @description Why the setting is disabled while a disabled_when condition matches */
+            disabled_reason?: string;
+            /** @description This setting cannot be turned on while any of these conditions match */
+            disabled_when?: components["schemas"]["SettingCondition"][] | null;
             /** @enum {string} */
             group: "content" | "conversation" | "distribution" | "disclosure" | "media_accessibility";
             help?: string;
             intents?: string[] | null;
             key: string;
             label: string;
+            /** @description Kept for API compatibility; apps show it only while a saved value differs from its default */
+            legacy?: boolean;
             media_shapes?: string[] | null;
             message_key: string;
+            /** @description Choices that cannot be selected while their conditions match */
+            option_rules?: components["schemas"]["SettingOptionRule"][] | null;
             options?: string[] | null;
             options_source?: string;
             output_profiles?: string[] | null;
+            /** @description Boolean setting this option is nested under. The parent counts as on while any child is on */
+            parent?: string;
+            /** @description Choose this setting on each post, never in reusable Social Set defaults */
+            post_only?: boolean;
             required: boolean;
             /** @enum {string} */
             required_policy?: "never" | "always" | "when_available";
+            /** @description While this boolean setting is on, at least one of these boolean settings must be on */
+            requires_any_of?: string[] | null;
+            /** @description Shown while requires_any_of is not satisfied */
+            requires_any_of_message?: string;
             /** @enum {string} */
             scope: "destination" | "segment" | "media_item";
             type: string;
             unavailable_reason?: string;
+        };
+        SettingNotice: {
+            /** @description For setting notices, the setting key the notice follows */
+            after?: string;
+            dependencies?: components["schemas"]["SettingCondition"][] | null;
+            key: string;
+            /** @description Phrases in text that link to a provider page */
+            links?: components["schemas"]["NoticeLink"][] | null;
+            /** @enum {string} */
+            placement: "setting" | "publish" | "published";
+            text: string;
+        };
+        SettingOptionRule: {
+            disabled_when: components["schemas"]["SettingCondition"][] | null;
+            reason: string;
+            value: string;
         };
         SettingsResponse: {
             /**
@@ -14608,6 +16461,36 @@ export interface components {
             manual_entry_key: string;
             otpauth_url: string;
             qr_code_data_url: string;
+        };
+        ShortenPostInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ShortenPostInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Character limit the text must fit
+             */
+            max_characters: number;
+            /** @description Destination platform that counts the text */
+            platform: string;
+            /** @description Post text to shorten */
+            text: string;
+            /** @description Workspace ID */
+            workspace_id: string;
+        };
+        ShortenResult: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ShortenResult.json
+             */
+            readonly $schema?: string;
+            model: string;
+            text: string;
+            truncated: boolean;
         };
         SkippedDestination: {
             account_id: string;
@@ -14720,6 +16603,16 @@ export interface components {
             user_code: string;
             verification_url: string;
         };
+        StartPublicationSeriesConceptInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/StartPublicationSeriesConceptInputBody.json
+             */
+            readonly $schema?: string;
+            /** Format: int64 */
+            expected_revision: number;
+        };
         StartWorkspaceCompositionInputBody: {
             /**
              * Format: uri
@@ -14744,6 +16637,10 @@ export interface components {
             readonly $schema?: string;
             /** @description Whether this request recorded the Workspace's first meaningful composition */
             claimed: boolean;
+        };
+        StateStruct: {
+            project_name?: string;
+            revision?: string;
         };
         Status: {
             /**
@@ -14896,6 +16793,19 @@ export interface components {
             queued: boolean;
             recipient: string;
         };
+        SubscriptionResult: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SubscriptionResult.json
+             */
+            readonly $schema?: string;
+            /** Format: date-time */
+            expires_at: string;
+            id: string;
+            /** Format: int64 */
+            reserved_events: number;
+        };
         SuggestScheduleInputBody: {
             /**
              * Format: uri
@@ -14903,11 +16813,15 @@ export interface components {
              * @example https://example.com/api/v1/schemas/SuggestScheduleInputBody.json
              */
             readonly $schema?: string;
+            /** @description Workspace-local days to fill, 0=Sunday to 6=Saturday. Omit for every day. */
+            days?: number[] | null;
             /**
              * Format: int64
              * @description Number of posts per day (1-10)
              */
             posts_per_day: number;
+            /** @description Remove the workspace's current posting times before adding the suggestion. Otherwise existing times are kept and not duplicated. */
+            replace?: boolean;
             /** @description Workspace ID */
             workspace_id: string;
         };
@@ -14959,6 +16873,7 @@ export interface components {
             published: number;
             reach: components["schemas"]["MetricSummary"];
             views: components["schemas"]["MetricSummary"];
+            visibility: components["schemas"]["MetricSummary"];
         };
         SyncStateView: {
             /** Format: date-time */
@@ -14978,6 +16893,25 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
             workspace_id: string;
+        };
+        Takeaway: {
+            account_id: string;
+            /** Format: double */
+            baseline?: number;
+            /** Format: int64 */
+            comparison_sample: number;
+            excerpt?: string;
+            /** @enum {string} */
+            kind: "repurpose_post" | "restore_measurements";
+            /** Format: int64 */
+            measured_count: number;
+            platform: string;
+            reason: string;
+            reference?: components["schemas"]["ContentReference"];
+            title?: string;
+            username: string;
+            /** Format: int64 */
+            value: number;
         };
         Template: {
             animated: boolean;
@@ -15005,6 +16939,14 @@ export interface components {
             mechanism: string;
             tags: string[] | null;
             visual: string;
+        };
+        TextCardPreviewImage: {
+            /** @description Private JPEG preview generated by the publishing renderer */
+            data_url: string;
+            /** Format: int64 */
+            height: number;
+            /** Format: int64 */
+            width: number;
         };
         TextConstraint: {
             /** Format: int64 */
@@ -15491,6 +17433,7 @@ export interface components {
             engagement: components["schemas"]["DailyBreakdownPoint"][] | null;
             followers: components["schemas"]["DailyBreakdownPoint"][] | null;
             views: components["schemas"]["DailyBreakdownPoint"][] | null;
+            visibility: components["schemas"]["DailyBreakdownPoint"][] | null;
         };
         UpdateAccountInputBody: {
             /**
@@ -15499,6 +17442,8 @@ export interface components {
              * @example https://example.com/api/v1/schemas/UpdateAccountInputBody.json
              */
             readonly $schema?: string;
+            /** @description Internal account label. An empty value clears it; omission preserves it. */
+            alias?: string;
             /**
              * @deprecated
              * @description Deprecated shim. Use POST /account-features to change messaging preference.
@@ -15517,6 +17462,7 @@ export interface components {
             backgrounds: string[] | null;
             colors: components["schemas"]["ImageEditorBrandColor"][] | null;
             fonts: components["schemas"]["ImageEditorBrandFont"][] | null;
+            logos?: components["schemas"]["ImageEditorBrandLogo"][] | null;
             name: string;
             text_styles: components["schemas"]["ImageEditorBrandTextStyle"][] | null;
             workspace_id: string;
@@ -15785,7 +17731,7 @@ export interface components {
              * @description Replacement workspace role
              * @enum {string}
              */
-            role?: "admin" | "editor" | "viewer";
+            role?: "admin" | "editor" | "client" | "viewer";
             /**
              * @description Replacement workspace access state
              * @enum {string}
@@ -15812,6 +17758,8 @@ export interface components {
             name?: string;
             /** Format: int64 */
             random_delay_minutes?: number;
+            /** @description Require an assigned client's approval for every post. Enabling needs client reviews on this deployment; disabling needs a signed-in browser session. */
+            require_client_review?: boolean;
             /** Format: int64 */
             slot_end_hour?: number;
             /** Format: int64 */
@@ -15842,6 +17790,8 @@ export interface components {
             name: string;
             /** Format: int64 */
             random_delay_minutes: number;
+            /** @description Whether every post needs an assigned client's approval of its current version before it can be scheduled or published */
+            require_client_review: boolean;
             /** Format: int64 */
             slot_end_hour: number;
             /** Format: int64 */
@@ -16158,6 +18108,25 @@ export interface components {
             revision: number;
             touched_targets: string[] | null;
         };
+        VideoProjectSummaryResponse: {
+            attention_reason?: string;
+            created_at: string;
+            created_by_user_id: string;
+            /** Format: int64 */
+            head_revision: number;
+            id: string;
+            name: string;
+            preview_object_key?: string;
+            retention_expires_at?: string;
+            /** @description Editor document family; empty for legacy projects without a string family */
+            schema_family: string;
+            /** @enum {string} */
+            sync_status: "pending" | "uploading" | "saving" | "synced" | "needs_attention";
+            trashed_at?: string;
+            updated_at: string;
+            updated_by_user_id: string;
+            workspace_id: string;
+        };
         Viewport: {
             /** Format: int64 */
             height: number;
@@ -16165,6 +18134,17 @@ export interface components {
             pixel_ratio: number;
             /** Format: int64 */
             width: number;
+        };
+        VisibilityBreakdown: {
+            /** @enum {string} */
+            basis: "post_displays" | "content_views" | "video_views";
+            /** Format: int64 */
+            measured: number;
+            /** @enum {string} */
+            metric: "views" | "impressions";
+            platform: string;
+            /** Format: int64 */
+            value: number;
         };
         VoiceDefinition: {
             avoidances?: string[] | null;
@@ -16218,9 +18198,12 @@ export interface components {
             definition: components["schemas"]["WorkflowDefinition"];
             description: string;
             enabled: boolean;
+            has_comment_replies?: boolean;
             id: string;
             /** Format: date-time */
             last_checked_at?: string;
+            /** @description The latest live run, included in workflow lists */
+            last_run?: components["schemas"]["WorkflowLastRun"];
             name: string;
             /** Format: int64 */
             published_revision: number;
@@ -16275,6 +18258,12 @@ export interface components {
             readonly $schema?: string;
             deleted: boolean;
         };
+        WorkflowLastRun: {
+            /** Format: date-time */
+            created_at: string;
+            id: string;
+            state: string;
+        };
         WorkflowNodeTestRequest: {
             /**
              * Format: uri
@@ -16300,6 +18289,7 @@ export interface components {
             expected_revision: number;
             /** Format: int64 */
             publication_revision?: number;
+            reply_text?: string;
         };
         WorkflowRotateCredentialInputBody: {
             /**
@@ -16341,6 +18331,41 @@ export interface components {
             workflow_revision: number;
             workspace_id: string;
         };
+        WorkflowRunRetryRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/WorkflowRunRetryRequest.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description failed_step reuses the original snapshot and the outputs of steps that succeeded; start runs the saved draft again with the original source data
+             * @enum {string}
+             */
+            from: "failed_step" | "start";
+        };
+        WorkflowRunSummary: {
+            /** Format: date-time */
+            created_at: string;
+            current_step_id?: string;
+            definition: components["schemas"]["WorkflowDefinition"];
+            error?: string;
+            id: string;
+            mode: string;
+            /** Format: int64 */
+            revision: number;
+            state: string;
+            steps: components["schemas"]["WorkflowStepSummary"][] | null;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: date-time */
+            wake_at?: string;
+            workflow_id: string;
+            workflow_name: string;
+            /** Format: int64 */
+            workflow_revision: number;
+            workspace_id: string;
+        };
         WorkflowSaveRequest: {
             /**
              * Format: uri
@@ -16363,19 +18388,35 @@ export interface components {
             readonly $schema?: string;
             account_ids?: string[] | null;
             connection_id?: string;
+            /** Format: int64 */
+            daily_limit?: number;
+            excluded_keywords?: string[] | null;
             include_prereleases?: boolean;
             /** Format: int64 */
             interval_minutes?: number;
+            keywords?: string[] | null;
             /** @enum {string} */
-            kind: "manual" | "github_release" | "rss" | "rendition_published" | "interval" | "publication_created" | "rendition_failed";
+            kind: "manual" | "github_release" | "rss" | "rendition_published" | "interval" | "publication_created" | "rendition_failed" | "comment_received";
+            /** @enum {string} */
+            match_mode?: "word" | "exact" | "contains";
+            post_ids?: string[] | null;
+            /** @enum {string} */
+            post_scope?: "all" | "selected";
+            /** Format: int64 */
+            priority?: number;
+            rendition_ids?: string[] | null;
             repository?: string;
+            top_level_only?: boolean;
             url?: string;
         };
         WorkflowSourceItem: {
             account_id?: string;
+            author_name?: string;
             body: string;
             created_at?: string;
+            engagement_id?: string;
             id: string;
+            platform?: string;
             publication_id?: string;
             published_at?: string;
             rendition_id?: string;
@@ -16404,7 +18445,7 @@ export interface components {
                 [key: string]: components["schemas"]["WorkflowValue"];
             };
             /** @enum {string} */
-            kind: "create_draft" | "build_draft" | "approval" | "schedule" | "reply" | "wait" | "condition" | "metrics" | "http_request" | "code" | "ai_text" | "ai_decision" | "set_fields" | "text" | "parse_json" | "list_filter" | "list_sort" | "list_limit" | "merge" | "date" | "tracking_link" | "read_feed";
+            kind: "create_draft" | "build_draft" | "approval" | "schedule" | "reply" | "comment_reply" | "private_comment_reply" | "comment_handoff" | "wait" | "condition" | "metrics" | "http_request" | "code" | "ai_text" | "ai_decision" | "set_fields" | "text" | "parse_json" | "list_filter" | "list_sort" | "list_limit" | "merge" | "date" | "tracking_link" | "read_feed";
             name: string;
             then?: components["schemas"]["WorkflowStep"][] | null;
         };
@@ -16422,6 +18463,10 @@ export interface components {
             };
             /** Format: date-time */
             started_at: string;
+            state: string;
+            step_id: string;
+        };
+        WorkflowStepSummary: {
             state: string;
             step_id: string;
         };
@@ -16465,6 +18510,27 @@ export interface components {
             account_ids?: string[] | null;
             all_current_accounts?: boolean;
             workspace_id: string;
+        };
+        WorkspaceInvitationPreviewResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/WorkspaceInvitationPreviewResponse.json
+             */
+            readonly $schema?: string;
+            /** @description Email address the invitation belongs to */
+            email: string;
+            /** @description Display name, username, or email of the person who sent the invitation */
+            inviter_name: string;
+            /** @description Workspace role granted on acceptance */
+            role: string;
+            /**
+             * @description Whether the invitation can still be accepted
+             * @enum {string}
+             */
+            status: "pending" | "accepted" | "revoked" | "expired";
+            /** @description Workspace the invitation joins */
+            workspace_name: string;
         };
         WorkspaceInvitationResponse: {
             /**
@@ -16517,17 +18583,21 @@ export interface components {
              * @example https://example.com/api/v1/schemas/WorkspaceMemberResponse.json
              */
             readonly $schema?: string;
+            /** @description Profile avatar URL; empty when the user has none */
+            avatar_url: string;
             /** @description When access was first granted */
             created_at: string;
             /** @description When access was temporarily deactivated */
             deactivated_at?: string;
+            /** @description User display name; empty when the user has not set one */
+            display_name: string;
             /** @description User email */
             email: string;
             /**
              * @description Workspace role
              * @enum {string}
              */
-            role: "admin" | "editor" | "viewer";
+            role: "admin" | "editor" | "client" | "viewer";
             /**
              * @description Workspace access state
              * @enum {string}
@@ -16540,8 +18610,14 @@ export interface components {
         };
         WorkspaceResponse: {
             avatar_url: string;
+            /** @description Whether the current user can decide an assigned publication review */
+            can_approve: boolean;
+            /** @description Whether the current user can connect or reconnect social accounts */
+            can_connect: boolean;
             /** @description Whether the current user can change workspace content */
             can_edit: boolean;
+            /** @description Whether this deployment accepts new client review requests */
+            client_reviews_enabled?: boolean;
             color: string;
             created_at: string;
             id: string;
@@ -16552,7 +18628,7 @@ export interface components {
              * @description Current user's workspace role
              * @enum {string}
              */
-            role: "admin" | "editor" | "viewer";
+            role: "admin" | "editor" | "client" | "viewer";
             /** @description Whether the current credential satisfies organization SSO */
             sso_authenticated: boolean;
             /** @description Whether the required provider is explicitly linked to this user */
@@ -16622,6 +18698,65 @@ export interface components {
             current_seats: number;
             invitations: components["schemas"]["WorkspaceInvitationResponse"][] | null;
             members: components["schemas"]["WorkspaceMemberResponse"][] | null;
+        };
+        XMessagingAuthorizeInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/XMessagingAuthorizeInputBody.json
+             */
+            readonly $schema?: string;
+            workspace_id: string;
+        };
+        XMessagingAuthorizeOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/XMessagingAuthorizeOutputBody.json
+             */
+            readonly $schema?: string;
+            url: string;
+        };
+        XMessagingCompleteInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/XMessagingCompleteInputBody.json
+             */
+            readonly $schema?: string;
+            code: string;
+            state: string;
+        };
+        XMessagingCompleteOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/XMessagingCompleteOutputBody.json
+             */
+            readonly $schema?: string;
+            workspace_id: string;
+        };
+        XMessagingStopInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/XMessagingStopInputBody.json
+             */
+            readonly $schema?: string;
+            workspace_id: string;
+        };
+        XMessagingSubscribeInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/XMessagingSubscribeInputBody.json
+             */
+            readonly $schema?: string;
+            /** Format: int64 */
+            event_limit: number;
+            /** @enum {string} */
+            event_type: "dm.received" | "dm.sent";
+            workspace_id: string;
         };
     };
     responses: never;
@@ -16962,6 +19097,75 @@ export interface operations {
             };
             /** @description Service Unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "devnull-login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DevNullLoginInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountConnectionResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17603,6 +19807,72 @@ export interface operations {
             };
         };
     };
+    "complete-x-messaging": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["XMessagingCompleteInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["XMessagingCompleteOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "stop-x-messaging-subscription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                subscription_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["XMessagingStopInputBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "disconnect-account": {
         parameters: {
             query?: never;
@@ -17877,6 +20147,198 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "lookup-account-mentions": {
+        parameters: {
+            query?: {
+                /** @description Use 2 to 100 characters, or an exact LinkedIn company vanity name. For Discord bots, omit the query to list roles and broadcast mentions. */
+                query?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Connected destination account */
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MentionLookupOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-x-messaging-readiness": {
+        parameters: {
+            query: {
+                workspace_id: string;
+            };
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Readiness"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "authorize-x-messaging": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["XMessagingAuthorizeInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["XMessagingAuthorizeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "subscribe-x-messaging": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["XMessagingSubscribeInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionResult"];
+                };
+            };
+            /** @description Error */
+            default: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18223,6 +20685,8 @@ export interface operations {
     "get-auth-url": {
         parameters: {
             query: {
+                /** @description Instagram login method. Omitted or oauth uses Facebook Login; instagram_login signs in directly with Instagram. */
+                connection_mode?: "oauth" | "instagram_login";
                 /** @description Workspace ID to link account to */
                 workspace_id: string;
                 /** @description Mastodon server name from config (required for mastodon) */
@@ -19533,12 +21997,18 @@ export interface operations {
             query: {
                 /** @description Workspace ID */
                 workspace_id: string;
-                /** @description Reporting window in days (7, 30, or 90) */
+                /** @description Reporting window: 7, 30, 90, 365 days, or 0 for all time. Custom dates override days. */
                 days?: number;
+                /** @description Inclusive start date (YYYY-MM-DD) in the Workspace timezone, supplied together with to */
+                from?: string;
+                /** @description Inclusive end date (YYYY-MM-DD) in the Workspace timezone, supplied together with from */
+                to?: string;
                 /** @description Optional social account ID used to filter results and content totals */
                 account_id?: string;
+                /** @description Optional comma-separated social account IDs, combined with account_id */
+                account_ids?: string;
                 /** @description Stored result ordering */
-                sort?: "engagement" | "views" | "newest";
+                sort?: "engagement" | "views" | "visibility" | "newest";
                 /** @description Opaque source-bound content cursor */
                 cursor?: string;
                 /** @description Content results per page */
@@ -19557,6 +22027,91 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Overview"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "export-analytics": {
+        parameters: {
+            query: {
+                /** @description Workspace ID */
+                workspace_id: string;
+                /** @description Reporting window: 7, 30, 90, 365 days, or 0 for all time. Custom dates override days. */
+                days?: number;
+                /** @description Inclusive start date (YYYY-MM-DD) in the Workspace timezone, supplied together with to */
+                from?: string;
+                /** @description Inclusive end date (YYYY-MM-DD) in the Workspace timezone, supplied together with from */
+                to?: string;
+                /** @description Optional comma-separated social account IDs. Intersects with account_id and platforms when supplied. */
+                account_ids?: string;
+                /** @description Optional social account ID to export */
+                account_id?: string;
+                /** @description Optional comma-separated platform filter, for example x,bluesky */
+                platforms?: string;
+                /** @description File format. xlsx contains every table plus charts. */
+                format?: "csv" | "xlsx" | "json";
+                /** @description IANA timezone used for publish times and day, week and month grouping */
+                timezone?: string;
+                /** @description Row grouping for the report */
+                group_by?: "post" | "day" | "week" | "month" | "platform" | "account";
+                /** @description Table to export for csv and json. report follows group_by; xlsx always includes all tables. */
+                dataset?: "report" | "posts" | "daily" | "accounts";
+                /** @description Optional comma-separated post metric columns for posts and grouped reports. Defaults to every measured metric. Daily and accounts tables retain their fixed columns. */
+                metrics?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Analytics export file */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    "Content-Type"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string;
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": string;
+                    "text/csv": string;
                 };
             };
             /** @description Bad Request */
@@ -19865,6 +22420,291 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-app-branding": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppBrandingSettings"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-app-branding-image": {
+        parameters: {
+            query?: {
+                organization_default?: boolean;
+            };
+            header?: never;
+            path: {
+                workspace_id: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description PNG branding image */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Content-Type"?: string;
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": string;
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "update-organization-app-branding": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppBrandingUpdate"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppBrandingSettings"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "update-workspace-app-branding": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppBrandingUpdate"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppBrandingSettings"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -20757,6 +23597,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Internal Server Error */
             500: {
                 headers: {
@@ -20810,6 +23659,15 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -20871,6 +23729,15 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21002,6 +23869,15 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -23100,8 +25976,8 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Service Unavailable */
-            503: {
+            /** @description Not Implemented */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -23138,8 +26014,8 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Service Unavailable */
-            503: {
+            /** @description Not Implemented */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -23197,8 +26073,8 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Service Unavailable */
-            503: {
+            /** @description Not Implemented */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -23316,8 +26192,8 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Service Unavailable */
-            503: {
+            /** @description Not Implemented */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -23376,8 +26252,8 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Service Unavailable */
-            503: {
+            /** @description Not Implemented */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -23515,8 +26391,8 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Service Unavailable */
-            503: {
+            /** @description Not Implemented */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -25113,6 +27989,8 @@ export interface operations {
         parameters: {
             query: {
                 epoch: string;
+                /** @description Hold the poll open up to this many milliseconds (0-25000, larger values clamp) until a request is queued. */
+                wait_ms?: number;
             };
             header?: never;
             path: {
@@ -25618,10 +28496,14 @@ export interface operations {
     "list-engagement": {
         parameters: {
             query: {
+                /** @description Filter account activity by kind; omit for all engagement */
+                kind?: "comment" | "mention" | "review";
                 workspace_id: string;
                 platform?: string;
                 account_id?: string;
                 publication_id?: string;
+                /** @description Match comment, mention or review text and author name or handle, ignoring case */
+                search?: string;
                 unread_only?: boolean;
                 archived?: boolean;
                 limit?: number;
@@ -25679,6 +28561,66 @@ export interface operations {
             };
             /** @description Error */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "mark-engagement-read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarkEngagementReadInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarkEngagementReadOutputBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -25752,6 +28694,177 @@ export interface operations {
             };
         };
     };
+    "list-engagement-automation": {
+        parameters: {
+            query: {
+                workspace_id: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationReply"][] | null;
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "stop-engagement-automation": {
+        parameters: {
+            query: {
+                workspace_id: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationReply"][] | null;
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-engagement-item": {
+        parameters: {
+            query: {
+                workspace_id: string;
+            };
+            header?: never;
+            path: {
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EngagementDetail"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "queue-engagement-action": {
         parameters: {
             query?: never;
@@ -25767,12 +28880,14 @@ export interface operations {
             };
         };
         responses: {
-            /** @description No Content */
-            204: {
+            /** @description OK */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["EngagementActionOutputBody"];
+                };
             };
             /** @description Error */
             default: {
@@ -28356,6 +31471,435 @@ export interface operations {
             };
         };
     };
+    "list-image-generations": {
+        parameters: {
+            query: {
+                workspace_id: string;
+                project_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListImageGenerationsOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "create-image-generation": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImageGenerationRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageGenerationRun"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "image-generation-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageGenerationConfigOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-image-generation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageGenerationRun"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "inbox-activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InboxActivityInputBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "inbox-changes": {
+        parameters: {
+            query: {
+                workspace_id: string;
+                cursor?: string;
+                wait_seconds?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxChangePage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "inbox-summary": {
+        parameters: {
+            query: {
+                workspace_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxSummary"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "list-jobs": {
         parameters: {
             query?: {
@@ -28373,6 +31917,8 @@ export interface operations {
                 run_from?: string;
                 /** @description Include jobs scheduled before this RFC3339 timestamp */
                 run_before?: string;
+                /** @description Restrict to one kind of work; publishing lists only post delivery jobs */
+                category?: "publishing";
             };
             header?: never;
             path?: never;
@@ -28443,6 +31989,47 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-link-preview": {
+        parameters: {
+            query: {
+                /** @description http(s) page URL to read Open Graph metadata from */
+                url: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkPreviewBody"];
                 };
             };
             /** @description Unprocessable Entity */
@@ -29455,6 +33042,154 @@ export interface operations {
             };
         };
     };
+    "optimize-media-image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Original image ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OptimizeMediaImageOutputBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "prepare-media-image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrepareMediaImageBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrepareMediaImageOutputBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "restore-media": {
         parameters: {
             query?: never;
@@ -30149,6 +33884,8 @@ export interface operations {
                 workspace_id: string;
                 platform?: string;
                 account_id?: string;
+                search?: string;
+                unread_only?: boolean;
                 archived?: boolean;
                 limit?: number;
                 offset?: number;
@@ -30238,6 +33975,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MessagePage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "collect-conversation-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MessageHistoryInputBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "retry-conversation-message": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetryMessageInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectMessage"];
                 };
             };
             /** @description Error */
@@ -31545,8 +35350,8 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Service Unavailable */
-            503: {
+            /** @description Not Implemented */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -31616,8 +35421,8 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Service Unavailable */
-            503: {
+            /** @description Not Implemented */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -32484,6 +36289,93 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GeneratePostOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "shorten-post": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ShortenPostInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShortenResult"];
                 };
             };
             /** @description Bad Request */
@@ -33581,6 +37473,35 @@ export interface operations {
             };
         };
     };
+    "get-publication-builder-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicationBuilderConfigOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "get-publication-build": {
         parameters: {
             query?: never;
@@ -33794,6 +37715,186 @@ export interface operations {
             };
         };
     };
+    "save-publication-option": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                option_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavePublicationOptionInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Build"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "commit-publication-option": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                option_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommitPublicationOptionInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommitPublicationBuildOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "retry-publication-build": {
         parameters: {
             query?: never;
@@ -33871,6 +37972,78 @@ export interface operations {
             };
             /** @description Service Unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "update-series-concept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublicationSeriesConceptInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Build"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "generate-series-post": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartPublicationSeriesConceptInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Build"];
+                };
+            };
+            /** @description Error */
+            default: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -34101,6 +38274,160 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "confirm-batch-schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchScheduleConfirmInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchScheduleOutcome"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "preview-batch-schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchSchedulePreviewInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchSchedulePreviewOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "preview-text-card": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewTextCardInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewTextCardOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -34835,6 +39162,180 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-publication-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicationReviewResponse"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "request-publication-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublicationReviewInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicationReviewResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "decide-publication-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                review_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublicationReviewDecisionInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicationReviewResponse"];
                 };
             };
             /** @description Forbidden */
@@ -36231,6 +40732,112 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "preview-screenshot-template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewScreenshotTemplateInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewScreenshotTemplateOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -38554,6 +43161,58 @@ export interface operations {
             };
         };
     };
+    "list-video-project-summaries": {
+        parameters: {
+            query: {
+                /** @description Workspace ID */
+                workspace_id: string;
+                /** @description Include projects in Trash */
+                include_trash?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoProjectSummaryResponse"][] | null;
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "list-video-projects": {
         parameters: {
             query: {
@@ -40705,6 +45364,92 @@ export interface operations {
             };
         };
     };
+    "list-workflow-run-summaries": {
+        parameters: {
+            query: {
+                workspace_id: string;
+                workflow_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunSummary"][] | null;
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "list-workflow-runs": {
         parameters: {
             query: {
@@ -40983,6 +45728,97 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["WorkflowRevisionInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRun"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "retry-workflow-run": {
+        parameters: {
+            query: {
+                workspace_id: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowRunRetryRequest"];
             };
         };
         responses: {
@@ -41862,6 +46698,97 @@ export interface operations {
             };
         };
     };
+    "stop-workflow-replies": {
+        parameters: {
+            query: {
+                workspace_id: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowRevisionInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Workflow"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "test-workflow-node": {
         parameters: {
             query: {
@@ -42004,6 +46931,56 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "preview-workspace-invitation": {
+        parameters: {
+            query?: {
+                /** @description Raw invitation token from the invitation link */
+                token?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceInvitationPreviewResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -42929,6 +47906,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Unprocessable Entity */
             422: {
                 headers: {
@@ -43077,7 +48063,7 @@ export interface operations {
                 /** @description Case-insensitive member or invitation email search */
                 q?: string;
                 /** @description Filter by role */
-                role?: "all" | "admin" | "editor" | "viewer";
+                role?: "all" | "admin" | "editor" | "client" | "viewer";
                 /** @description Filter by member access or exact invitation lifecycle state */
                 status?: "all" | "active" | "inactive" | "pending" | "created" | "queued" | "sent" | "delivered" | "delivery_failed" | "delivery_unavailable" | "expired" | "revoked" | "accepted";
             };
@@ -43098,6 +48084,192 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["WorkspaceTeamOutputBody"];
                 };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-saved-mentions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedMentionResponse"][] | null;
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "save-saved-mention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavedMentionSaveInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedMentionResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "delete-saved-mention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Forbidden */
             403: {

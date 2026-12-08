@@ -8,10 +8,10 @@
  * against actually-presented frames instead of every animation frame.
  */
 
-export const SEEK_MIN_INTERVAL_MS = 32;
+const SEEK_MIN_INTERVAL_MS = 32;
 
 /** Handle for a scheduled trailing flush; cancel() unschedules it. */
-export interface ScheduledFlush {
+interface ScheduledFlush {
 	cancel(): void;
 }
 
@@ -22,12 +22,6 @@ export function seekDriftExceeded(
 	toleranceSeconds: number
 ): boolean {
 	return Math.abs(currentTime - targetTime) > toleranceSeconds;
-}
-
-export function supportsVideoFrameCallback(video: {
-	requestVideoFrameCallback?: HTMLVideoElement['requestVideoFrameCallback'];
-}): boolean {
-	return typeof video.requestVideoFrameCallback === 'function';
 }
 
 interface SeekSchedulerOptions {
@@ -77,14 +71,6 @@ export class SeekScheduler {
 		if (this.timerHandle === null) {
 			this.timerHandle = this.schedule(() => this.flush(), this.minIntervalMs - elapsed);
 		}
-	}
-
-	/** Apply immediately regardless of the window; drops any pending target. */
-	requestImmediate(target: number): void {
-		if (this.detached) return;
-		this.clearTimer();
-		this.pendingTarget = null;
-		this.applyNow(target);
 	}
 
 	/** Apply the latest coalesced target now, if one is pending. */

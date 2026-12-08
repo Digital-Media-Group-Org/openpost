@@ -8,11 +8,11 @@ import type {
 	KeyframeTrack,
 	SpatialBezierTangents,
 	TimelineItem
-} from '$lib/video-editor/project/types';
-import { applyEasingConfig } from './easing';
+} from '#lib/video-editor/project/types.ts';
+import { evaluateEasing } from './easing';
 import { activeVectorKeyframes, vectorPropertyForComponent } from './vector-keyframes';
-import { parseEffectKeyframeProperty } from '$lib/video-editor/effects/effect-keyframes';
-import { getGpuEffect } from '$lib/video-editor/effects/gpu/registry';
+import { parseEffectKeyframeProperty } from '#lib/video-editor/effects/effect-keyframes.ts';
+import { getGpuEffect } from '#lib/video-editor/effects/gpu/registry.ts';
 import { MAX_PACKED_COLOR } from './color-keyframes';
 import { parsePathVertexKeyframeProperty, pathVertexPropertyLabel } from './path-vertex-keyframes';
 
@@ -66,11 +66,6 @@ export interface GraphCoordinate {
 	y: number;
 }
 
-export interface GraphDataCoordinate {
-	frame: number;
-	value: number;
-}
-
 export const GRAPH_PADDING: GraphPadding = {
 	top: 18,
 	right: 12,
@@ -78,7 +73,7 @@ export const GRAPH_PADDING: GraphPadding = {
 	left: 44
 };
 
-export const PROPERTY_VALUE_RANGES = {
+const PROPERTY_VALUE_RANGES = {
 	x: { min: -1000, max: 2000, unit: 'px', decimals: 0 },
 	y: { min: -1000, max: 2000, unit: 'px', decimals: 0 },
 	width: { min: 0, max: 2000, unit: 'px', decimals: 0 },
@@ -124,7 +119,7 @@ export const PROPERTY_VALUE_RANGES = {
 	taperEndLength: { min: 0, max: 100, unit: '%', decimals: 0 }
 } satisfies Record<BuiltInKeyframeProperty, PropertyValueRange>;
 
-export function propertyValueRange(property: KeyframeProperty): PropertyValueRange {
+function propertyValueRange(property: KeyframeProperty): PropertyValueRange {
 	const pathVertex = parsePathVertexKeyframeProperty(property);
 	if (pathVertex) {
 		const isPosition = pathVertex.component === 'positionX' || pathVertex.component === 'positionY';
@@ -276,19 +271,6 @@ export function graphPoint(
 	};
 }
 
-export function graphCoordinates(
-	x: number,
-	y: number,
-	viewport: GraphViewport,
-	padding = GRAPH_PADDING
-): GraphDataCoordinate {
-	const dimensions = graphDimensions(viewport, padding);
-	return {
-		frame: viewport.startFrame + ((x - dimensions.left) / dimensions.width) * dimensions.frameRange,
-		value: viewport.maxValue - ((y - dimensions.top) / dimensions.height) * dimensions.valueRange
-	};
-}
-
 export function curvePath(
 	start: EditorKeyframe,
 	end: EditorKeyframe,
@@ -297,11 +279,10 @@ export function curvePath(
 ): string {
 	const first = graphPoint(start.frame, start.value, viewport);
 	const last = graphPoint(end.frame, end.value, viewport);
-	const config = start.easingConfig ?? { type: start.easing };
 	const points: string[] = [];
 	for (let index = 0; index <= samples; index++) {
 		const progress = index / samples;
-		const eased = applyEasingConfig(progress, config);
+		const eased = evaluateEasing(progress, start.easing, start.easingConfig);
 		const x = first.x + progress * (last.x - first.x);
 		const y = first.y + eased * (last.y - first.y);
 		points.push(`${index === 0 ? 'M' : 'L'} ${x.toFixed(2)},${y.toFixed(2)}`);

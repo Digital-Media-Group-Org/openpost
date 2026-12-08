@@ -1,16 +1,17 @@
 <script lang="ts">
+	import { toUserMessage } from '#lib/errors.ts';
 	import { onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
-	import type { components } from '$lib/api/types';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { Badge } from '$lib/components/ui/badge';
-	import { Button } from '$lib/components/ui/button';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import * as Select from '$lib/components/ui/select';
-	import { Label } from '$lib/components/ui/label';
-	import { m } from '$lib/paraglide/messages';
-	import { client } from '$lib/api/client';
+	import type { components } from '#lib/api/types.js';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { client } from '#lib/api/client.ts';
 	import {
 		adminQueryKeys,
 		isAccountFeaturesQueryKey,
@@ -19,8 +20,8 @@
 		organizationQueryKeys,
 		publicProfileQueryKeys
 	} from '@openpost/query-catalog';
-	import { queryClient } from '$lib/query/client';
-	import { auth } from '$lib/stores/auth';
+	import { queryClient } from '#lib/query/client.ts';
+	import { auth } from '#lib/stores/auth.ts';
 
 	type InstanceUser = components['schemas']['InstanceUserResponse'];
 
@@ -124,7 +125,7 @@
 			}, 1000);
 		} catch (cause) {
 			if (sequence === requestSequence && user?.id === targetUser.id) {
-				error = cause instanceof Error ? cause.message : m.settings_instance_change_plan_failed();
+				error = toUserMessage(cause, m.settings_instance_change_plan_failed());
 			}
 		} finally {
 			if (sequence === requestSequence && user?.id === targetUser.id) saving = false;
@@ -158,7 +159,7 @@
 			}, 1000);
 		} catch (cause) {
 			if (sequence === requestSequence && user?.id === targetUser.id) {
-				error = cause instanceof Error ? cause.message : m.settings_instance_change_plan_failed();
+				error = toUserMessage(cause, m.settings_instance_change_plan_failed());
 			}
 		} finally {
 			if (sequence === requestSequence && user?.id === targetUser.id) saving = false;
@@ -186,7 +187,7 @@
 			{#if currentPlan}
 				<div class="flex items-center gap-2">
 					<span class="text-sm text-muted-foreground">{m.settings_instance_current_plan()}:</span>
-					<Badge class="border-primary/15 bg-primary/10 text-primary">
+					<Badge tone="info">
 						{planOptions.find((p) => p.value === currentPlan)?.label || currentPlan}
 					</Badge>
 				</div>
@@ -233,10 +234,10 @@
 					variant="destructive"
 					onclick={removePlan}
 					disabled={saving || success}
-					class="mr-auto"
+					class="me-auto"
 				>
 					{#if saving}
-						<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+						<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
 					{/if}
 					{m.settings_instance_remove_plan()}
 				</Button>
@@ -246,7 +247,7 @@
 			</Button>
 			<Button onclick={savePlan} disabled={!selectedPlan || saving || success}>
 				{#if saving}
-					<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+					<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
 				{/if}
 				{m.settings_instance_apply_plan()}
 			</Button>

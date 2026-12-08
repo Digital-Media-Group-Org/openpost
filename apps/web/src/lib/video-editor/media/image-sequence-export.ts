@@ -11,11 +11,11 @@ import { TimelineFrameRenderer } from './render-export';
 import type { Project } from '../project/types';
 import type { RenderExportProgress } from './render-export';
 import { projectOutputDurationFrames } from './render-plan';
-import { sanitizeWorkspaceFileName } from '../workspace-fs/paths';
-import { writeBlob, removeEntry, exists, listDirectory } from '../workspace-fs/fs-primitives';
-import { projectExportsDir } from '../workspace-fs/paths';
+import { sanitizeWorkspaceFileName } from '@openpost/editor-shared/workspace';
+import { writeBlob, removeEntry, exists, listDirectory } from '@openpost/editor-shared/workspace';
+import { projectExportsDir } from '@openpost/editor-shared/workspace';
 import { exportStorageRoot } from '../workspace-fs/export-storage';
-import { withKeyLock } from '../workspace-fs/with-key-lock';
+import { withKeyLock } from '@openpost/editor-shared/workspace';
 
 export type ImageSequenceFormat = 'png' | 'jpeg' | 'webp';
 
@@ -79,8 +79,8 @@ export type ImageSequenceResult =
 	| ImageSequenceDirectoryHandleResult;
 
 export const IMAGE_SEQUENCE_BATCH_SIZE = 8;
-export const ZIP_MAX_FRAMES = 2500;
-export const ZIP_MAX_ESTIMATED_BYTES = 500 * 1024 * 1024;
+const ZIP_MAX_FRAMES = 2500;
+const ZIP_MAX_ESTIMATED_BYTES = 500 * 1024 * 1024;
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
 	if (signal?.aborted) throw new DOMException('Export cancelled.', 'AbortError');
@@ -107,7 +107,7 @@ export function sanitizeSequenceBaseName(projectName: string): string {
 	return base;
 }
 
-export function formatSequenceFileName(
+function formatSequenceFileName(
 	baseName: string,
 	index: number,
 	totalFrames: number,
@@ -118,7 +118,7 @@ export function formatSequenceFileName(
 	return `${baseName}_${String(index + 1).padStart(pad, '0')}.${ext}`;
 }
 
-export function estimateSequenceBytes(
+function estimateSequenceBytes(
 	format: ImageSequenceFormat,
 	width: number,
 	height: number,
@@ -128,7 +128,7 @@ export function estimateSequenceBytes(
 	return Math.ceil(width * height * bytesPerPixel * frameCount);
 }
 
-export function resolveSequenceRange(project: Project, range: ImageSequenceExportOptions['range']) {
+function resolveSequenceRange(project: Project, range: ImageSequenceExportOptions['range']) {
 	const full = projectOutputDurationFrames(project);
 	const startFrame = Math.max(0, Math.floor(range?.startFrame ?? 0));
 	const endFrame = Math.min(full, Math.ceil(range?.endFrame ?? full));
@@ -136,7 +136,7 @@ export function resolveSequenceRange(project: Project, range: ImageSequenceExpor
 	return { startFrame, endFrame, totalFrames };
 }
 
-export function isZipFallbackSafe(
+function isZipFallbackSafe(
 	format: ImageSequenceFormat,
 	width: number,
 	height: number,
@@ -219,12 +219,6 @@ export async function canEncodeWebP(): Promise<boolean> {
 	} catch {
 		return false;
 	}
-}
-
-export async function canEncodeImageSequenceFormat(format: ImageSequenceFormat): Promise<boolean> {
-	if (format === 'png' || format === 'jpeg') return true;
-	if (format === 'webp') return canEncodeWebP();
-	return false;
 }
 
 export async function* renderImageSequenceFrames(

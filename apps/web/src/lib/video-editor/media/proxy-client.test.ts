@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { MediaMetadata } from './types';
+import type { MediaMetadata } from '@openpost/editor-shared/media';
 import type { ProxyRequest, ProxyWorkerResponse } from './proxy-worker';
 import { mediaTaskId, mediaTasks } from './media-tasks.svelte';
-import { cachedProxy, clearProxyCache, getAutomaticProxy, getProxy } from './proxy-client';
+import { cachedProxy, clearProxyCache, getAutomaticProxy } from './proxy-client';
 
 class ControlledWorker {
 	static instances: ControlledWorker[] = [];
@@ -91,36 +91,6 @@ it('replaces an invalidated source without returning its previous in-flight prox
 	expect(await cachedProxy(source.id)!.text()).toBe('fresh proxy');
 });
 
-it('starts a fresh automatic job when a caller arrives immediately after its last waiter cancels', async () => {
-	const source = media();
-	const controller = new AbortController();
-	const cancelled = observe(getAutomaticProxy(source, undefined, controller.signal));
-	await decoder(0);
-	controller.abort();
-	const fresh = observe(getAutomaticProxy(source));
-	const second = await decoder(1);
-	second.reply({ type: 'complete', blob: new Blob(['fresh proxy']) });
-	expect((await cancelled).error).toMatchObject({ name: 'AbortError' });
-	expect(await (await fresh).blob!.text()).toBe('fresh proxy');
-});
-
-it('keeps a shared encode alive and reports progress to a caller whose peer cancels', async () => {
-	const source = media();
-	const controller = new AbortController();
-	const first = observe(getProxy(source, undefined, controller.signal));
-	const progress = vi.fn();
-	const second = observe(getProxy(source, progress));
-	const worker = await decoder(0);
-	controller.abort();
-	await vi.waitFor(async () => expect((await first).error).toMatchObject({ name: 'AbortError' }));
-	expect(worker.terminated).toBe(false);
-	worker.reply({ type: 'progress', progress: 0.5 });
-	expect(progress).toHaveBeenCalledWith(0.5);
-	worker.reply({ type: 'complete', blob: new Blob(['shared proxy']) });
-	expect(await (await second).blob!.text()).toBe('shared proxy');
-	expect(ControlledWorker.instances).toHaveLength(1);
-});
-
 it('cancels queued task waiters promptly while keeping subsequent background encodes serialized', async () => {
 	const firstSource = media();
 	const first = observe(getAutomaticProxy(firstSource));
@@ -176,3 +146,66 @@ it.each(['resolve', 'reject'])(
 		expect(await cachedProxy(source.id)!.text()).toBe('fresh');
 	}
 );
+
+interface MemoryDirectory {
+	getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<MemoryDirectory>;
+	getFileHandle(
+		name: string,
+		options?: { create?: boolean }
+	): Promise<{
+		getFile(): Promise<File>;
+		createWritable(): Promise<{ write(blob: Blob): Promise<void>; close(): Promise<void> }>;
+	}>;
+	removeEntry(name: string): Promise<void>;
+}
+
+/** Minimal in-memory Origin Private File System for the proxy cache. */
+function memoryDirectory(): MemoryDirectory {
+	const directories = new Map<string, MemoryDirectory>();
+	const files = new Map<string, Blob>();
+	return {
+		async getDirectoryHandle(name, options) {
+			let directory = directories.get(name);
+			if (!directory) {
+				if (!options?.create) throw new DOMException('missing', 'NotFoundError');
+				directory = memoryDirectory();
+				directories.set(name, directory);
+			}
+			return directory;
+		},
+		async getFileHandle(name, options) {
+			if (!files.has(name) && !options?.create) throw new DOMException('missing', 'NotFoundError');
+			return {
+				getFile: async () => new File([files.get(name) ?? new Blob()], name),
+				createWritable: async () => {
+					const parts: Blob[] = [];
+					return {
+						write: async (blob) => void parts.push(blob),
+						close: async () => void files.set(name, new Blob(parts))
+					};
+				}
+			};
+		},
+		async removeEntry(name) {
+			directories.delete(name);
+			files.delete(name);
+		}
+	};
+}
+
+it('reuses a proxy encoded in an earlier session instead of encoding again', async () => {
+	const root = memoryDirectory();
+	vi.stubGlobal('navigator', { storage: { getDirectory: async () => root } });
+	const source = media();
+	const first = observe(getAutomaticProxy(source));
+	(await decoder(0)).reply({ type: 'complete', blob: new Blob(['persisted proxy']) });
+	expect(await (await first).blob!.text()).toBe('persisted proxy');
+
+	vi.resetModules();
+	const reopened = await import('./proxy-client');
+	await vi.waitFor(async () => {
+		const restored = await reopened.getAutomaticProxy(source);
+		expect(await restored.text()).toBe('persisted proxy');
+	});
+	expect(ControlledWorker.instances).toHaveLength(1);
+});

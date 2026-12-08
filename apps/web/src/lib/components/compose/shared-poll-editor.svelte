@@ -1,10 +1,11 @@
 <script lang="ts">
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
 	import { untrack } from 'svelte';
-	import { Button } from '$lib/components/ui/button';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import { m } from '$lib/paraglide/messages';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	import PollContentFields from './poll-content-fields.svelte';
 	import PollDestinationEditor from './poll-destination-editor.svelte';
 	import {
@@ -124,17 +125,23 @@
 					<Button variant="ghost" size="sm" onclick={() => onOpenChange(true)}
 						>{m.compose_poll_edit()}</Button
 					>
-					<Button
-						variant="ghost"
-						size="icon-sm"
-						aria-label={m.compose_remove_poll()}
-						onclick={() => onChange(undefined)}><ThemeIcon role="close" class="size-4" /></Button
-					>
+					<Tip label={m.compose_remove_poll()}>
+						{#snippet trigger(tipProps)}
+							<Button
+								{...tipProps}
+								variant="ghost"
+								size="icon-sm"
+								aria-label={m.compose_remove_poll()}
+								onclick={() => onChange(undefined)}
+								><ThemeIcon role="close" class="size-4" /></Button
+							>
+						{/snippet}
+					</Tip>
 				</div>
 			{/if}
 		</div>
-		<p class="mt-1 pl-8 text-sm break-words">{content.question}</p>
-		<p class="mt-1 line-clamp-2 pl-8 text-xs break-words text-muted-foreground">
+		<p class="mt-1 ps-8 text-sm break-words">{content.question}</p>
+		<p class="mt-1 line-clamp-2 ps-8 text-xs break-words text-muted-foreground">
 			{content.options.map((option) => option.text).join(' · ')}
 		</p>
 		{#if activeDestination}
@@ -154,6 +161,7 @@
 						<p>{m.compose_poll_review_accounts()}</p>
 						<div class="mt-1 flex flex-wrap gap-1">
 							{#each unresolved as destination (destination.id)}<Button
+									multiline
 									variant="ghost"
 									size="sm"
 									class="max-w-full justify-start whitespace-normal text-current hover:text-current"

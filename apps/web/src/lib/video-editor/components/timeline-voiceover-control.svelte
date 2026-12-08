@@ -1,13 +1,15 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { Button } from '$lib/components/ui/button';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import * as Popover from '$lib/components/ui/popover';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { voiceoverRecorder } from '$lib/video-editor/recorder/voiceover-recorder.svelte';
-	import { toast } from 'svelte-sonner';
+	import { m } from '#lib/paraglide/messages.js';
+	import { mergeProps } from 'bits-ui';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import * as Popover from '#lib/components/ui/popover/index.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { voiceoverRecorder } from '#lib/video-editor/recorder/voiceover-recorder.svelte.ts';
+	import { showToast } from '#lib/toast.ts';
 
 	let {
 		projectId,
@@ -45,7 +47,7 @@
 	$effect(() => {
 		const error = voiceoverRecorder.error;
 		if (!error) return;
-		toast.error(errorMessage(error));
+		showToast(errorMessage(error), 'error');
 		voiceoverRecorder.clearError();
 	});
 
@@ -84,45 +86,51 @@
 	{#if voiceoverRecorder.status === 'idle' || voiceoverRecorder.status === 'requesting'}
 		<div
 			class="shrink-0 items-center gap-0.5 {voiceoverRecorder.status === 'idle'
-				? 'hidden @min-[800px]/program:flex'
+				? 'hidden @min-[520px]/program:flex'
 				: 'flex'}"
 			data-voiceover-control
 		>
-			<Button
-				size="icon-xs"
-				variant="ghost"
-				disabled={voiceoverRecorder.status === 'requesting'}
-				aria-label={m.video_editor_voiceover_record()}
-				title={m.video_editor_voiceover_record_hint()}
-				onclick={start}
-			>
-				{#if voiceoverRecorder.status === 'requesting'}
-					<ProtectedIcon icon="loading" class="size-3.5 animate-spin motion-reduce:animate-none" />
-				{:else}
-					<ProtectedIcon icon="editor-record" class="size-3.5 text-red-400" />
-				{/if}
-			</Button>
+			<Tip label={m.video_editor_voiceover_record()} hint={m.video_editor_voiceover_record_hint()}>
+				{#snippet trigger(props)}
+					<Button
+						{...props}
+						size="icon-xs"
+						variant="ghost"
+						disabled={voiceoverRecorder.status === 'requesting'}
+						aria-label={m.video_editor_voiceover_record()}
+						onclick={start}
+					>
+						{#if voiceoverRecorder.status === 'requesting'}
+							<ProtectedIcon
+								icon="loading"
+								class="size-3.5 animate-spin motion-reduce:animate-none"
+							/>
+						{:else}
+							<ProtectedIcon icon="editor-voiceover" class="size-3.5" />
+						{/if}
+					</Button>
+				{/snippet}
+			</Tip>
 			<Popover.Root bind:open={settingsOpen}>
 				<Popover.Trigger>
-					{#snippet child({ props })}
-						<Button
-							{...props}
-							size="icon-xs"
-							variant="ghost"
-							disabled={voiceoverRecorder.status === 'requesting'}
-							aria-label={m.video_editor_voiceover_settings()}
-						>
-							<ThemeIcon role="chevron-down" class="size-3" />
-						</Button>
+					{#snippet child({ props: popoverProps })}
+						<Tip label={m.video_editor_voiceover_settings()}>
+							{#snippet trigger(tipProps)}
+								<Button
+									{...mergeProps(popoverProps, tipProps)}
+									size="icon-xs"
+									variant="ghost"
+									disabled={voiceoverRecorder.status === 'requesting'}
+									aria-label={m.video_editor_voiceover_settings()}
+								>
+									<ThemeIcon role="chevron-down" class="size-3" />
+								</Button>
+							{/snippet}
+						</Tip>
 					{/snippet}
 				</Popover.Trigger>
 				<Popover.Content side="top" align="start" class="video-editor-theme w-72 space-y-3 p-3">
-					<div>
-						<p class="text-xs font-semibold">{m.video_editor_voiceover_settings()}</p>
-						<p class="mt-0.5 text-[10px] leading-4 text-muted-foreground">
-							{m.video_editor_voiceover_settings_hint()}
-						</p>
-					</div>
+					<p class="text-xs font-semibold">{m.video_editor_voiceover_settings()}</p>
 					<label class="block space-y-1 text-xs">
 						<span>{m.video_editor_voiceover_microphone()}</span>
 						<AppSelect
@@ -133,7 +141,7 @@
 						/>
 					</label>
 					<div
-						class="h-1.5 overflow-hidden rounded-full bg-[oklch(0.24_0.01_55)]"
+						class="h-1.5 overflow-hidden rounded-full bg-[var(--video-editor-control)]"
 						role="meter"
 						aria-label={m.video_editor_voiceover_input_level()}
 						aria-valuemin="0"
@@ -142,8 +150,8 @@
 					>
 						<div
 							class="h-full rounded-full transition-[width] duration-75 {meterWidth > 85
-								? 'bg-red-400'
-								: 'bg-[oklch(0.72_0.14_45)]'}"
+								? 'bg-[var(--video-editor-danger)]'
+								: 'bg-[var(--video-editor-accent-strong)]'}"
 							style:width={`${meterWidth}%`}
 						></div>
 					</div>
@@ -209,22 +217,19 @@
 							</Button>
 						</div>
 					</div>
-					<p class="flex gap-2 text-[10px] leading-4 text-muted-foreground">
-						<ThemeIcon role="audio" class="mt-0.5 size-3.5 shrink-0" />
-						<span>{m.video_editor_voiceover_headphones_hint()}</span>
-					</p>
 				</Popover.Content>
 			</Popover.Root>
 		</div>
 	{:else}
 		<div
-			class="flex shrink-0 items-center gap-1 rounded-md bg-red-500/10 px-1"
+			class="flex shrink-0 items-center gap-1 rounded-md bg-[color-mix(in_oklch,var(--video-editor-danger)_10%,transparent)] px-1"
 			role="group"
 			aria-label={m.video_editor_voiceover_active()}
 			data-voiceover-control
 		>
 			<span
-				class="size-2 rounded-full bg-red-400 {voiceoverRecorder.status === 'recording'
+				class="size-2 rounded-full bg-[var(--video-editor-danger)] {voiceoverRecorder.status ===
+				'recording'
 					? 'animate-pulse motion-reduce:animate-none'
 					: ''}"
 				aria-hidden="true"
@@ -239,12 +244,12 @@
 				</span>
 			{:else}
 				<div
-					class="hidden h-1.5 w-10 overflow-hidden rounded-full bg-[oklch(0.24_0.01_55)] sm:block"
+					class="hidden h-1.5 w-10 overflow-hidden rounded-full bg-[var(--video-editor-control)] sm:block"
 				>
 					<div
 						class="h-full rounded-full {meterWidth > 85
-							? 'bg-red-400'
-							: 'bg-[oklch(0.72_0.14_45)]'}"
+							? 'bg-[var(--video-editor-danger)]'
+							: 'bg-[var(--video-editor-accent-strong)]'}"
 						style:width={`${meterWidth}%`}
 					></div>
 				</div>
@@ -271,7 +276,7 @@
 					aria-label={m.video_editor_voiceover_stop()}
 					onclick={() => void voiceoverRecorder.stop(projectId, m.video_editor_voiceover_track())}
 				>
-					<ProtectedIcon icon="editor-stop" class="text-red-400" />
+					<ProtectedIcon icon="editor-stop" class="text-[var(--video-editor-danger)]" />
 				</Button>
 				<Button
 					size="icon-xs"

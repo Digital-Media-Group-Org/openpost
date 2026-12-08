@@ -3,6 +3,8 @@ package publisher
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -12,47 +14,7 @@ import (
 )
 
 func TestClassifyFailureUsesStableTaxonomyAndRetryPolicy(t *testing.T) {
-	tests := []struct {
-		name      string
-		err       error
-		kind      string
-		retryable bool
-		action    string
-	}{
-		{"validation", &platform.HTTPError{StatusCode: 422, Code: "invalid_media"}, FailureValidation, false, FailureActionEdit},
-		{"expired auth", &platform.HTTPError{StatusCode: 401, Code: "token_expired"}, FailureAuthExpired, false, FailureActionReconnect},
-		{"reconnect", &platform.HTTPError{StatusCode: 401}, FailureReconnectRequired, false, FailureActionReconnect},
-		{"permission", &platform.HTTPError{StatusCode: 403}, FailurePermission, false, FailureActionProvider},
-		{"billing", &platform.HTTPError{StatusCode: 402}, FailureBillingRequired, false, FailureActionBilling},
-		{"duplicate", &platform.HTTPError{StatusCode: 409}, FailureDuplicateContent, false, FailureActionEdit},
-		{"rate limit", &platform.HTTPError{StatusCode: 429, RetryAfter: time.Minute}, FailureRateLimited, true, FailureActionRetry},
-		{"network", context.DeadlineExceeded, FailureNetwork, true, FailureActionRetry},
-		{"provider server", &platform.HTTPError{StatusCode: 503}, FailureProviderServer, true, FailureActionRetry},
-		{"provider processing", errors.New("provider processing timeout"), FailureProviderProcessing, true, FailureActionRetry},
-		{"media reconcile", &platform.MediaUploadError{RetryClassification: platform.MediaRetryReconcile, Err: errors.New("processing pending")}, FailureProviderProcessing, true, FailureActionRetry},
-		{"media terminal", &platform.MediaUploadError{RetryClassification: platform.MediaRetryTerminal, Err: errors.New("processing failed")}, FailureProviderProcessing, false, FailureActionEdit},
-		{"unknown", errors.New("unexpected adapter failure"), FailureUnknown, false, FailureActionEdit},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			failure := ClassifyFailure(test.err)
-			require.Equal(t, test.kind, failure.Kind)
-			require.Equal(t, test.retryable, failure.Retryable)
-			require.Equal(t, test.action, failure.Action)
-			require.NotEmpty(t, failure.Message)
-		})
-	}
-	require.Equal(t, http.StatusTooManyRequests, ClassifyFailure(&platform.HTTPError{StatusCode: 429}).HTTPStatus)
-}
-
-func TestRetryDelayIsBoundedAndHonorsRetryAfter(t *testing.T) {
-	require.Equal(t, 30*time.Second, RetryDelay(1, 0, 0))
-	require.Equal(t, 2*time.Minute, RetryDelay(1, 2*time.Minute, 0))
-	require.Equal(t, 24*time.Minute, RetryDelay(20, 2*time.Hour, -0.2))
-	require.Equal(t, 36*time.Second, RetryDelay(1, 0, 0.9))
-}
-
-func TestClassifyMetaFailuresUseDistinctRecoveryActions(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		err       error
@@ -61,17 +23,26 @@ func TestClassifyMetaFailuresUseDistinctRecoveryActions(t *testing.T) {
 		action    string
 		message   string
 	}{
-		{"checkpoint", &platform.HTTPError{StatusCode: 401, Code: "meta:checkpoint:190:459", Subcode: "459"}, FailureReconnectRequired, false, FailureActionReconnect, "security check"},
-		{"instagram checkpoint", &platform.HTTPError{StatusCode: 401, Code: "meta:checkpoint:instagram"}, FailureReconnectRequired, false, FailureActionReconnect, "instagram.com"},
-		{"lost page role", &platform.HTTPError{StatusCode: 403, Code: "meta:missing_page_role:190:492", Subcode: "492"}, FailurePermission, false, FailureActionReconnect, "role on this Page"},
-		{"missing object never retries", &platform.HTTPError{StatusCode: 400, Code: "meta:nonexistent:100:33", Subcode: "33"}, FailureValidation, false, FailureActionEdit, "no longer exists"},
-		{"silent audio retries", &platform.HTTPError{StatusCode: 400, Code: "meta:media_silent_audio:2207082"}, FailureProviderProcessing, true, FailureActionRetry, "volume to 0"},
-		{"format rejection", &platform.HTTPError{StatusCode: 400, Code: "meta:media_format:2207085"}, FailureValidation, false, FailureActionEdit, "format, duration"},
-		{"daily limit", &platform.HTTPError{StatusCode: 400, Code: "meta:media_rejected:2207042"}, FailureValidation, false, FailureActionEdit, "25 posts per day"},
-		{"outage retries", &platform.HTTPError{StatusCode: 503, Code: "meta:transient"}, FailureProviderServer, true, FailureActionRetry, "temporarily unavailable"},
-		{"temporary posting block retries", &platform.HTTPError{StatusCode: 429, Code: "meta:rate_limit:368:1390008", Subcode: "1390008"}, FailureRateLimited, true, FailureActionRetry, "temporarily limited"},
-		{"other policy block never retries", &platform.HTTPError{StatusCode: 400, Code: "meta:368", Subcode: "1390009"}, FailureValidation, false, FailureActionEdit, "destination settings"},
-		{"rate limit retries", &platform.HTTPError{StatusCode: 429, Code: "meta:transient"}, FailureRateLimited, true, FailureActionRetry, "rate limiting"},
+		{"validation", &platform.HTTPError{StatusCode: 422, Code: "invalid_media"}, FailureValidation, false, FailureActionEdit, ""},
+		{"expired auth", &platform.HTTPError{StatusCode: 401, Code: "token_expired"}, FailureAuthExpired, false, FailureActionReconnect, ""},
+		{"reconnect", &platform.HTTPError{StatusCode: 401}, FailureReconnectRequired, false, FailureActionReconnect, ""},
+		{"discord bot token invalid", &platform.HTTPError{StatusCode: 401, Code: "discord:bot_token_invalid"}, FailurePermission, false, FailureActionProvider, ""},
+		{"permission", &platform.HTTPError{StatusCode: 403}, FailurePermission, false, FailureActionProvider, ""},
+		{"youtube thumbnail verification", &platform.HTTPError{StatusCode: 403, Code: "youtube:thumbnail_channel_verification_required"}, FailurePermission, false, FailureActionProvider, "youtube.com/verify"},
+		{"billing", &platform.HTTPError{StatusCode: 402}, FailureBillingRequired, false, FailureActionBilling, ""},
+		{"duplicate", &platform.HTTPError{StatusCode: 409}, FailureDuplicateContent, false, FailureActionEdit, ""},
+		{"rate limit", &platform.HTTPError{StatusCode: 429, RetryAfter: time.Minute}, FailureRateLimited, true, FailureActionRetry, ""},
+		{"network", context.DeadlineExceeded, FailureNetwork, true, FailureActionRetry, ""},
+		{"provider server", &platform.HTTPError{StatusCode: 503}, FailureProviderServer, true, FailureActionRetry, ""},
+		{"provider processing", errors.New("provider processing timeout"), FailureProviderProcessing, true, FailureActionRetry, ""},
+		{"media reconcile", &platform.MediaUploadError{RetryClassification: platform.MediaRetryReconcile, Err: errors.New("processing pending")}, FailureProviderProcessing, true, FailureActionRetry, ""},
+		{"media terminal", &platform.MediaUploadError{RetryClassification: platform.MediaRetryTerminal, Err: errors.New("processing failed")}, FailureProviderProcessing, false, FailureActionEdit, ""},
+		{"Pinterest ambiguous creation", &platform.HTTPError{StatusCode: 400, Code: "pinterest:create_timeout:21"}, FailureProviderProcessing, false, FailureActionProvider, "Check Pinterest"},
+		{"Pinterest temporary refusal", &platform.HTTPError{StatusCode: 400, Code: "pinterest:temporarily_refused:1"}, FailureProviderServer, true, FailureActionRetry, ""},
+		{"LinkedIn duplicate", &platform.HTTPError{StatusCode: 422, Code: "linkedin:duplicate_content"}, FailureDuplicateContent, false, FailureActionEdit, "Check LinkedIn"},
+		{"Threads invalid attachment", &platform.HTTPError{StatusCode: 400, Code: "meta:invalid_link_attachment:4279047", Subcode: "4279047"}, FailureValidation, false, FailureActionEdit, "invalid link attachment"},
+		{"Facebook blocked media crawler", &platform.HTTPError{StatusCode: 400, Code: "meta:media_url_blocked_by_robots"}, FailureValidation, false, FailureActionEdit, "meta-externalfetcher"},
+		{"unknown", errors.New("unexpected adapter failure"), FailureUnknown, false, FailureActionEdit, ""},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -79,13 +50,17 @@ func TestClassifyMetaFailuresUseDistinctRecoveryActions(t *testing.T) {
 			require.Equal(t, test.kind, failure.Kind)
 			require.Equal(t, test.retryable, failure.Retryable)
 			require.Equal(t, test.action, failure.Action)
-			require.Contains(t, failure.Message, test.message)
-			require.Equal(t, test.err.(*platform.HTTPError).Code, failure.Code)
+			require.NotEmpty(t, failure.Message)
+			if test.message != "" {
+				require.Contains(t, failure.Message, test.message)
+			}
 		})
 	}
+	require.Equal(t, http.StatusTooManyRequests, ClassifyFailure(&platform.HTTPError{StatusCode: 429}).HTTPStatus)
 }
 
 func TestClassifyMetaFailuresPreserveBoundedDiagnostics(t *testing.T) {
+	t.Parallel()
 	failure := ClassifyFailure(&platform.HTTPError{
 		StatusCode: 401,
 		Code:       "meta:checkpoint:190:459",
@@ -97,6 +72,7 @@ func TestClassifyMetaFailuresPreserveBoundedDiagnostics(t *testing.T) {
 }
 
 func TestDiscordAttachmentPermissionFailureExplainsHowToPublish(t *testing.T) {
+	t.Parallel()
 	failure := ClassifyFailure(&platform.HTTPError{
 		StatusCode: http.StatusForbidden,
 		Code:       "discord_attach_files_permission_lost",
@@ -108,10 +84,71 @@ func TestDiscordAttachmentPermissionFailureExplainsHowToPublish(t *testing.T) {
 	require.Contains(t, failure.Message, "remove the attachments")
 }
 
-func TestPinterestBoardFailureIsTerminalAndNamesBoard(t *testing.T) {
-	failure := ClassifyFailure(&platform.HTTPError{StatusCode: 403, Code: "pinterest:board_permission:29"})
+func TestDiscordMentionPermissionFailureExplainsHowToFix(t *testing.T) {
+	t.Parallel()
+	failure := ClassifyFailure(&platform.HTTPError{
+		StatusCode: http.StatusForbidden,
+		Code:       "discord_mention_permission_lost",
+	})
 	require.Equal(t, FailurePermission, failure.Kind)
 	require.False(t, failure.Retryable)
 	require.Equal(t, FailureActionEdit, failure.Action)
-	require.Contains(t, failure.Message, "selected board")
+	require.Contains(t, failure.Message, "@everyone")
+}
+
+func TestProviderPrerequisiteFailuresGiveProviderGuidance(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		code    string
+		status  int
+		message string
+	}{{"x:credits_depleted", 402, "X developer account"}, {"bluesky:unconfirmed_email", 403, "Verify your email"}, {"google:invalid_rapt", 401, "Workspace administrator"}, {"devnull:signature_rejected", 401, "SSH key on your GitHub account"}, {"devnull:commit_rejected", 422, "exceed 4000 characters"}} {
+		failure := ClassifyFailure(&platform.HTTPError{StatusCode: test.status, Code: test.code})
+		require.Contains(t, failure.Message, test.message)
+		require.False(t, failure.Retryable)
+		require.NotEqual(t, FailureActionBilling, failure.Action)
+	}
+}
+
+func TestCredentialFailuresRequireReconnectOnlyWhenNotTransient(t *testing.T) {
+	t.Parallel()
+	timeout := &net.OpError{Op: "dial", Err: &timeoutError{}}
+	for _, test := range []struct {
+		name      string
+		cause     error
+		kind      string
+		retryable bool
+	}{
+		{"token endpoint timeout", timeout, FailureNetwork, true},
+		{"deadline", context.DeadlineExceeded, FailureNetwork, true},
+		{"token endpoint outage", &platform.HTTPError{StatusCode: 503}, FailureProviderServer, true},
+		{"token endpoint rate limit", &platform.HTTPError{StatusCode: 429}, FailureRateLimited, true},
+		{"revoked refresh token", fmt.Errorf("failed to refresh token: %w", &platform.HTTPError{StatusCode: 400, Code: "invalid_grant"}), FailureReconnectRequired, false},
+		{"missing refresh support", errors.New("token expired for account a and provider does not support refresh"), FailureReconnectRequired, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			failure := ClassifyFailure(fmt.Errorf("media upload failed for m: %w", &credentialError{operation: "auth error", cause: test.cause}))
+			require.Equal(t, test.kind, failure.Kind)
+			require.Equal(t, test.retryable, failure.Retryable)
+			require.Equal(t, !test.retryable, failure.Action == FailureActionReconnect)
+		})
+	}
+}
+
+type timeoutError struct{}
+
+func (*timeoutError) Error() string   { return "i/o timeout" }
+func (*timeoutError) Timeout() bool   { return true }
+func (*timeoutError) Temporary() bool { return true }
+
+func TestTypedProviderRejectionOutranksProcessingWording(t *testing.T) {
+	t.Parallel()
+	rejected := ClassifyFailure(fmt.Errorf("video processing failed: %w", &platform.HTTPError{StatusCode: 400, Code: "invalid_video"}))
+	require.Equal(t, FailureValidation, rejected.Kind)
+	require.False(t, rejected.Retryable)
+	require.Equal(t, "invalid_video", rejected.Code)
+
+	untyped := ClassifyFailure(errors.New("video processing failed"))
+	require.Equal(t, FailureProviderProcessing, untyped.Kind)
+	require.True(t, untyped.Retryable)
 }

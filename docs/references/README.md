@@ -19,8 +19,20 @@ This directory is for local, gitignored source checkouts used as implementation 
 - `openvid/` is a shallow clone of <https://github.com/CristianOlivera1/openvid>. Use it for polished product-demo interactions. Check its license before copying code.
 - `openreel-video/` is a shallow clone of <https://github.com/Augani/openreel-video>. Use it as a feature inventory, not an architectural source of truth.
 - `qcut/` is a shallow clone of <https://github.com/Quriosity-agent/qcut>. Use it for product and interaction ideas only until its source license permits more.
-- `claude-seo/` is a shallow clone of <https://github.com/AgriciDaniel/claude-seo> at `v2.4.0` (`e77e783e38eeb738424eb72117abbd2dacdd88af`, MIT). Codex runs its local audit scripts through `.agents/skills/openpost-seo/SKILL.md`.
+- `claude-seo/` is a shallow clone of <https://github.com/AgriciDaniel/claude-seo> at `v2.5.0` (`fc4ef5dfd6212d213c4133ef8560afb01ff51fa6`, MIT). Codex runs its local audit scripts through `.agents/skills/openpost-seo/SKILL.md`.
+- `lemmy-ui/` is a shallow clone of <https://github.com/LemmyNet/lemmy-ui>. Use it for Lemmy post card fidelity in `@openpost/social-preview` (created line, vote buttons, action bar, theme tokens).
+- `piefed/` is a shallow clone of <https://codeberg.org/rimu/pyfedi> (AGPL-3.0). Use it for PieFed post card fidelity in `@openpost/social-preview`; behavioral reference only, never port its source.
+- `peertube/` is a shallow clone of <https://github.com/Chocobozzz/PeerTube>. Use it for PeerTube watch page fidelity in `@openpost/social-preview` (watch info, action buttons, channel row, sass theme tokens).
+- `pixelfed/` is a shallow clone of <https://github.com/pixelfed/pixelfed> (AGPL-3.0). Use it for Pixelfed status card fidelity in `@openpost/social-preview`; behavioral reference only, never port its source.
+- `devnull/` is a shallow clone of <https://github.com/dev-null-sh/dev-null.sh> (dev-null.sh, a social network for developers; open source). Use it for the /dev/null commit card and Log page fidelity in `@openpost/social-preview`, including its `DESIGN.md` color and typography tokens.
+- `bluesky/` is a shallow clone of <https://github.com/bluesky-social/social-app> (MIT). Use it for Bluesky post card and page shell fidelity in `@openpost/social-preview`.
+- `dithercn/` is a shallow clone of <https://github.com/opencoredev/dithercn> (MIT) at `3b1e85384c9ab05d381612d5520342dc38809adb`. Its engine and chart examples are ported to `packages/dither/src/engine/` and `packages/ui/src/lib/components/dither/`; port further pieces from it with the same attribution.
+- `mastodon/` is a shallow clone of <https://github.com/mastodon/mastodon> (AGPL-3.0). Use it for Mastodon post card and page shell fidelity in `@openpost/social-preview`; behavioral reference only, never port its source.
+
+The [October 2026 publishing competitor audit](competitor-audit-2026-10-10.md) records the pulled revisions, source licenses, provider reliability findings, and useful changes across Postiz, TryPost, Shoutrrr, PostHive, Mixpost, Socioboard, and OpenPost. The [October 10 to 17 follow-up](competitor-audit-2026-10-17.md) verifies the next weekly report and records the adopted and deferred changes. The [October 17 to 24 audit](competitor-audit-2026-10-24.md) covers all 39 local references and records provider fixes, preserved checkouts, unavailable upstreams, and product decisions. The [October 24 to November 28 audit](competitor-audit-2026-11-28.md) verifies five weekly reports against freshly pulled publishing references and records adopted fixes, rejected patterns, and deferred architectural decisions.
 
 All checkout directories are ignored by Git. Keep them shallow and local. Never commit or vendor them. Audit the exact source revision and license before porting any code.
 
 Refresh a checkout when needed with `git -C docs/references/<name> pull --ff-only`.
+
+The [release workflow comparison](release-workflows.md) records pinned CI/CD sources, measured timing boundaries, and adopted or rejected patterns from T3 Code, Postiz, Immich, Jellyfin, n8n, Cal.diy and Grafana.

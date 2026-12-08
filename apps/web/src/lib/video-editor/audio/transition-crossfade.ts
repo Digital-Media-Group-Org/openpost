@@ -87,7 +87,7 @@ function isTransitionCompanion(item: TimelineItem, visual: TimelineItem): boolea
  * timeline position). This mirrors FreeCut's linked-audio transition
  * derivation without duplicating segments.
  */
-export function isOutgoingTransitionParticipant(
+function isOutgoingTransitionParticipant(
 	item: TimelineItem,
 	transition: TimelineTransition,
 	itemsById: Map<string, TimelineItem>
@@ -97,7 +97,7 @@ export function isOutgoingTransitionParticipant(
 	return from !== undefined && isTransitionCompanion(item, from);
 }
 
-export function isIncomingTransitionParticipant(
+function isIncomingTransitionParticipant(
 	item: TimelineItem,
 	transition: TimelineTransition,
 	itemsById: Map<string, TimelineItem>
@@ -160,23 +160,6 @@ export function transitionProgressAtTime(span: TransitionGainSpan, seconds: numb
 	return (
 		left.progress + ((seconds - left.whenSeconds) / duration) * (right.progress - left.progress)
 	);
-}
-
-export function buildTransitionGainCurve(
-	span: TransitionGainSpan,
-	startSeconds: number,
-	endSeconds: number,
-	sampleRate: number
-): Float32Array {
-	const durationSeconds = Math.max(0, endSeconds - startSeconds);
-	const sampleCount = Math.max(2, Math.ceil(durationSeconds * sampleRate) + 1);
-	const curve = new Float32Array(sampleCount);
-	for (let index = 0; index < sampleCount; index++) {
-		const time = startSeconds + (durationSeconds * index) / (sampleCount - 1);
-		const progress = transitionProgressAtTime(span, time);
-		curve[index] = transitionGainAtProgress(progress, span.isIncoming, span.dipToSilence);
-	}
-	return curve;
 }
 
 function sourceFramesToTimelineFrames(
@@ -254,20 +237,6 @@ export function transitionGainSpansForItem(
 		spans.push(span);
 	}
 	return spans.sort((left, right) => left.startSeconds - right.startSeconds);
-}
-
-export function isAudioTransitionParticipantAtFrame(
-	item: TimelineItem,
-	frame: number,
-	transitions: TimelineTransition[],
-	itemsById: Map<string, TimelineItem>,
-	fps: number
-): boolean {
-	const extent = transitionAudioExtentForItem(item, transitions, itemsById, fps);
-	return (
-		frame >= item.from - extent.beforeFrames &&
-		frame < item.from + item.durationInFrames + extent.afterFrames
-	);
 }
 
 /**

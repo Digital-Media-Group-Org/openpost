@@ -3,7 +3,6 @@ import { shaderTime } from '../backgrounds/shaders';
 /** Shared preview/export compositor for transformed layers and real backdrops. */
 
 import type { TimelineItem, TimelineTransition } from '../project/types';
-import { effectsToCssFilter } from '../effects/filter';
 import type { GpuRenderEffect } from '../effects/gpu/compositor';
 import { getGpuEffectDefaultParams } from '../effects/gpu/registry';
 import { isNonNormalBlend } from '../effects/gpu/blend-modes';
@@ -12,6 +11,7 @@ import { mediaDrawGeometry, type MediaDrawGeometry } from './render-geometry';
 import { applyCropFeatherMask, hasCropFeather } from './crop-layout';
 import { transitionRegistry } from '../transitions';
 import { TransitionPipeline } from '../transitions/gpu/pipeline';
+import { createCanvasGpuDevice } from './canvas-gpu-device';
 import { ShapeMaskRasterizer } from '../shapes/masks';
 import { drawCornerPinImage, hasCornerPin, resolveCornerPinForSize } from '../preview/corner-pin';
 import { clampBackground } from '../backgrounds/types';
@@ -52,12 +52,6 @@ export interface StackTransitionParticipant {
 export interface CanvasStackDiagnostics {
 	webgl2Ready: boolean;
 	webgpuTransitionsReady: boolean;
-}
-
-export interface BackgroundDiagnostics {
-	gpuCalls: number;
-	cpuFallbacks: number;
-	lastKey: string | null;
 }
 
 export interface CanvasStackCompositorOptions {
@@ -117,7 +111,7 @@ export function itemOpacity(item: TimelineItem): number {
 	return Math.min(1, Math.max(0, item.transform?.opacity ?? 1));
 }
 
-export function drawTransformedLayer(
+function drawTransformedLayer(
 	context: StackContext,
 	image: CanvasImageSource,
 	sourceWidth: number,
@@ -141,7 +135,7 @@ export function drawTransformedLayer(
 			localContext.clearRect(0, 0, width, height);
 			drawMediaIntoLocalCanvas(localContext, image, geometry, transform.cornerRadius ?? 0, true);
 			context.save();
-			applyLayerTransform(context, transform, item.effects, geometry, alpha);
+			applyLayerTransform(context, transform, geometry, alpha);
 			context.drawImage(localCanvas, -geometry.anchorX, -geometry.anchorY);
 			context.restore();
 		}
@@ -149,7 +143,7 @@ export function drawTransformedLayer(
 		return;
 	}
 	context.save();
-	applyLayerTransform(context, transform, item.effects, geometry, alpha);
+	applyLayerTransform(context, transform, geometry, alpha);
 	clipRoundedRect(
 		context,
 		-geometry.anchorX,
@@ -176,12 +170,10 @@ export function drawTransformedLayer(
 function applyLayerTransform(
 	context: StackContext,
 	transform: NonNullable<TimelineItem['transform']>,
-	effects: TimelineItem['effects'],
 	geometry: MediaDrawGeometry,
 	alpha: number
 ): void {
 	context.globalAlpha = Math.min(1, Math.max(0, alpha));
-	context.filter = effectsToCssFilter(effects) || 'none';
 	context.translate(geometry.centerX, geometry.centerY);
 	context.rotate(((transform.rotation ?? 0) * Math.PI) / 180);
 	context.scale(
@@ -261,8 +253,6 @@ export class CanvasStackCompositor {
 	private shaderRenderer: ShaderBackgroundRenderer | null = null;
 	private readonly createBackgroundGpuOnDemand: boolean;
 	private lastBackgroundKey: string | null = null;
-	private gpuCallCount = 0;
-	private cpuFallbackCount = 0;
 	private lastBackgroundW = 0;
 	private lastBackgroundH = 0;
 	private transitionLeftCanvas: StackCanvas | null;
@@ -341,22 +331,55 @@ export class CanvasStackCompositor {
 	}
 
 	private async initializeTransitionPipeline(): Promise<void> {
-		const gpu = globalThis.navigator?.gpu;
-		if (!gpu) return;
+		const device = await createCanvasGpuDevice();
+		if (!device) return;
+		let pipeline: TransitionPipeline | null = null;
 		try {
-			const adapter = await gpu.requestAdapter({
-				powerPreference: 'high-performance'
-			});
-			if (!adapter || this.disposed) return;
-			const device = await adapter.requestDevice();
-			if (this.disposed) {
-				device.destroy();
+			if (this.disposed) return;
+			pipeline = TransitionPipeline.create(device);
+			if (!pipeline) return;
+			// An accepted upload does not prove that a driver can render and return
+			// canvas pixels. Exercise the same round trip before replacing Canvas2D.
+			const left = new OffscreenCanvas(16, 16);
+			const right = new OffscreenCanvas(16, 16);
+			const leftContext = left.getContext('2d');
+			const rightContext = right.getContext('2d');
+			const result = new OffscreenCanvas(16, 16).getContext('2d');
+			if (!leftContext || !rightContext || !result) return;
+			leftContext.fillStyle = '#ff0000';
+			leftContext.fillRect(0, 0, 16, 16);
+			rightContext.fillStyle = '#0000ff';
+			rightContext.fillRect(0, 0, 16, 16);
+			const output = pipeline.render('fade', left, right, 0.5, 16, 16);
+			if (!output) return;
+			result.drawImage(output, 0, 0);
+			const pixel = result.getImageData(8, 8, 1, 1).data;
+			await device.queue.onSubmittedWorkDone();
+			if (
+				this.disposed ||
+				pixel[0] < 127 ||
+				pixel[0] > 128 ||
+				pixel[1] !== 0 ||
+				pixel[2] < 127 ||
+				pixel[2] > 128 ||
+				pixel[3] !== 255
+			)
 				return;
-			}
 			this.transitionDevice = device;
-			this.transitionPipeline = TransitionPipeline.create(device);
+			this.transitionPipeline = pipeline;
+			void device.lost.then(() => {
+				if (this.transitionDevice !== device) return;
+				this.transitionPipeline?.destroy();
+				this.transitionPipeline = null;
+				this.transitionDevice = null;
+			});
 		} catch {
 			// Canvas2D remains the exact fallback when WebGPU is unavailable or blocked.
+		} finally {
+			if (this.transitionDevice !== device) {
+				pipeline?.destroy();
+				device.destroy();
+			}
 		}
 	}
 
@@ -476,15 +499,12 @@ export class CanvasStackCompositor {
 		if (this.backgroundGpu && width * height >= GPU_BACKGROUND_PIXEL_THRESHOLD) {
 			const ok = this.backgroundGpu.render(bg, width, height);
 			if (ok) {
-				this.gpuCallCount++;
 				this.backgroundContext.drawImage(this.backgroundGpu.canvas, 0, 0);
 			} else {
-				this.cpuFallbackCount++;
 				renderBackgroundCpu(this.backgroundContext, bg, width, height);
 				return { source: this.backgroundCanvas, width, height };
 			}
 		} else {
-			this.cpuFallbackCount++;
 			renderBackgroundCpu(this.backgroundContext, bg, width, height);
 		}
 		this.lastBackgroundKey = key;
@@ -610,7 +630,6 @@ export class CanvasStackCompositor {
 		const transform = item.transform ?? {};
 		context.save();
 		context.globalAlpha = Math.min(1, Math.max(0, alpha));
-		context.filter = effectsToCssFilter(item.effects) || 'none';
 		context.translate(geometry.centerX, geometry.centerY);
 		context.rotate(((transform.rotation ?? 0) * Math.PI) / 180);
 		context.scale(
@@ -743,6 +762,7 @@ export class CanvasStackCompositor {
 		outCtx.clearRect(0, 0, this.width, this.height);
 		const gpuOutput =
 			rendererEntry.gpuTransitionId &&
+			(rendererEntry.usesGpu?.(transition.properties) ?? true) &&
 			typeof OffscreenCanvas === 'function' &&
 			leftCanvas instanceof OffscreenCanvas &&
 			rightCanvas instanceof OffscreenCanvas
@@ -804,32 +824,6 @@ export class CanvasStackCompositor {
 			webgl2Ready: this.sharedGpu !== null,
 			webgpuTransitionsReady: this.transitionPipeline !== null
 		};
-	}
-
-	getBackgroundDiagnostics(): BackgroundDiagnostics {
-		return {
-			gpuCalls: this.gpuCallCount,
-			cpuFallbacks: this.cpuFallbackCount,
-			lastKey: this.lastBackgroundKey
-		};
-	}
-
-	setBackgroundAdapter(adapter: BackgroundGpuAdapter | null): void {
-		if (this.backgroundGpu) this.backgroundGpu.dispose();
-		this.backgroundGpu = adapter;
-		this.lastBackgroundKey = null;
-	}
-
-	getBackgroundCanvasForTest(): StackCanvas {
-		return this.backgroundCanvas;
-	}
-
-	getCanvasForTest(): StackCanvas {
-		return this.canvas;
-	}
-
-	getBackgroundAdapterForTest(): BackgroundGpuAdapter | null {
-		return this.backgroundGpu;
 	}
 
 	dispose(): void {

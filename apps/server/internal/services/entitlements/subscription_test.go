@@ -2,43 +2,27 @@ package entitlements
 
 import (
 	"context"
-	"database/sql"
-	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/openpost/backend/internal/models"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/sqlitedialect"
 )
 
 func newSubscriptionEntitlementTestDB(t *testing.T) *bun.DB {
 	t.Helper()
 
-	sqldb, err := sql.Open("sqlite3", fmt.Sprintf("file:%s?mode=memory&cache=shared", uuid.NewString()))
-	require.NoError(t, err)
-	sqldb.SetMaxOpenConns(1)
-
-	db := bun.NewDB(sqldb, sqlitedialect.New())
-	for _, model := range []interface{}{
-		(*models.Organization)(nil),
-		(*models.Workspace)(nil),
-		(*models.WorkspaceMember)(nil),
-		(*models.OrganizationMember)(nil),
-		(*models.BillingSubscription)(nil),
-	} {
-		_, err := db.NewCreateTable().Model(model).IfNotExists().Exec(context.Background())
+	db := testdb.New(t)
+	for _, id := range []string{"user-1", "user-2"} {
+		_, err := db.NewInsert().Model(&models.User{ID: id, Email: id + "@example.com"}).Exec(context.Background())
 		require.NoError(t, err)
 	}
-	_, err = db.NewInsert().Model(&models.Organization{ID: "org-1", Name: "Subscribed", CreatedByID: "user-1"}).Exec(context.Background())
+	_, err := db.NewInsert().Model(&models.Organization{ID: "org-1", Name: "Subscribed", CreatedByID: "user-1"}).Exec(context.Background())
 	require.NoError(t, err)
 	_, err = db.NewInsert().Model(&models.Workspace{ID: "ws-1", OrganizationID: "org-1", Name: "Launch"}).Exec(context.Background())
 	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, db.Close())
-	})
 	return db
 }
 

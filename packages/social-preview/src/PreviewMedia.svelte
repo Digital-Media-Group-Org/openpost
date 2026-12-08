@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { previewVideoFrame } from "./video-frame";
+  import { previewEditing } from "./editing";
   import PreviewDocument from "./PreviewDocument.svelte";
+  import PreviewVideo from "./PreviewVideo.svelte";
   import ChevronLeft from "@lucide/svelte/icons/chevron-left";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import FileText from "@lucide/svelte/icons/file-text";
   import Play from "@lucide/svelte/icons/play";
-  import type { PreviewMedia } from "./model";
+  import type { PreviewMedia, PreviewSegment } from "./model";
 
   type Layout =
     | "grid"
@@ -18,6 +19,7 @@
 
   interface Props {
     media: PreviewMedia[];
+    segment?: PreviewSegment;
     layout?: Layout;
     class?: string;
     emptyLabel?: string;
@@ -25,14 +27,15 @@
 
   let {
     media,
+    segment,
     layout = "grid",
     class: className = "",
     emptyLabel = "",
   }: Props = $props();
+  const editing = previewEditing();
   const MAX_VISIBLE_POSITION_DOTS = 5;
   let currentIndex = $state(0);
   let measuredRatios = $state<Record<string, number>>({});
-
   function aspectRatio(item: PreviewMedia | undefined): number | undefined {
     if (!item) return undefined;
     return item.aspectRatio && item.aspectRatio > 0
@@ -79,41 +82,37 @@
     class={["media-tile", `kind-${item.kind}`, extraClass]}
     style:--media-ratio={aspectRatio(item) ?? 16 / 9}
   >
-    {#if item.kind === "video"}
-      {#key JSON.stringify([item.src, item.poster, item.previewFrameSeconds])}
-      <video
-        src={item.src}
-        poster={item.poster}
-        {@attach previewVideoFrame(item.previewFrameSeconds)}
-        aria-label={item.alt || "Video preview"}
-        muted
-        playsinline
-        preload="metadata"
-        onloadedmetadata={(event) =>
-          measure(
-            item,
-            event.currentTarget.videoWidth,
-            event.currentTarget.videoHeight,
-          )}
-      ></video>
-      {/key}
-      <span class="video-play" aria-hidden="true"
-        ><Play fill="currentColor" /></span
-      >
-      {#if item.durationLabel}<span class="duration">{item.durationLabel}</span
-        >{/if}
-    {:else if item.kind === "document"}
-      <PreviewDocument media={item} />
+    {#snippet display()}
+      {#if item.kind === "video"}
+        <!-- The id is part of the key so another item behind the same source starts fresh. -->
+        {#key JSON.stringify([item.src, item.poster, item.previewFrameSeconds, item.id])}
+        <PreviewVideo
+          {item}
+          mode={overflow > 0 ? "still" : "player"}
+          onloadedmetadata={(video) =>
+            measure(item, video.videoWidth, video.videoHeight)}
+        />
+        {/key}
+        {#if item.durationLabel}<span class="duration">{item.durationLabel}</span
+          >{/if}
+      {:else if item.kind === "document"}
+        <PreviewDocument media={item} />
+      {:else}
+        <img
+          src={item.src}
+          style:object-position={item.focalPoint ? `${(item.focalPoint.x + 1) * 50}% ${(1 - item.focalPoint.y) * 50}%` : undefined}
+          alt={item.alt || ""}
+          onload={(event) => {
+            const image = event.currentTarget as HTMLImageElement;
+            measure(item, image.naturalWidth, image.naturalHeight);
+          }}
+        />
+      {/if}
+    {/snippet}
+    {#if editing()?.media}
+      {@render editing()!.media!(item, display, segment)}
     {:else}
-      <img
-        src={item.src}
-        style:object-position={item.focalPoint ? `${(item.focalPoint.x + 1) * 50}% ${(1 - item.focalPoint.y) * 50}%` : undefined}
-        alt={item.alt || ""}
-        onload={(event) => {
-          const image = event.currentTarget as HTMLImageElement;
-          measure(item, image.naturalWidth, image.naturalHeight);
-        }}
-      />
+      {@render display()}
     {/if}
     {#if overflow > 0}<span class="overflow-count">+{overflow}</span>{/if}
   </div>
@@ -129,6 +128,7 @@
 {:else if layout === "carousel" && active}
   <div
     class={["media-carousel", className]}
+    class:editing={Boolean(editing()?.media)}
     style:--carousel-ratio={Math.max(
       0.75,
       Math.min(1.91, aspectRatio(media[0]) ?? 1),
@@ -237,8 +237,9 @@
     background: #16181c;
   }
 
+  /* The video element lives in PreviewVideo, so its selectors are global. */
   .media-tile img,
-  .media-tile video {
+  .media-tile :global(video) {
     display: block;
     width: 100%;
     height: 100%;
@@ -246,11 +247,11 @@
   }
 
   .single-media img,
-  .single-media video,
+  .single-media :global(video),
   .media-grid.count-1 img,
-  .media-grid.count-1 video,
+  .media-grid.count-1 :global(video),
   .facebook-media.count-1 img,
-  .facebook-media.count-1 video {
+  .facebook-media.count-1 :global(video) {
     object-fit: contain;
   }
 
@@ -258,26 +259,6 @@
     background: #000;
   }
 
-  .video-play {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    display: grid;
-    width: 3rem;
-    height: 3rem;
-    translate: -50% -50%;
-    place-items: center;
-    border-radius: 50%;
-    background: rgb(0 0 0 / 62%);
-    color: white;
-    pointer-events: none;
-  }
-
-  .video-play :global(svg) {
-    width: 1.35rem;
-    height: 1.35rem;
-    margin-left: 0.15rem;
-  }
 
   .duration,
   .carousel-count {
@@ -294,9 +275,26 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .media-carousel.editing .carousel-count {
+    right: auto;
+    left: 0.7rem;
+    pointer-events: none;
+  }
+
   .duration {
     top: auto;
     bottom: 0.6rem;
+  }
+
+  /* Once a video plays, the browser's controls show the time and own the bottom edge;
+     a failure message takes the badge's place in a small tile. */
+  .media-tile:has(:global(video[controls])) .duration,
+  .media-tile:has(:global([role="alert"])) .duration {
+    display: none;
+  }
+
+  .media-carousel:has(:global(video[controls])) .carousel-dots {
+    bottom: 3.25rem;
   }
 
   .media-carousel .carousel-tile {
@@ -459,6 +457,7 @@
     inset: 0;
     display: grid;
     place-items: center;
+    pointer-events: none;
     background: rgb(0 0 0 / 48%);
     color: white;
     font-size: 2rem;

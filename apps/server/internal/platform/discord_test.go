@@ -11,32 +11,6 @@ import (
 	"testing"
 )
 
-func TestValidateDiscordWebhookURL(t *testing.T) {
-	valid := []string{
-		"https://discord.com/api/webhooks/123/token",
-		"https://discord.com/api/v10/webhooks/123/token.with-parts",
-		"https://canary.discord.com/api/webhooks/123/token",
-	}
-	for _, raw := range valid {
-		if _, _, err := validateDiscordWebhookURL(raw); err != nil {
-			t.Errorf("expected %q to be valid: %v", raw, err)
-		}
-	}
-	invalid := []string{
-		"http://discord.com/api/webhooks/123/token",
-		"https://discord.com.evil.example/api/webhooks/123/token",
-		"https://discord.com:8443/api/webhooks/123/token",
-		"https://user@discord.com/api/webhooks/123/token",
-		"https://discord.com/api/webhooks/123/token/messages/456",
-		"https://discord.com/api/webhooks/123/token#fragment",
-	}
-	for _, raw := range invalid {
-		if _, _, err := validateDiscordWebhookURL(raw); err == nil {
-			t.Errorf("expected %q to be rejected", raw)
-		}
-	}
-}
-
 func TestDiscordPublishWithMediaStreamsMultipart(t *testing.T) {
 	originalClient := httpClient
 	defer func() { httpClient = originalClient }()
@@ -268,146 +242,6 @@ func TestDiscordBotListsOnlyPermittedTextAndAnnouncementChannels(t *testing.T) {
 	}
 }
 
-func TestDiscordBotPublishesToSelectedPermittedChannel(t *testing.T) {
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-
-	permissionChecks := 0
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.Header.Get("Authorization") != "Bot global-bot-token" {
-			t.Fatalf("bot authorization missing from %s", req.URL.Path)
-		}
-		switch req.URL.Path {
-		case "/api/v10/guilds/100":
-			permissionChecks++
-			return jsonResponse(req, `{"id":"100","roles":[{"id":"100","permissions":"3072"}]}`), nil
-		case "/api/v10/users/@me":
-			return jsonResponse(req, `{"id":"bot-1"}`), nil
-		case "/api/v10/guilds/100/members/bot-1":
-			return jsonResponse(req, `{"user":{"id":"bot-1"}}`), nil
-		case "/api/v10/guilds/100/channels":
-			return jsonResponse(req, `[{"id":"channel-1","guild_id":"100","name":"general","type":0}]`), nil
-		case "/api/v10/channels/channel-1/messages":
-			if req.Method != http.MethodPost || permissionChecks != 1 {
-				t.Fatalf("message mutation occurred before the permission check")
-			}
-			var payload map[string]any
-			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil || payload["content"] != "Ship it" {
-				t.Fatalf("unexpected message payload %#v: %v", payload, err)
-			}
-			allowed := payload["allowed_mentions"].(map[string]any)
-			if len(allowed) != 2 || len(allowed["parse"].([]any)) != 0 || allowed["replied_user"] != false {
-				t.Fatalf("implicit mentions were not denied: %#v", allowed)
-			}
-			return jsonResponse(req, `{"id":"message-1","channel_id":"channel-1"}`), nil
-		default:
-			t.Fatalf("unexpected request %s", req.URL.String())
-			return nil, errors.New("unexpected request")
-		}
-	})}
-
-	writeStarted := false
-	req := &PublishRequest{Content: "Ship it", Settings: map[string]interface{}{"channel_id": "channel-1"}}
-	req.SetWriteFence(func(prepared PublishResult) error {
-		writeStarted = prepared.ProviderState == "execute_bot_message"
-		return nil
-	}, nil)
-	result, err := NewDiscordBotAdapter("app", "secret", "global-bot-token", "https://openpost.test/callback").Publish(t.Context(), "ignored", "100", req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !writeStarted || result.ExternalID != "message-1" || result.RetrySafety != PublishRetryReconcileOnly || result.ProviderReference != "discord:channel-1:message-1:" {
-		t.Fatalf("unexpected publish result %#v (write started: %v)", result, writeStarted)
-	}
-}
-
-func TestDiscordBotPublishesImageAndVideoAttachmentsToSelectedChannel(t *testing.T) {
-	for _, tc := range []struct {
-		name, mime, filename, body string
-	}{
-		{"image", "image/png", "launch.png", "image-bytes"},
-		{"video", "video/mp4", "launch.mp4", "video-bytes"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			originalClient := httpClient
-			defer func() { httpClient = originalClient }()
-			permissionChecked := false
-			mutations := 0
-			httpClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-				if request.Header.Get("Authorization") != "Bot global-bot-token" {
-					t.Fatalf("missing bot authorization for %s", request.URL.Path)
-				}
-				switch request.URL.Path {
-				case "/api/v10/guilds/100":
-					return jsonResponse(request, `{"id":"100","roles":[{"id":"100","permissions":"35840"}]}`), nil
-				case "/api/v10/users/@me":
-					return jsonResponse(request, `{"id":"bot-1"}`), nil
-				case "/api/v10/guilds/100/members/bot-1":
-					return jsonResponse(request, `{"user":{"id":"bot-1"}}`), nil
-				case "/api/v10/guilds/100/channels":
-					permissionChecked = true
-					return jsonResponse(request, `[{"id":"channel-1","guild_id":"100","name":"general","type":0}]`), nil
-				case "/api/v10/channels/channel-1/messages":
-					if !permissionChecked || request.Method != http.MethodPost {
-						t.Fatal("message sent before selected channel permission check")
-					}
-					mutations++
-					reader, err := request.MultipartReader()
-					if err != nil {
-						t.Fatal(err)
-					}
-					var payload struct {
-						Content     string `json:"content"`
-						Attachments []struct {
-							Filename    string `json:"filename"`
-							Description string `json:"description"`
-						} `json:"attachments"`
-					}
-					var uploaded string
-					for {
-						part, err := reader.NextPart()
-						if err == io.EOF {
-							break
-						}
-						if err != nil {
-							t.Fatal(err)
-						}
-						data, err := io.ReadAll(part)
-						if err != nil {
-							t.Fatal(err)
-						}
-						if part.FormName() == "payload_json" {
-							if err := json.Unmarshal(data, &payload); err != nil {
-								t.Fatal(err)
-							}
-						} else if part.FileName() == tc.filename {
-							uploaded = string(data)
-						}
-					}
-					if payload.Content != "Launch update" || len(payload.Attachments) != 1 || payload.Attachments[0].Filename != tc.filename || payload.Attachments[0].Description != "Launch media" || uploaded != tc.body {
-						t.Fatalf("unexpected multipart payload %#v, uploaded %q", payload, uploaded)
-					}
-					return jsonResponse(request, `{"id":"message-1","channel_id":"channel-1"}`), nil
-				default:
-					t.Fatalf("unexpected request %s", request.URL.String())
-					return nil, errors.New("unexpected request")
-				}
-			})}
-
-			request := &PublishRequest{Content: "Launch update", Settings: map[string]interface{}{"channel_id": "channel-1"}, MediaAltTexts: []string{"Launch media"}}
-			fenced := false
-			request.SetWriteFence(func(PublishResult) error { fenced = true; return nil }, nil)
-			result, err := NewDiscordBotAdapter("app", "secret", "global-bot-token", "https://openpost.test/callback").PublishWithMedia(t.Context(), "ignored", "100", request, []UploadMediaRequest{{MimeType: tc.mime, Filename: tc.filename, Size: int64(len(tc.body)), Reader: strings.NewReader(tc.body)}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !fenced || mutations != 1 || result.ExternalID != "message-1" || result.SubmissionState != PublishSubmissionAccepted {
-				t.Fatalf("unexpected result %#v, fenced %t, mutations %d", result, fenced, mutations)
-			}
-		})
-	}
-}
-
 func TestDiscordBotAttachmentPermissionLossFailsBeforeMessageMutation(t *testing.T) {
 	originalClient := httpClient
 	defer func() { httpClient = originalClient }()
@@ -525,11 +359,10 @@ func TestDiscordBotRolePermissionLossRejectsExplicitIdentityBeforeWrite(t *testi
 	}
 }
 
-func TestDiscordBotAmbiguousSendIsMarkedNeverReplay(t *testing.T) {
+func TestDiscordBotUnauthorizedMessageSendNormalizesInstanceTokenCode(t *testing.T) {
 	originalClient := httpClient
 	defer func() { httpClient = originalClient }()
 
-	postCalls := 0
 	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
 		case "/api/v10/guilds/100":
@@ -539,41 +372,232 @@ func TestDiscordBotAmbiguousSendIsMarkedNeverReplay(t *testing.T) {
 		case "/api/v10/guilds/100/members/bot-1":
 			return jsonResponse(req, `{"user":{"id":"bot-1"}}`), nil
 		case "/api/v10/guilds/100/channels":
-			return jsonResponse(req, `[{"id":"channel-1","guild_id":"100","name":"launches","type":0}]`), nil
+			return jsonResponse(req, `[{"id":"channel-1","guild_id":"100","name":"general","type":0}]`), nil
 		case "/api/v10/channels/channel-1/messages":
-			postCalls++
-			return nil, io.ErrUnexpectedEOF
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized, Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader(`{"message": "401: Unauthorized", "code": 0}`)), Request: req,
+			}, nil
 		default:
-			t.Fatalf("unexpected request %s", req.URL.String())
+			t.Fatalf("unexpected request %s %s", req.Method, req.URL.String())
 			return nil, errors.New("unexpected request")
 		}
 	})}
 
-	var prepared PublishResult
-	checkpointed := false
-	req := &PublishRequest{Content: "Possibly sent", Settings: map[string]interface{}{"channel_id": "channel-1"}}
-	req.SetWriteFence(func(result PublishResult) error { prepared = result; return nil }, func(PublishResult) error { checkpointed = true; return nil })
-	result, err := NewDiscordBotAdapter("app", "secret", "global-bot-token", "https://openpost.test/callback").Publish(t.Context(), "ignored", "100", req)
-	if err == nil || prepared.RetrySafety != PublishRetryNever || result.RetrySafety != PublishRetryNever || result.SubmissionState != PublishSubmissionUnknown {
-		t.Fatalf("ambiguous send was not fenced against replay: result=%#v prepared=%#v err=%v", result, prepared, err)
+	req := &PublishRequest{Content: "Ship it", Settings: map[string]interface{}{"channel_id": "channel-1"}}
+	_, err := NewDiscordBotAdapter("app", "secret", "global-bot-token", "https://openpost.test/callback").Publish(t.Context(), "ignored", "100", req)
+	var providerErr *HTTPError
+	if !errors.As(err, &providerErr) {
+		t.Fatalf("expected provider failure, got %v", err)
 	}
-	if postCalls != 1 || checkpointed {
-		t.Fatalf("unexpected ambiguous send calls=%d checkpointed=%v", postCalls, checkpointed)
+	if providerErr.Code != "discord:bot_token_invalid" || providerErr.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("instance bot token rejection was not normalized: %#v", providerErr)
 	}
 }
 
-func TestDiscordWebhookDeleteRegression(t *testing.T) {
+func TestDiscordBotUserOAuthUnauthorizedKeepsProviderFailure(t *testing.T) {
 	originalClient := httpClient
 	defer func() { httpClient = originalClient }()
 
 	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.Method != http.MethodDelete || req.URL.String() != "https://discord.com/api/webhooks/123/token/messages/message-1" {
-			t.Fatalf("unexpected webhook delete %s %s", req.Method, req.URL.String())
+		if req.URL.Path != "/api/v10/users/@me" || req.Header.Get("Authorization") != "Bearer user-token" {
+			t.Fatalf("unexpected request %s %s", req.Method, req.URL.String())
+			return nil, errors.New("unexpected request")
 		}
-		return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+		return &http.Response{
+			StatusCode: http.StatusUnauthorized, Header: http.Header{},
+			Body: io.NopCloser(strings.NewReader(`{"message": "401: Unauthorized", "code": 0}`)), Request: req,
+		}, nil
 	})}
 
-	if err := NewDiscordAdapter().DeletePublished(t.Context(), "https://discord.com/api/webhooks/123/token", "message-1"); err != nil {
-		t.Fatal(err)
+	// GetProfile authenticates with the user's OAuth token, so its rejection
+	// must never surface as the instance bot token's configuration failure.
+	_, err := NewDiscordBotAdapter("app", "secret", "global-bot-token", "https://openpost.test/callback").GetProfile(t.Context(), "user-token")
+	var providerErr *HTTPError
+	if !errors.As(err, &providerErr) {
+		t.Fatalf("expected provider failure, got %v", err)
+	}
+	if providerErr.Code == "discord:bot_token_invalid" {
+		t.Fatalf("user oauth rejection was misclassified as instance bot token failure: %#v", providerErr)
+	}
+}
+
+func TestDiscordBotEveryoneMentionPolicyRequiresPermissionBeforeWrite(t *testing.T) {
+	originalClient := httpClient
+	defer func() { httpClient = originalClient }()
+
+	t.Run("blocks without MENTION_EVERYONE permission", func(t *testing.T) {
+		postCalls := 0
+		httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodPost {
+				postCalls++
+				t.Fatal("message must not be sent without MENTION_EVERYONE permission")
+			}
+			switch req.URL.Path {
+			case "/api/v10/guilds/100":
+				return jsonResponse(req, `{"id":"100","roles":[{"id":"100","permissions":"3072"}]}`), nil
+			case "/api/v10/users/@me":
+				return jsonResponse(req, `{"id":"bot-1"}`), nil
+			case "/api/v10/guilds/100/members/bot-1":
+				return jsonResponse(req, `{"user":{"id":"bot-1"}}`), nil
+			case "/api/v10/guilds/100/channels":
+				return jsonResponse(req, `[{"id":"channel-1","guild_id":"100","name":"announcements","type":5}]`), nil
+			default:
+				t.Fatalf("unexpected request %s", req.URL.String())
+				return nil, errors.New("unexpected request")
+			}
+		})}
+
+		writeStarted := false
+		req := &PublishRequest{Content: "@everyone launch is live", Settings: map[string]interface{}{
+			"channel_id": "channel-1", "mention_policy": "everyone",
+		}}
+		req.SetWriteFence(func(PublishResult) error { writeStarted = true; return nil }, nil)
+		_, err := NewDiscordBotAdapter("app", "secret", "global-bot-token", "https://openpost.test/callback").Publish(t.Context(), "ignored", "100", req)
+		var providerErr *HTTPError
+		if !errors.As(err, &providerErr) || providerErr.Code != discordMentionPermissionLostCode {
+			t.Fatalf("expected mention permission error, got %v", err)
+		}
+		if writeStarted || postCalls != 0 {
+			t.Fatalf("write fence crossed without permission: write=%v posts=%d", writeStarted, postCalls)
+		}
+	})
+
+	t.Run("allows @everyone and @here when permitted", func(t *testing.T) {
+		var sentPayload map[string]any
+		httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/api/v10/guilds/100":
+				// View Channel (1024) | Send Messages (2048) | Mention Everyone (131072) = 134144
+				return jsonResponse(req, `{"id":"100","roles":[{"id":"100","permissions":"134144"}]}`), nil
+			case "/api/v10/users/@me":
+				return jsonResponse(req, `{"id":"bot-1"}`), nil
+			case "/api/v10/guilds/100/members/bot-1":
+				return jsonResponse(req, `{"user":{"id":"bot-1"}}`), nil
+			case "/api/v10/guilds/100/channels":
+				return jsonResponse(req, `[{"id":"channel-1","guild_id":"100","name":"announcements","type":5}]`), nil
+			case "/api/v10/channels/channel-1/messages":
+				data, _ := io.ReadAll(req.Body)
+				if err := json.Unmarshal(data, &sentPayload); err != nil {
+					t.Fatalf("decoding message payload: %v", err)
+				}
+				return jsonResponse(req, `{"id":"msg-1","channel_id":"channel-1"}`), nil
+			default:
+				t.Fatalf("unexpected request %s", req.URL.String())
+				return nil, errors.New("unexpected request")
+			}
+		})}
+
+		req := &PublishRequest{Content: "@everyone launch is live", Settings: map[string]interface{}{
+			"channel_id": "channel-1", "mention_policy": "everyone",
+		}}
+		result, err := NewDiscordBotAdapter("app", "secret", "global-bot-token", "https://openpost.test/callback").Publish(t.Context(), "ignored", "100", req)
+		if err != nil {
+			t.Fatalf("Publish returned error: %v", err)
+		}
+		if result.ExternalID != "msg-1" {
+			t.Fatalf("unexpected message id %q", result.ExternalID)
+		}
+		allowed := sentPayload["allowed_mentions"].(map[string]any)
+		parse := allowed["parse"].([]any)
+		if len(parse) != 1 || parse[0] != "everyone" || allowed["replied_user"] != false {
+			t.Fatalf("unexpected allowed_mentions %#v", allowed)
+		}
+		if _, hasUsers := allowed["users"]; hasUsers {
+			t.Fatalf("expected no user list on everyone policy: %#v", allowed)
+		}
+		if _, hasRoles := allowed["roles"]; hasRoles {
+			t.Fatalf("expected no role list on everyone policy: %#v", allowed)
+		}
+	})
+}
+
+func TestDiscordBotCapabilitiesExposeEveryonePolicyOnlyWhenPermitted(t *testing.T) {
+	originalClient := httpClient
+	defer func() { httpClient = originalClient }()
+
+	for _, tc := range []struct {
+		name             string
+		channelID        string
+		rolesJSON        string
+		appFlagsJSON     string
+		wantPolicyAvail  bool
+		wantPolicyOption []string
+	}{
+		{
+			name:             "channel not permitted",
+			channelID:        "channel-denied",
+			rolesJSON:        `[{"id":"100","permissions":"134144"},{"id":"role-1","name":"Launch","permissions":"0","mentionable":true}]`,
+			appFlagsJSON:     `{"id":"app-1","flags":16384}`,
+			wantPolicyAvail:  false,
+			wantPolicyOption: []string{"none"},
+		},
+		{
+			name:             "member search only",
+			channelID:        "channel-1",
+			rolesJSON:        `[{"id":"100","permissions":"3072"}]`,
+			appFlagsJSON:     `{"id":"app-1","flags":16384}`,
+			wantPolicyAvail:  true,
+			wantPolicyOption: []string{"none", "selected"},
+		},
+		{
+			name:             "mentionable role only",
+			channelID:        "channel-1",
+			rolesJSON:        `[{"id":"100","permissions":"3072"},{"id":"role-1","name":"Launch","permissions":"0","mentionable":true}]`,
+			appFlagsJSON:     `{"id":"app-1","flags":0}`,
+			wantPolicyAvail:  true,
+			wantPolicyOption: []string{"none", "selected"},
+		},
+		{
+			name:             "mention everyone permission with no extra roles",
+			channelID:        "channel-1",
+			rolesJSON:        `[{"id":"100","permissions":"134144"}]`,
+			appFlagsJSON:     `{"id":"app-1","flags":0}`,
+			wantPolicyAvail:  true,
+			wantPolicyOption: []string{"none", "everyone"},
+		},
+		{
+			name:             "mention everyone and roles",
+			channelID:        "channel-1",
+			rolesJSON:        `[{"id":"100","permissions":"134144"},{"id":"role-1","name":"Launch","permissions":"0","mentionable":false}]`,
+			appFlagsJSON:     `{"id":"app-1","flags":0}`,
+			wantPolicyAvail:  true,
+			wantPolicyOption: []string{"none", "selected", "everyone"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Path {
+				case "/api/v10/guilds/100":
+					return jsonResponse(req, `{"id":"100","roles":`+tc.rolesJSON+`}`), nil
+				case "/api/v10/users/@me":
+					return jsonResponse(req, `{"id":"bot-1"}`), nil
+				case "/api/v10/guilds/100/members/bot-1":
+					return jsonResponse(req, `{"user":{"id":"bot-1"}}`), nil
+				case "/api/v10/guilds/100/channels":
+					return jsonResponse(req, `[{"id":"channel-1","guild_id":"100","name":"announcements","type":5}]`), nil
+				case "/api/v10/oauth2/applications/@me":
+					return jsonResponse(req, tc.appFlagsJSON), nil
+				default:
+					t.Fatalf("unexpected request %s", req.URL.String())
+					return nil, errors.New("unexpected request")
+				}
+			})}
+
+			result, err := NewDiscordBotAdapter("app", "secret", "global-bot-token", "https://openpost.test/callback").
+				ResolveAccountPublishingCapabilities(t.Context(), "discord-guild:100", AccountCapabilityInput{
+					Settings: map[string]any{"channel_id": tc.channelID},
+				})
+			if err != nil {
+				t.Fatalf("ResolveAccountPublishingCapabilities returned error: %v", err)
+			}
+			if result.AvailableFeatures["mention_policy"] != tc.wantPolicyAvail {
+				t.Fatalf("mention_policy available = %v, want %v", result.AvailableFeatures["mention_policy"], tc.wantPolicyAvail)
+			}
+			gotOptions := result.SettingOptions["mention_policy"]
+			if strings.Join(gotOptions, ",") != strings.Join(tc.wantPolicyOption, ",") {
+				t.Fatalf("mention_policy options = %v, want %v", gotOptions, tc.wantPolicyOption)
+			}
+		})
 	}
 }

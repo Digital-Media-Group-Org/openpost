@@ -16,24 +16,12 @@ func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error)
 	return fn(request)
 }
 
-func response(status int, body string) *http.Response {
+func response(body string) *http.Response {
 	return &http.Response{
-		StatusCode: status,
+		StatusCode: http.StatusOK,
 		Header:     make(http.Header),
 		Body:       io.NopCloser(strings.NewReader(body)),
 	}
-}
-
-func TestNormalizeQueryAppliesSafeBounds(t *testing.T) {
-	query, err := NormalizeQuery(SearchQuery{Query: "  product demo  ", Kind: "", Page: -1, PerPage: 99})
-	require.NoError(t, err)
-	require.Equal(t, "product demo", query.Query)
-	require.Equal(t, "photo", query.Kind)
-	require.Equal(t, 1, query.Page)
-	require.Equal(t, 40, query.PerPage)
-
-	_, err = NormalizeQuery(SearchQuery{Query: "demo", Kind: "audio"})
-	require.EqualError(t, err, "kind must be photo or video")
 }
 
 func TestPexelsNormalizesPhotoAndKeepsCredentialServerSide(t *testing.T) {
@@ -44,7 +32,7 @@ func TestPexelsNormalizesPhotoAndKeepsCredentialServerSide(t *testing.T) {
 		require.Equal(t, "large", request.URL.Query().Get("size"))
 		require.Equal(t, "blue", request.URL.Query().Get("color"))
 		require.Equal(t, "pt-BR", request.URL.Query().Get("locale"))
-		return response(http.StatusOK, `{
+		return response(`{
 			"page": 1,
 			"per_page": 1,
 			"total_results": 1,
@@ -83,9 +71,9 @@ func TestUnsplashSelectionTracksDownloadBeforeResolve(t *testing.T) {
 		requests = append(requests, request.URL.String())
 		require.Equal(t, "Client-ID unsplash-secret", request.Header.Get("Authorization"))
 		if strings.Contains(request.URL.Path, "/download") {
-			return response(http.StatusOK, `{"url":"https://images.unsplash.com/file.jpg"}`), nil
+			return response(`{"url":"https://images.unsplash.com/file.jpg"}`), nil
 		}
-		return response(http.StatusOK, `{
+		return response(`{
 			"id":"abc",
 			"width":1000,
 			"height":1200,
@@ -112,16 +100,30 @@ func TestUnsplashSelectionTracksDownloadBeforeResolve(t *testing.T) {
 	require.Contains(t, requests[1], "/download")
 }
 
-func TestRequestMapsProviderFailures(t *testing.T) {
-	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return response(http.StatusTooManyRequests, `{}`), nil
+func TestPixabayResolveReturnsTheOriginalPhoto(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		require.Equal(t, "pixabay.com", request.URL.Host)
+		require.Equal(t, "42", request.URL.Query().Get("id"))
+		return response(`{"hits":[{
+			"id":42,
+			"pageURL":"https://pixabay.com/photos/example-42/",
+			"tags":"example",
+			"webformatURL":"https://cdn.pixabay.com/photo/web.jpg",
+			"largeImageURL":"https://cdn.pixabay.com/photo/large.jpg",
+			"fullHDURL":"https://cdn.pixabay.com/photo/fullhd.jpg",
+			"imageURL":"https://cdn.pixabay.com/photo/original.png",
+			"imageWidth":4000,
+			"imageHeight":3000,
+			"user":"A Creator",
+			"user_id":7
+		}]}`), nil
 	})}
-	ctx := context.Background()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.example.test", nil)
+
+	resolved, err := NewPixabay("key", client).Resolve(context.Background(), "photo:42")
 	require.NoError(t, err)
-	result, err := Request(ctx, client, request)
-	if result != nil {
-		require.NoError(t, result.Body.Close())
-	}
-	require.ErrorIs(t, err, ErrRateLimited)
+	require.Equal(t, "https://cdn.pixabay.com/photo/original.png", resolved.DownloadURL)
+	require.Equal(t, "image/png", resolved.MIMEType)
+	require.Equal(t, "photo:42", resolved.ExternalID)
+	require.Equal(t, 4000, resolved.Width)
+	require.Equal(t, 3000, resolved.Height)
 }

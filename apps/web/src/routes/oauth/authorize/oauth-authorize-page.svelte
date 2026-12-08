@@ -1,31 +1,33 @@
 <script lang="ts">
+	import { appBranding } from '#lib/app-branding.svelte.ts';
 	import { goto } from '$app/navigation';
-	import { ThemeIcon, ProtectedIcon } from '$lib/themes/icons';
+	import { ThemeIcon, ProtectedIcon } from '#lib/themes/icons/index.ts';
 	import { resolve } from '$app/paths';
-	import { resolveAppPath } from '$lib/app-path';
-	import { page } from '$app/stores';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import { page, type ReadonlyURL } from '$app/state';
 	import type { Readable } from 'svelte/store';
 	import type { QueryClient } from '@tanstack/svelte-query';
 	import {
 		externalAuthorizationRequestQueryOptions,
 		workspaceAccountsQueryOptions
 	} from '@openpost/query-catalog';
-	import { Button } from '$lib/components/ui/button';
-	import { Badge } from '$lib/components/ui/badge';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Label } from '$lib/components/ui/label';
-	import * as Select from '$lib/components/ui/select';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import StandaloneShell from '$lib/components/standalone-shell.svelte';
-	import { client } from '$lib/api/client';
-	import { queryClient } from '$lib/query/client';
-	import { createOpenPostQueryAPI } from '$lib/query/api';
-	import { createExternalApplicationQueryAPI } from '$lib/query/external-applications';
-	import type { components } from '$lib/api/types';
-	import type { SocialAccount, Workspace } from '$lib/api/client';
-	import { auth } from '$lib/stores/auth';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { m } from '$lib/paraglide/messages';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import SocialAccountAvatar from '#lib/components/social-account-avatar.svelte';
+	import StandaloneShell from '#lib/components/standalone-shell.svelte';
+	import { client } from '#lib/api/client.ts';
+	import { queryClient } from '#lib/query/client.ts';
+	import { createOpenPostQueryAPI } from '#lib/query/api.ts';
+	import { createExternalApplicationQueryAPI } from '#lib/query/external-applications.ts';
+	import type { components } from '#lib/api/types.js';
+	import type { SocialAccount, Workspace } from '#lib/api/client.ts';
+	import { auth } from '#lib/stores/auth.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { m } from '#lib/paraglide/messages.js';
 
 	interface AuthorizationAuthState {
 		user: { id: string } | null;
@@ -34,7 +36,7 @@
 	}
 
 	interface OAuthAuthorizeDependencies {
-		page: Readable<{ url: URL }>;
+		page: { url: ReadonlyURL };
 		auth: Readable<AuthorizationAuthState>;
 		workspace: { currentWorkspace: Workspace | null; workspaces: Workspace[] };
 		get: typeof client.GET;
@@ -55,7 +57,6 @@
 
 	let { dependencies = defaultDependencies }: { dependencies?: OAuthAuthorizeDependencies } =
 		$props();
-	let pageStore = $derived(dependencies.page);
 	let authStore = $derived(dependencies.auth);
 	let externalQueryAPI = $derived(createExternalApplicationQueryAPI({ GET: dependencies.get }));
 	let accountsQueryAPI = $derived(createOpenPostQueryAPI({ GET: dependencies.get }));
@@ -78,14 +79,14 @@
 	const accountLoadPromises = new Map<string, Promise<void>>();
 
 	let params = $derived({
-		response_type: $pageStore.url.searchParams.get('response_type') ?? '',
-		client_id: $pageStore.url.searchParams.get('client_id') ?? '',
-		redirect_uri: $pageStore.url.searchParams.get('redirect_uri') ?? '',
-		scope: $pageStore.url.searchParams.get('scope') ?? 'mcp:full',
-		state: $pageStore.url.searchParams.get('state') ?? '',
-		code_challenge: $pageStore.url.searchParams.get('code_challenge') ?? '',
-		code_challenge_method: $pageStore.url.searchParams.get('code_challenge_method') ?? '',
-		resource: $pageStore.url.searchParams.get('resource') ?? ''
+		response_type: dependencies.page.url.searchParams.get('response_type') ?? '',
+		client_id: dependencies.page.url.searchParams.get('client_id') ?? '',
+		redirect_uri: dependencies.page.url.searchParams.get('redirect_uri') ?? '',
+		scope: dependencies.page.url.searchParams.get('scope') ?? 'mcp:full',
+		state: dependencies.page.url.searchParams.get('state') ?? '',
+		code_challenge: dependencies.page.url.searchParams.get('code_challenge') ?? '',
+		code_challenge_method: dependencies.page.url.searchParams.get('code_challenge_method') ?? '',
+		resource: dependencies.page.url.searchParams.get('resource') ?? ''
 	});
 
 	let requestedScopes = $derived(
@@ -105,6 +106,8 @@
 			? requestedScopes
 			: requestedScopes.filter((scope) => scope.startsWith('mcp:'))
 	);
+
+	let requestsMCPAccess = $derived(scopes.some((scope) => scope.startsWith('mcp:')));
 	let requestedReadOnlyAccess = $derived(
 		scopes.includes('mcp:read') && !scopes.includes('mcp:full')
 	);
@@ -119,7 +122,6 @@
 				!accountErrorByWorkspace[workspaceID]
 		)
 	);
-
 	let clientLabel = $derived(externalApplicationName || clientDisplayName(params.client_id));
 	let redirectHost = $derived(hostname(params.redirect_uri));
 	let requestError = $derived(validateRequest());
@@ -143,7 +145,7 @@
 	);
 
 	function currentPath() {
-		return `${$pageStore.url.pathname}${$pageStore.url.search}`;
+		return `${dependencies.page.url.pathname}${dependencies.page.url.search}`;
 	}
 
 	function loginRedirect() {
@@ -189,6 +191,7 @@
 		redirecting = false;
 		pendingDecision = approved;
 		error = '';
+
 		const workspaceID =
 			approved && oauthWorkspaceScope === 'current'
 				? (dependencies.workspace.currentWorkspace?.id ?? '')
@@ -357,7 +360,11 @@
 </script>
 
 <svelte:head>
-	<title>{isExternalApplication ? m.oauth_authorize_app_title() : m.oauth_authorize_title()}</title>
+	<title
+		>{isExternalApplication
+			? m.oauth_authorize_app_title()
+			: appBranding.title(m.oauth_authorize_title())}</title
+	>
 </svelte:head>
 
 {#snippet botIcon()}
@@ -399,11 +406,13 @@
 
 		<InlineNotice
 			tone={requestedReadOnlyAccess ? 'info' : 'warning'}
-			message={isExternalApplication
+			message={isExternalApplication && !requestsMCPAccess
 				? m.oauth_authorize_app_access_description()
 				: requestedReadOnlyAccess
 					? m.oauth_authorize_read_access_description()
-					: m.oauth_authorize_full_access_description()}
+					: isExternalApplication
+						? m.oauth_authorize_app_full_access_description()
+						: m.oauth_authorize_full_access_description()}
 		/>
 
 		{#if isExternalApplication}
@@ -429,9 +438,12 @@
 							{workspace.name}
 						</Label>
 						{#if selectedWorkspaceIDs.includes(workspace.id)}
-							<div class="mt-3 space-y-2 border-t pt-3 pl-7">
+							<div class="mt-3 space-y-2 border-t ps-7 pt-3">
 								{#if accountLoadingByWorkspace[workspace.id]}
-									<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+									<ProtectedIcon
+										icon="loading"
+										class="size-4 animate-spin motion-reduce:animate-none"
+									/>
 								{:else if accountErrorByWorkspace[workspace.id]}
 									<InlineNotice tone="error" message={accountErrorByWorkspace[workspace.id]} />
 								{/if}
@@ -445,10 +457,16 @@
 								</Label>
 								{#if !allCurrentAccounts[workspace.id]}
 									{#each accountsByWorkspace[workspace.id] ?? [] as account (account.id)}
-										<Label class="flex items-center gap-2 text-sm font-normal">
+										<Label class="flex min-h-11 items-center gap-2 text-sm font-normal">
 											<Checkbox
 												checked={(selectedAccountIDs[workspace.id] ?? []).includes(account.id)}
 												onCheckedChange={() => toggleAccount(workspace.id, account.id)}
+											/>
+											<SocialAccountAvatar
+												name={account.account_username || account.platform}
+												platform={account.platform}
+												avatarUrl={account.account_avatar_url}
+												size="sm"
 											/>
 											<span>{account.account_username || account.platform}</span>
 											<span class="text-muted-foreground">{account.platform}</span>
@@ -474,7 +492,7 @@
 					<Select.Content>
 						{#each oauthWorkspaceOptions as option (option.value)}
 							<Select.Item value={option.value}>
-								<div class="flex flex-col gap-0.5 text-left">
+								<div class="flex flex-col gap-0.5 text-start">
 									<span>{option.label}</span>
 									<span class="text-xs text-muted-foreground">{option.description}</span>
 								</div>
@@ -499,7 +517,7 @@
 						!dependencies.workspace.currentWorkspace)}
 			>
 				{#if pendingDecision === true}
-					<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+					<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
 				{:else}
 					<ThemeIcon role="security" class="h-4 w-4" />
 				{/if}
@@ -512,7 +530,7 @@
 				disabled={submitting || !params.redirect_uri || !params.client_id}
 			>
 				{#if pendingDecision === false}
-					<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+					<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
 				{:else}
 					<ThemeIcon role="close" class="h-4 w-4" />
 				{/if}

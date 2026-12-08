@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -13,10 +12,10 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/openpost/backend/internal/api/handlers"
 	apimiddleware "github.com/openpost/backend/internal/api/middleware"
-	"github.com/openpost/backend/internal/database"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/auth"
 	"github.com/openpost/backend/internal/services/proxyauth"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 )
@@ -34,7 +33,7 @@ func TestMiddlewareAuthenticatesAndProvisionsAProxyUserOnce(t *testing.T) {
 		SharedSecret:  testProxySecret,
 		WorkspaceName: "OpenPost",
 	}))
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	handlers.NewAppBootstrapHandler(
 		db,
 		apimiddleware.NewJWTAuthenticator(authService),
@@ -88,7 +87,7 @@ func TestMiddlewareAuthenticatesAndProvisionsAProxyUserOnce(t *testing.T) {
 		Where("type = ? AND scope_id = ?", "media_cleanup", workspaces[0].ID).
 		Count(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 1, jobCount)
+	require.EqualValues(t, 1, jobCount)
 }
 
 func TestMiddlewareLeavesRequestsAloneWithoutProxyCredentials(t *testing.T) {
@@ -154,10 +153,7 @@ func TestMiddlewareRejectsIncompleteOrInvalidProxyCredentials(t *testing.T) {
 
 func proxyAuthTestDB(t *testing.T) *bun.DB {
 	t.Helper()
-	db, err := database.InitDB("file:" + strings.ReplaceAll(t.Name(), "/", "-") + "?mode=memory&cache=shared")
-	require.NoError(t, err)
-	require.NoError(t, database.CreateSchema(db))
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	db := testdb.New(t)
 	return db
 }
 

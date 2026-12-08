@@ -1,11 +1,12 @@
+import { sidebarPreferences } from './sidebar-preferences.svelte';
 import { type DateValue } from '@internationalized/date';
 import { SvelteSet } from 'svelte/reactivity';
 import {
 	PublicationInvalidationCoalescer,
 	type PublicationInvalidationBatch,
 	type PublicationInvalidationRequest
-} from '$lib/publication-invalidation';
-import type { components } from '$lib/api/types';
+} from '#lib/publication-invalidation.ts';
+import type { components } from '#lib/api/types.js';
 
 export type RepurposeHandoff = components['schemas']['RepurposeSource'];
 
@@ -120,6 +121,7 @@ export class UIState {
 		}
 		this.activeComposerDraftId = null;
 		this.composerResetCounter++;
+		sidebarPreferences.requestComposer();
 		return true;
 	}
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { cn } from '$lib/utils';
+	import { cn } from '#lib/utils.ts';
 	import { clampValue, nudgeValue } from './scrub-math';
 
 	const FULL_SWEEP_DEG = 270;
@@ -161,7 +161,6 @@
 	aria-valuemin={min}
 	aria-valuemax={max}
 	aria-disabled={disabled}
-	title={ariaLabel}
 	style="width: {size}px; height: {size}px;"
 	class={cn(
 		'shrink-0 cursor-ns-resize touch-none rounded-full border bg-muted select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11',
@@ -216,6 +215,7 @@
 		}
 	}}
 	onkeyup={(event) => {
+		if (disabled) return;
 		if (
 			event.key.startsWith('Arrow') ||
 			event.key === 'PageUp' ||

@@ -1,21 +1,15 @@
 #!/usr/bin/env bun
 
-import { mkdir } from "node:fs/promises";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import path from "node:path";
 
-import {
-  formatPruneResult,
-  pruneTurboCache,
-  removeLegacyTurboCache,
-  resolveTurboCacheDirectory,
-  turboCacheMaxBytes,
-  tryTurboCacheMaintenance,
-  withTurboCacheDirectory,
-  withTurboCacheLease,
-  withTurboCacheLock,
-} from "./turbo-cache.mjs";
+import { shardRunPattern } from "./go-test-shards.mjs";
+import { DEFAULT_STEP_TIMEOUT_MS, spawnTaskProcess } from "./task-process.mjs";
+import { ensureTestPostgres } from "./test-postgres.mjs";
 
 const root = path.resolve(import.meta.dir, "..");
+let resolvedTestPostgresEnv = null;
 const [command, rawScope, ...flags] = process.argv.slice(2);
 const scope = rawScope?.startsWith("--") ? undefined : rawScope;
 const options = new Set(rawScope?.startsWith("--") ? [rawScope, ...flags] : flags);
@@ -24,108 +18,75 @@ const surfaceScopes = ["frontend", "backend", "cli", "marketing", "docs"];
 const browserScopes = ["e2e", "e2e-app"];
 
 const checks = {
-  contracts: stage("generated contracts", [bun("scripts/check-contracts.mjs")]),
+  contracts: stage("contracts", [
+    bun("scripts/check-contracts.mjs"),
+    bun("scripts/check-handwritten-contracts.mjs"),
+  ]),
   // The payload assertions run after both builds because they inspect the
   // built dist output that clean checkouts only produce here.
   "npm-packages": stage("npm packages", [
-    bunTest("scripts/npm-package-release.test.mjs"),
     commandStep("bun", "run", "check", { cwd: "packages/sdk" }),
     commandStep("bun", "run", "test", { cwd: "packages/sdk" }),
     commandStep("bun", "run", "build", { cwd: "packages/sdk" }),
     commandStep("bun", "run", "check", { cwd: "packages/cli" }),
     commandStep("bun", "run", "test", { cwd: "packages/cli" }),
     commandStep("bun", "run", "build", { cwd: "packages/cli" }),
-    bunTest("scripts/check-npm-package-build.test.mjs"),
+    bunTest("tests/build/npm-package-build.test.mjs"),
     bun("scripts/check-npm-package-build.mjs"),
   ]),
   "n8n-package": stage("n8n package", [
-    bunTest("scripts/n8n-package-release.test.mjs"),
-    bunTest("scripts/generate-selected-automation-contract.test.mjs"),
     bun("scripts/generate-selected-automation-contract.mjs", "--check"),
     commandStep("bun", "run", "check", { cwd: "packages/n8n-nodes-openpost" }),
     commandStep("bun", "run", "test", { cwd: "packages/n8n-nodes-openpost" }),
     commandStep("bun", "run", "lint", { cwd: "packages/n8n-nodes-openpost" }),
     commandStep("bun", "run", "build", { cwd: "packages/n8n-nodes-openpost" }),
+    bunTest("tests/build/n8n-package-build.test.mjs"),
     bun("scripts/check-n8n-package-build.mjs"),
   ]),
-  "build-graph": stage("build graph", [
-    bunTest(
-      "scripts/build-graph.test.mjs",
-      "scripts/ui-build-lock.test.mjs",
-      "scripts/build-telemetry-env.test.mjs",
-      "scripts/frontend-vite-build.test.mjs",
-      "scripts/paraglide-offline.test.mjs",
-      "scripts/package-frontend.test.mjs",
-      "scripts/precompress-static.test.mjs",
-    ),
-    bun("scripts/check-build-graph.mjs"),
-  ]),
-  assets: stage("asset surfaces", [
-    bunTest("scripts/asset-surfaces.test.mjs", "scripts/readme-demos.test.mjs"),
-    bun("scripts/asset-surfaces.mjs"),
-  ]),
+  "build-graph": stage("build graph", [bun("scripts/check-build-graph.mjs")]),
+  assets: stage("asset surfaces", [bun("scripts/asset-surfaces.mjs")]),
   workflows: stage("GitHub Actions workflows", [
+    bun("scripts/check-automation-paths.mjs"),
+    bun("scripts/check-release-workflows.mjs"),
     go("run", "github.com/rhysd/actionlint/cmd/actionlint@v1.7.12"),
   ]),
-  "mcp-registry": stage("MCP registry", [
-    bunTest("scripts/check-mcp-registry.test.mjs"),
-    bun("scripts/check-mcp-registry.mjs"),
-  ]),
+  "mcp-registry": stage("MCP registry", [bun("scripts/check-mcp-registry.mjs")]),
   docs: stage("documentation policy", [
     bunRun("--filter", "@openpost/docs", "prepare"),
     bunRun("--filter", "@openpost/docs", "check"),
-    bunTest("apps/docs/lib/api-document.test.ts"),
-    bunTest(
-      "scripts/check-doc-links.test.mjs",
-      "scripts/check-doc-telemetry.test.mjs",
-      "scripts/docs-automation-examples.test.mjs",
-      "scripts/sync-docs-external.test.mjs",
-    ),
+    bunTest("apps/docs/lib/api-document.test.ts", "apps/docs/lib/search-ranking.test.ts"),
     bun("scripts/check-doc-links.mjs"),
+    bun("scripts/check-doc-redirects.mjs"),
   ]),
   "release-version": stage("release version", [
-    bunTest(
-      "scripts/next-release-version.test.mjs",
-      "scripts/n8n-package-release.test.mjs",
-      "scripts/mobile-release.test.mjs",
-      "scripts/release-assets.test.mjs",
-      "scripts/release-lifecycle.test.mjs",
-      "scripts/ci-artifacts.test.mjs",
-      "scripts/ci-plan.test.mjs",
-      "scripts/release-asset-upload.test.mjs",
-      "scripts/release-ci-contract.test.mjs",
-      "scripts/release-surfaces.test.mjs",
-    ),
+    bunTest("tests/build/posthog-source-maps.test.ts"),
     bun("scripts/release-surfaces.mjs"),
   ]),
   "app-routes": stage("application routes", [
-    bunTest("scripts/generate-app-route-manifest.test.mjs"),
     bun("scripts/generate-app-route-manifest.mjs", "--check"),
   ]),
   "public-routes": stage("public routes", [
-    bunTest("scripts/cloudflare-edge-plan.test.mjs"),
-    bunTest("scripts/check-marketing-route-manifest.test.mjs"),
-    bunTest("scripts/marketing-agent-readiness.test.mjs"),
-    bunTest("scripts/generate-agent-surfaces.test.mjs"),
-    bunTest("scripts/public-deployment-proof.test.mjs"),
+    commandStep("bunx", "turbo", "run", "_test:public-build", {
+      env:
+        !process.env.CI && process.env.OPENPOST_PUBLIC_ARTIFACTS_REBUILD_PROOF !== "1"
+          ? {
+              OPENPOST_PUBLIC_ARTIFACTS_PREBUILT: "1",
+              OPENPOST_PUBLIC_ARTIFACTS_REBUILD_PROOF: "0",
+            }
+          : {},
+    }),
     bun("scripts/check-marketing-route-manifest.mjs"),
   ]),
   "legal-policy": stage("legal policy", [
-    bunTest(
-      "scripts/legal-policy-manifest.test.mjs",
-      "scripts/check-browser-storage-inventory.test.mjs",
-      "packages/legal-policy/src/index.test.mjs",
-    ),
     bun("scripts/legal-policy-manifest.mjs", "check"),
     bun("scripts/check-browser-storage-inventory.mjs"),
   ]),
   "provider-certification": stage("provider certification", [
-    bunTest("scripts/provider-certification-manifest.test.mjs"),
     bun("scripts/provider-certification-manifest.mjs", "check"),
   ]),
   "provider-facts": stage("provider facts", [
-    bunTest("scripts/provider-catalog-facts.test.mjs"),
     bun("scripts/provider-catalog-facts.mjs"),
+    bun("scripts/check-platform-text-conformance.mjs"),
   ]),
   "plan-catalog": stage("plan catalog", [
     bun("scripts/plan-catalog.mjs", "--check"),
@@ -133,19 +94,11 @@ const checks = {
   ]),
   changelog: stage("changelog", [
     bun("scripts/check-changelog.mjs"),
-    bunTest(
-      "packages/changelog/src/index.test.mjs",
-      "scripts/merge-changelog-fragments.test.mjs",
-      "scripts/release-notes.test.mjs",
-      "scripts/record-release-changelog.test.mjs",
-    ),
+    bunTest("packages/changelog/src/index.test.mjs"),
   ]),
-  "social-images": stage("social images", [
-    bun("scripts/social-images/catalog.mjs", "--check"),
-    bunTest("packages/social-images/src/index.test.mjs", "scripts/social-images/render.test.mjs"),
-  ]),
+  "social-images": stage("social images", [bun("scripts/social-images/catalog.mjs", "--check")]),
+  "go-reachability": stage("Go reachability", [commandStep("scripts/check-go-deadcode.sh")]),
   reachability: stage("production reachability", [
-    commandStep("scripts/check-go-deadcode.sh"),
     commandStep(
       "bunx",
       "knip",
@@ -158,71 +111,69 @@ const checks = {
     ),
   ]),
   "secret-scan": stage("secret scan", [commandStep("bash", "scripts/scan-secrets.sh")]),
-  compatibility: stage("compatibility surfaces", [
-    bunTest("scripts/compatibility-surfaces.test.mjs"),
-    bun("scripts/compatibility-surfaces.mjs"),
+  compatibility: stage("compatibility surfaces", [bun("scripts/compatibility-surfaces.mjs")]),
+  "ui-consistency": stage("UI consistency", [
+    bun("scripts/check-ui-consistency.mjs"),
+    bun("scripts/sync-static-ui.mjs", "--check"),
+    commandStep("bun", "scripts/sync-static-404.mjs", "--check", { cwd: "apps/marketing" }),
   ]),
-  "ui-consistency": stage("UI consistency", [bun("scripts/check-ui-consistency.mjs")]),
   "query-migration": stage("Query migration", [
-    bunTest("scripts/check-query-migration.test.mjs"),
     bun("scripts/check-query-migration.mjs"),
-    bunTest("scripts/check-query-effect-fetch.test.mjs"),
     bun("scripts/check-query-effect-fetch.mjs"),
   ]),
-  agents: stage("agent instructions", [
-    bunTest("scripts/agent-doctor.test.mjs"),
-    bun("scripts/agent-doctor.mjs"),
-  ]),
-  tasks: stage("task interface", [
-    bunTest(
-      "scripts/tasks.test.mjs",
-      "scripts/changed-files-check.test.mjs",
-      "scripts/secret-scan-contract.test.mjs",
-      "scripts/turbo-cache.test.mjs",
-    ),
-  ]),
-  "frontend-build-cache": stage("frontend build cache", [
-    bun("scripts/verify-frontend-build-cache.mjs"),
-  ]),
+  agents: stage("agent instructions", [bun("scripts/agent-doctor.mjs")]),
 };
 
-const policyGroups = [
-  ["build-graph", "assets", "workflows", "mcp-registry", "docs", "release-version", "secret-scan"],
-  ["app-routes", "public-routes", "legal-policy", "provider-certification", "provider-facts"],
-  [
-    "plan-catalog",
-    "changelog",
-    "social-images",
-    "reachability",
-    "compatibility",
-    "ui-consistency",
-    "query-migration",
-    "tasks",
-  ],
+// Check stages inspect the checkout. Repository regression tests have one
+// owner: `bun test ./scripts` (the `test` task and the CI repository job).
+// Public routes build both production sites twice, so they stay out of the
+// policy aggregate. CI proves them in a dedicated job; local `check` still
+// runs them as their own phase. Go reachability belongs to the Go quality
+// job in CI and to the full local check.
+// The contract check generates into a snapshot and never writes the checkout,
+// so read-only checks run beside it. The docs stage regenerates checked-in
+// docs outputs, so it follows them; asset surfaces scan the docs tree and
+// production reachability reads sources after it.
+const policyIndependent = [
+  "build-graph",
+  "workflows",
+  "mcp-registry",
+  "release-version",
+  "secret-scan",
+  "app-routes",
+  "legal-policy",
+  "provider-certification",
+  "provider-facts",
+  "plan-catalog",
+  "changelog",
+  "social-images",
+  "compatibility",
+  "ui-consistency",
+  "query-migration",
 ];
+const policyGroups = [["docs"], ["assets", "reachability"]];
 
 if (import.meta.main) {
   try {
-    const plan = resolvePlan(command, scope, options);
+    const plan =
+      command === "check:affected"
+        ? affectedPlan(
+            (await import("./affected-checks.mjs")).affectedSelection(process.argv.slice(3), root),
+          )
+        : resolvePlan(command, scope);
     if (options.has("--plan")) {
       console.log(JSON.stringify(publicPlan(plan), null, 2));
     } else {
-      const cacheDirectory = resolveTurboCacheDirectory({ repositoryRoot: root });
-      if (process.env.OPENPOST_ROOT_TASK_LOCKED === "1") {
-        await execute(plan, { cacheDirectory, enforceCacheLimit: false });
-      } else {
-        const worktreeLock = path.join(root, ".turbo", "root-task");
-        if (plan.command === "dev") {
-          await withTurboCacheLock({ directory: worktreeLock }, async () => {
-            await removeLegacyTurboCache(path.join(root, ".turbo", "cache"));
-          });
-          await execute(plan, { cacheDirectory, enforceCacheLimit: false });
-        } else {
-          await withTurboCacheLock({ directory: worktreeLock }, async () => {
-            await removeLegacyTurboCache(path.join(root, ".turbo", "cache"));
-            await executeWithCacheLease(plan, cacheDirectory);
-          });
-        }
+      if (plan.affected) console.log(JSON.stringify(publicPlan(plan), null, 2));
+      await execute(plan);
+      if (plan.command !== "dev") await pruneTurboCache();
+      if (plan.affected) {
+        console.log(
+          plan.affected.files.length || plan.affected.fallback
+            ? "check:affected: selected checks passed"
+            : "check:affected: no local changes selected",
+        );
+        console.log(`Omitted: ${plan.affected.omitted.join("; ")}. ${plan.affected.proof}`);
       }
     }
   } catch (error) {
@@ -231,7 +182,7 @@ if (import.meta.main) {
   }
 }
 
-export function resolvePlan(requestedCommand, requestedScope, requestedOptions = new Set()) {
+export function resolvePlan(requestedCommand, requestedScope) {
   if (!requestedCommand) throw new Error(help());
   switch (requestedCommand) {
     case "dev":
@@ -245,22 +196,151 @@ export function resolvePlan(requestedCommand, requestedScope, requestedOptions =
       if (requestedScope) throw unsupported("fallow", requestedScope, []);
       return fallowPlan();
     case "check":
-      return checkPlan(requestedScope, requestedOptions);
+      return checkPlan(requestedScope);
     case "test":
-      return testPlan(requestedScope, requestedOptions);
+      return testPlan(requestedScope);
     case "build":
       return buildPlan(requestedScope);
+    case "preflight":
     case "verify":
-      if (requestedScope) throw unsupported("verify", requestedScope, []);
-      return plan("verify", undefined, [
+      if (requestedScope) throw unsupported(requestedCommand, requestedScope, []);
+      return plan(requestedCommand, undefined, [
+        ...(requestedCommand === "preflight" ? [[taskStage("format check", "format:check")]] : []),
         [taskStage("static checks", "check")],
-        [taskStage("format check", "format:check"), taskStage("lint", "lint")],
+        [
+          ...(requestedCommand === "verify" ? [taskStage("format check", "format:check")] : []),
+          taskStage("lint", "lint"),
+          taskStage("dead code", "fallow"),
+          ...(requestedCommand === "preflight"
+            ? [checks["npm-packages"], checks["n8n-package"], mobileSourceChecks()]
+            : []),
+        ],
         [taskStage("tests", "test")],
-        [taskStage("production builds", "build")],
+        ...(requestedCommand === "verify" ? [[taskStage("production builds", "build")]] : []),
       ]);
     default:
       throw new Error(`unknown task ${JSON.stringify(requestedCommand)}\n${help()}`);
   }
+}
+
+function affectedPathPhases(selection) {
+  if (!selection.files.length) return [];
+  const phases = [];
+  if (selection.mergeBase)
+    phases.push([
+      stage("committed whitespace", [
+        commandStep("git", "diff", "--check", selection.mergeBase, selection.head),
+      ]),
+    ]);
+  phases.push([
+    stage("changed syntax and format", [
+      commandStep("bash", "scripts/changed-files-check.sh", "--files0", {
+        input: `${selection.files.join("\0")}\0`,
+      }),
+    ]),
+  ]);
+  return phases;
+}
+
+function affectedPlan(selection) {
+  const phases = affectedPathPhases(selection);
+  if (selection.fallback) {
+    const full = resolvePlan("preflight");
+    return {
+      ...full,
+      command: "check:affected",
+      affected: selection,
+      phases: [...phases, ...full.phases],
+    };
+  }
+  const used = new Set();
+  const commands = new Set();
+  const append = (selected) => {
+    for (const items of selected.phases) {
+      const fresh = items.flatMap((item) => {
+        if (used.has(item.label)) return [];
+        used.add(item.label);
+        const steps = item.steps.filter((step) => {
+          const key = JSON.stringify(step);
+          if (commands.has(key)) return false;
+          commands.add(key);
+          return true;
+        });
+        return steps.length ? [{ ...item, steps }] : [];
+      });
+      if (fresh.length) phases.push(fresh);
+    }
+  };
+  if (selection.files.length) {
+    // Run targeted extra checks (contracts, changelog, workflows, npm/n8n, etc.)
+    const extraStages = (selection.extraChecks ?? []).map((name) => checks[name]).filter(Boolean);
+    if (extraStages.length) {
+      append(plan("check", "affected-checks", [extraStages]));
+    }
+    if (selection.needsFallow) {
+      append(fallowPlan());
+    }
+
+    // Run targeted scope typechecks without redundantly invoking `contracts`
+    // unless contract inputs actually changed (already queued above).
+    const hasFrontend = selection.scopes.includes("frontend");
+    const hasMarketing = selection.scopes.includes("marketing");
+    if (hasFrontend || hasMarketing) {
+      append(
+        checkPlan(
+          hasFrontend && hasMarketing
+            ? "frontend-marketing"
+            : hasFrontend
+              ? "frontend"
+              : "marketing",
+          { skipContracts: true },
+        ),
+      );
+    }
+    for (const owner of selection.scopes) {
+      if (owner === "frontend" || owner === "marketing" || owner === "mobile") continue;
+      append(checkPlan(owner, { skipContracts: true }));
+    }
+
+    // Run targeted tests in parallel where independent.
+    const testPhase = [];
+    if (selection.scriptTests?.length) {
+      testPhase.push(
+        stage("affected script tests", [bunTest("--timeout=30000", ...selection.scriptTests)]),
+      );
+    }
+    if (selection.buildTests?.length) {
+      testPhase.push(
+        stage("affected build tests", [bunTest("--timeout=30000", ...selection.buildTests)]),
+      );
+    }
+    if (selection.packages?.length) {
+      testPhase.push(
+        stage("affected package tests", [
+          commandStep(
+            "bunx",
+            "turbo",
+            "run",
+            "test",
+            "--concurrency",
+            "4",
+            ...selection.packages.flatMap((name) => ["--filter", name]),
+          ),
+        ]),
+      );
+    }
+    for (const owner of selection.scopes) {
+      if (owner === "mobile") {
+        testPhase.push(mobileSourceChecks());
+      } else {
+        for (const items of testPlan(owner).phases) {
+          testPhase.push(...items);
+        }
+      }
+    }
+    if (testPhase.length) append(plan("test", "affected", [testPhase]));
+  }
+  return { ...plan("check:affected", undefined, phases), affected: selection };
 }
 
 function devPlan(requestedScope) {
@@ -390,7 +470,7 @@ function lintPlan(requestedScope) {
   return plan("lint", undefined, [[frontend, backend, marketing], [cli]]);
 }
 
-function checkPlan(requestedScope, requestedOptions) {
+function checkPlan(requestedScope, { skipContracts = false } = {}) {
   if (requestedScope && checks[requestedScope] && requestedScope !== "docs") {
     return plan("check", requestedScope, [[checks[requestedScope]]]);
   }
@@ -413,61 +493,116 @@ function checkPlan(requestedScope, requestedOptions) {
       env: { OPENPOST_CHECK_PREPARED: "1" },
     }),
   ]);
+  // One dependency graph builds shared UI output before either consumer reads it.
+  // Separate Turbo processes can rebuild dist while the other checker is running.
+  const frontendAndMarketing = stage("frontend and marketing types", [
+    commandStep(
+      "bunx",
+      "turbo",
+      "run",
+      "check",
+      "--filter",
+      "@openpost/web",
+      "--filter",
+      "@openpost/site",
+      { env: { OPENPOST_CHECK_PREPARED: "1" } },
+    ),
+  ]);
   const backend = stage("backend types", [
     go("test", "-tags", "dev", "-run", "^$", "./...", { cwd: "apps/server" }),
   ]);
   const cli = stage("CLI types", [go("test", "-run", "^$", "./...", { cwd: "apps/cli" })]);
-  const policy = stage("repository policy", [commandStep("bunx", "turbo", "run", "_policy")]);
 
   if (requestedScope === "frontend") {
-    return plan("check", requestedScope, [[contracts], [translations], [frontend]]);
+    return plan("check", requestedScope, [
+      ...(skipContracts ? [] : [[contracts]]),
+      [translations],
+      [frontend],
+    ]);
   }
   if (requestedScope === "frontend-marketing") {
-    return plan("check", requestedScope, [[contracts], [translations], [frontend, marketing]]);
+    return plan("check", requestedScope, [
+      ...(skipContracts ? [] : [[contracts]]),
+      [translations],
+      [frontendAndMarketing],
+    ]);
   }
-  if (requestedScope === "backend") return plan("check", requestedScope, [[contracts], [backend]]);
-  if (requestedScope === "cli") return plan("check", requestedScope, [[contracts], [cli]]);
+  if (requestedScope === "backend")
+    return plan("check", requestedScope, [...(skipContracts ? [] : [[contracts]]), [backend]]);
+  if (requestedScope === "cli")
+    return plan("check", requestedScope, [...(skipContracts ? [] : [[contracts]]), [cli]]);
   if (requestedScope === "marketing")
     return plan("check", requestedScope, [[translations], [marketing]]);
   if (requestedScope === "docs") return plan("check", requestedScope, [[checks.docs]]);
 
-  const groups = policyGroups.map((group) => group.map((name) => checks[name]));
+  const independent = policyIndependent.map((name) => checks[name]);
+  const policy = policyGroups.map((group) => group.map((name) => checks[name]));
   if (requestedScope === "policy") {
-    if (requestedOptions.has("--policy-only")) {
-      return plan("check", requestedScope, groups);
-    }
-    return plan("check", requestedScope, [[contracts], [translations], [policy]]);
+    return plan("check", requestedScope, [[translations], [contracts, ...independent], ...policy]);
   }
   return plan("check", undefined, [
     [contracts],
     [translations],
-    [frontend, marketing, backend, cli],
-    // Policy checks build public artifacts and rewrite Paraglide output.
-    [policy],
+    [frontendAndMarketing, backend, cli],
+    // Policy checks rewrite Paraglide output, so they run after its readers.
+    [...independent, checks["go-reachability"]],
+    ...policy,
+    // The production-artifact proof rebuilds both public sites, so it runs
+    // after policy work instead of inside the policy aggregate.
+    ...(process.env.CI || process.env.OPENPOST_CHECK_PUBLIC_ROUTES === "1"
+      ? [[checks["public-routes"]]]
+      : []),
   ]);
 }
 
-function testPlan(requestedScope, requestedOptions) {
+function testPlan(requestedScope) {
   const supported = [...surfaceScopes, ...browserScopes];
   if (requestedScope && !supported.includes(requestedScope)) {
     throw unsupported("test", requestedScope, supported);
   }
   const backendArguments = ["test", "-tags", "dev"];
-  if (process.env.OPENPOST_GO_TEST_RACE === "1") backendArguments.push("-race");
+  if (process.env.OPENPOST_GO_TEST_RACE === "1") {
+    backendArguments.push("-race", "-timeout=30m");
+  }
   if (process.env.OPENPOST_GO_COVERAGE_FILE) {
     backendArguments.push(`-coverprofile=${process.env.OPENPOST_GO_COVERAGE_FILE}`);
   }
+  if (process.env.OPENPOST_GO_TEST_SHARD) {
+    backendArguments.push(
+      "-run",
+      shardRunPattern("apps/server", process.env.OPENPOST_GO_TEST_SHARD, root),
+    );
+  }
   backendArguments.push("./...");
-  const backend = stage("backend tests", [go(...backendArguments, { cwd: "apps/server" })]);
+  const backend = stage("backend tests", [
+    { type: "postgres-check", display: "ensure test PostgreSQL at OPENPOST_TEST_POSTGRES_URL" },
+    go(...backendArguments, { cwd: "apps/server", useTestPostgresEnv: true }),
+  ]);
   const cli = stage("CLI tests", [go("test", "./...", { cwd: "apps/cli" })]);
+  // Split web tests into separately cached Turbo tasks so a single browser
+  // failure never discards the cached server test run, while serializing the
+  // three heavy web suites (server uses 4 threads; browser uses 2 Chromium
+  // instances) so they don't over-commit memory on a 16 GB workstation.
   const frontend = stage("frontend tests", [
     commandStep(
       "bunx",
       "turbo",
       "run",
-      "test",
+      "test:server",
+      "test:browser",
+      "test:production",
       "--filter",
       "@openpost/web",
+      "--concurrency",
+      "1",
+    ),
+    commandStep(
+      "bunx",
+      "turbo",
+      "run",
+      "test",
+      "--concurrency",
+      "4",
       "--filter",
       "@openpost/query-catalog",
       "--filter",
@@ -477,12 +612,22 @@ function testPlan(requestedScope, requestedOptions) {
     ),
   ]);
   const workspace = stage("workspace tests", [
-    commandStep("bunx", "turbo", "run", "test", "--concurrency", "1"),
+    commandStep("bunx", "turbo", "run", "test", "--concurrency", "4", "--filter", "!@openpost/web"),
+    commandStep(
+      "bunx",
+      "turbo",
+      "run",
+      "test:server",
+      "test:browser",
+      "test:production",
+      "--filter",
+      "@openpost/web",
+      "--concurrency",
+      "1",
+    ),
   ]);
-  const repository = stage("repository tests", [bunTest("./scripts")]);
-  const nonBrowserFrontend = stage("frontend server tests", [
-    commandStep("bunx", "turbo", "run", "test:server", "--filter", "@openpost/web"),
-  ]);
+  // These tests spawn subprocesses and share the CPU with the Go suite.
+  const repository = stage("repository tests", [bunTest("--timeout=30000", "./scripts")]);
   const marketing = stage("marketing tests", [
     commandStep("bun", "run", "test", { cwd: "apps/marketing" }),
     bunTest(
@@ -494,6 +639,7 @@ function testPlan(requestedScope, requestedOptions) {
   const docs = stage("documentation tests", [
     bunTest(
       "scripts/check-doc-links.test.mjs",
+      "scripts/check-doc-redirects.test.mjs",
       "scripts/check-doc-telemetry.test.mjs",
       "scripts/docs-automation-examples.test.mjs",
       "scripts/sync-docs-external.test.mjs",
@@ -513,19 +659,6 @@ function testPlan(requestedScope, requestedOptions) {
   if (requestedScope) {
     const byScope = { frontend, backend, cli, marketing, docs };
     return plan("test", requestedScope, [[byScope[requestedScope]]]);
-  }
-  if (requestedOptions.has("--non-browser")) {
-    const nonBrowserWorkspace = stage("workspace tests", [
-      commandStep(
-        "bunx",
-        "turbo",
-        "run",
-        "test",
-        "--filter=!@openpost/web",
-        "--filter=!@openpost/social-preview",
-      ),
-    ]);
-    return plan("test", undefined, [[backend, cli, nonBrowserFrontend, nonBrowserWorkspace]]);
   }
   return plan("test", undefined, [[backend, cli, repository], [workspace]]);
 }
@@ -558,7 +691,24 @@ function buildPlan(requestedScope) {
   const byScope = { frontend, backend, cli, marketing, docs };
   if (requestedScope === "docs") return plan("build", requestedScope, [[prepareDocs], [docs]]);
   if (requestedScope === "public-site") {
-    return plan("build", requestedScope, [[prepareDocs], [marketing, docs], [composePublicSite]]);
+    return plan("build", requestedScope, [
+      [prepareDocs],
+      [
+        stage("public builds", [
+          commandStep(
+            "bunx",
+            "turbo",
+            "run",
+            "build",
+            "--filter",
+            "@openpost/site",
+            "--filter",
+            "@openpost/docs",
+          ),
+        ]),
+      ],
+      [composePublicSite],
+    ]);
   }
   if (requestedScope) return plan("build", requestedScope, [[byScope[requestedScope]]]);
   return plan("build", undefined, [
@@ -569,66 +719,36 @@ function buildPlan(requestedScope) {
   ]);
 }
 
-async function execute(taskPlan, { cacheDirectory, enforceCacheLimit }) {
-  if (enforceCacheLimit) await enforceTurboCacheLimit(cacheDirectory);
-  try {
-    for (const phase of taskPlan.phases) {
-      const controller = new AbortController();
-      const results = await Promise.all(
-        phase.map((item) => runStage(item, controller, cacheDirectory)),
-      );
-      const failed = results.find((result) => result !== 0);
-      if (failed)
-        throw new Error(`${taskPlan.command}${taskPlan.scope ? ` ${taskPlan.scope}` : ""} failed`);
-    }
-  } finally {
-    if (enforceCacheLimit) await enforceTurboCacheLimit(cacheDirectory);
+async function execute(taskPlan) {
+  for (const phase of taskPlan.phases) {
+    const controller = new AbortController();
+    const results = await Promise.all(phase.map((item) => runStage(item, controller)));
+    if (results.some((result) => result !== 0))
+      throw new Error(`${taskPlan.command}${taskPlan.scope ? ` ${taskPlan.scope}` : ""} failed`);
   }
 }
 
-async function executeWithCacheLease(taskPlan, cacheDirectory) {
-  let operationError;
-  try {
-    await withTurboCacheLease({ directory: cacheDirectory }, () =>
-      execute(taskPlan, { cacheDirectory, enforceCacheLimit: false }),
-    );
-  } catch (error) {
-    operationError = error;
-  }
-  let maintenanceError;
-  try {
-    await tryTurboCacheMaintenance({ directory: cacheDirectory }, () =>
-      enforceTurboCacheLimit(cacheDirectory),
-    );
-  } catch (error) {
-    maintenanceError = error;
-  }
-  if (operationError && maintenanceError) {
-    throw new AggregateError(
-      [operationError, maintenanceError],
-      "Root task failed and the shared Turbo cache could not be pruned",
-    );
-  }
-  if (operationError) throw operationError;
-  if (maintenanceError) throw maintenanceError;
+// Turbo keeps its cache in .turbo/cache per checkout. Drop entries nobody has
+// read or written for two weeks so long-lived checkouts stay bounded.
+async function pruneTurboCache() {
+  const directory = path.join(root, ".turbo", "cache");
+  const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
+  const entries = await readdir(directory).catch(() => []);
+  await Promise.all(
+    entries.map(async (name) => {
+      const file = path.join(directory, name);
+      const info = await stat(file).catch(() => undefined);
+      if (info?.isFile() && info.mtimeMs < cutoff) await rm(file, { force: true });
+    }),
+  );
 }
 
-async function enforceTurboCacheLimit(cacheDirectory) {
-  const maximum = turboCacheMaxBytes();
-  const result = await pruneTurboCache({
-    directory: cacheDirectory,
-    maxBytes: maximum,
-  });
-  const message = formatPruneResult(result, maximum);
-  if (message) console.log(message);
-}
-
-async function runStage(taskStage, controller, cacheDirectory) {
+async function runStage(taskStage, controller) {
   const started = performance.now();
   console.log(`\n▶ ${taskStage.label}`);
   for (const step of taskStage.steps) {
     if (controller.signal.aborted) return 1;
-    const status = await runStep(step, controller.signal, cacheDirectory);
+    const status = await runStep(step, controller.signal);
     if (status !== 0) {
       controller.abort();
       console.error(`✗ ${taskStage.label}`);
@@ -639,30 +759,71 @@ async function runStage(taskStage, controller, cacheDirectory) {
   return 0;
 }
 
-async function runStep(step, signal, cacheDirectory) {
+async function runStep(step, signal) {
   if (step.type === "task") {
     return spawn(
       ["bun", "scripts/tasks.mjs", step.task, ...(step.scope ? [step.scope] : [])],
-      { env: { OPENPOST_ROOT_TASK_LOCKED: "1" } },
+      {},
       signal,
     );
   }
   if (step.type === "gofmt") return runGofmt(step, signal);
   if (step.type === "backend-build") return runBackendBuild(signal);
+  if (step.type === "postgres-check") return checkTestPostgres();
   if (step.prepareEmbed) {
     const directory = path.join(root, "apps/server/cmd/openpost/public");
     await mkdir(directory, { recursive: true });
     await Bun.write(path.join(directory, ".gitkeep"), "");
   }
-  return spawn(
-    withTurboCacheDirectory(step.argv, cacheDirectory),
-    { ...step, env: { ...step.env, OPENPOST_ROOT_TASK_LOCKED: "1" } },
-    signal,
-  );
+  return spawn(step.argv, step, signal);
+}
+
+// Go tests clone a template database per test, so they need a running
+// PostgreSQL server. Locally, auto-start the deterministic per-checkout test
+// cluster so Go's test cache hits across runs; CI still requires an explicit URL.
+async function checkTestPostgres() {
+  if (!process.env.CI) {
+    try {
+      const pg = ensureTestPostgres({ root });
+      resolvedTestPostgresEnv = pg.env;
+      return 0;
+    } catch (error) {
+      console.error(`Failed to ensure local test PostgreSQL: ${error.message}`);
+      return 1;
+    }
+  }
+  const raw = process.env.OPENPOST_TEST_POSTGRES_URL;
+  if (!raw) {
+    console.error(
+      "OPENPOST_TEST_POSTGRES_URL is not set. Backend tests need PostgreSQL 17: run inside the devenv shell and start it with `devenv up` (or `devenv processes up postgres`), or point the variable at a server whose role can create databases.",
+    );
+    return 1;
+  }
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    console.error("OPENPOST_TEST_POSTGRES_URL is not a valid PostgreSQL URL.");
+    return 1;
+  }
+  try {
+    const socket = await Bun.connect({
+      hostname: url.hostname,
+      port: Number(url.port || 5432),
+      socket: { data() {}, open() {}, error() {} },
+    });
+    socket.end();
+    return 0;
+  } catch {
+    console.error(
+      `PostgreSQL is not accepting connections at ${url.hostname}:${url.port || 5432}. Start it with \`devenv up\` (or \`devenv processes up postgres\`) and retry.`,
+    );
+    return 1;
+  }
 }
 
 async function runGofmt(step, signal) {
-  const files = await gitFiles(step.directory, "*.go");
+  const files = await gitFiles(step.directory, ".go");
   if (files.length === 0) return 0;
   if (!step.check) return spawn(["gofmt", "-w", ...files], {}, signal);
   const result = await capture(["gofmt", "-l", ...files]);
@@ -693,29 +854,29 @@ async function runBackendBuild(signal) {
   );
 }
 
-async function gitFiles(directory, pattern) {
+async function gitFiles(directory, suffix) {
   const result = await capture(["git", "ls-files", "-co", "--exclude-standard", "--", directory]);
   if (result.status !== 0) return [];
-  const suffix = pattern.replace("*", "");
-  return result.stdout.split("\n").filter((file) => file && file.endsWith(suffix));
+  return result.stdout
+    .split("\n")
+    .filter((file) => file.endsWith(suffix) && existsSync(path.join(root, file)));
 }
 
+// Never attach stdin unless a step explicitly supplies input, so a missing
+// binary cannot sit on an install prompt.
 async function spawn(argv, step = {}, signal) {
-  if (signal?.aborted) return 1;
-  const child = Bun.spawn(argv, {
-    cwd: step.cwd ? path.join(root, step.cwd) : root,
-    env: { ...process.env, ...step.env },
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  const abort = () => child.kill();
-  signal?.addEventListener("abort", abort, { once: true });
-  try {
-    return await child.exited;
-  } finally {
-    signal?.removeEventListener("abort", abort);
-  }
+  const baseEnv =
+    step.useTestPostgresEnv && resolvedTestPostgresEnv ? resolvedTestPostgresEnv : process.env;
+  return spawnTaskProcess(
+    argv,
+    {
+      cwd: step.cwd ? path.join(root, step.cwd) : root,
+      env: { ...baseEnv, ...step.env },
+      input: step.input,
+      timeoutMs: step.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS,
+    },
+    signal,
+  );
 }
 
 async function capture(argv) {
@@ -733,21 +894,54 @@ function plan(requestedCommand, requestedScope, phases) {
 }
 
 export function publicPlan(taskPlan) {
-  return {
+  const result = {
     command: taskPlan.command,
     scope: taskPlan.scope ?? null,
     stages: taskPlan.phases.flatMap((items, phase) =>
-      items.map((item) => ({
-        phase,
-        label: item.label,
-        commands: item.steps.map((step) => step.display ?? step.argv?.join(" ") ?? step.type),
-      })),
+      items.map((item) => {
+        const entry = {
+          phase,
+          label: item.label,
+          commands: item.steps.map((step) => step.display ?? step.argv?.join(" ") ?? step.type),
+        };
+        if (taskPlan.affected) entry.steps = item.steps.map(publicAffectedStep);
+        return entry;
+      }),
     ),
   };
+  if (taskPlan.affected) result.affected = taskPlan.affected;
+  return result;
+}
+
+function publicAffectedStep(step) {
+  const result = {
+    type: step.type,
+    cwd: step.cwd ? path.join(root, step.cwd) : root,
+    argv: step.argv ?? null,
+    env: { ...step.env },
+  };
+  if (step.type === "task") {
+    result.task = step.task;
+    result.scope = step.scope ?? null;
+    result.argv = ["bun", "scripts/tasks.mjs", step.task, ...(step.scope ? [step.scope] : [])];
+    result.cwd = root;
+    result.env = {};
+  }
+  return result;
 }
 
 function stage(label, steps) {
   return { label, steps };
+}
+
+// The standalone mobile app copies shared packages into its own node_modules at
+// install time, so a stale copy fails here while CI's fresh install passes.
+// Reinstalling first (well under a second when current) matches CI.
+function mobileSourceChecks() {
+  return stage("mobile source checks", [
+    commandStep("bun", "install", "--frozen-lockfile", { cwd: "apps/mobile" }),
+    commandStep("bun", "run", "check:source", { cwd: "apps/mobile" }),
+  ]);
 }
 
 function taskStage(label, task, scope) {
@@ -790,7 +984,8 @@ function unsupported(requestedCommand, requestedScope, supported) {
 function help() {
   return [
     "Usage: bun scripts/tasks.mjs <command> [scope] [--plan]",
-    "Commands: dev, format, format:check, lint, fallow, check, test, build, verify",
+    "Commands: dev, format, format:check, lint, fallow, check, test, build, preflight, verify, check:affected",
+    "Affected: bun run check:affected [--base REV] [--plan]",
     `Surface scopes: ${surfaceScopes.join(", ")}`,
     `Browser test scopes: ${browserScopes.join(", ")}`,
     `Policy selectors: ${Object.keys(checks).join(", ")}`,

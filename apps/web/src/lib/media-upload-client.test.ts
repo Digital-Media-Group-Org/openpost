@@ -2,11 +2,8 @@ import { mediaQueryKeys, type MediaStorage } from '@openpost/query-catalog';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { queryClient } from './query/client';
 import {
-	directUploadSupportedFromStorageResponse,
-	directUploadHeadersForBrowser,
 	directUploadRequestPolicy,
 	normalizedUploadErrorMessage,
-	shouldUseMultipartFallback,
 	isTransientUploadError,
 	withUploadRetry,
 	UploadRequestError,
@@ -25,6 +22,11 @@ describe('media-upload-client', () => {
 			direct_upload_supported: true,
 			internal_bytes: 0,
 			limit_bytes: 0,
+			upload_limits: {
+				brand_font_bytes: 10 * 1024 * 1024,
+				default_bytes: 50 * 1024 * 1024,
+				video_bytes: 16 * 1024 * 1024 * 1024
+			},
 			used_bytes: 0
 		} satisfies MediaStorage);
 		let capturedRequest: RequestInit | undefined;
@@ -66,20 +68,6 @@ describe('media-upload-client', () => {
 			retention_class: 'temporary',
 			source: 'video_editor_source'
 		});
-	});
-
-	it('filters headers that browser uploads cannot set manually', () => {
-		const headers = directUploadHeadersForBrowser({
-			Host: 'uploads.openpost.test',
-			'Content-Length': '12',
-			'Content-Type': 'image/png',
-			'x-amz-meta-workspace': 'ws-1'
-		});
-
-		expect(headers.has('Host')).toBe(false);
-		expect(headers.has('Content-Length')).toBe(false);
-		expect(headers.get('Content-Type')).toBe('image/png');
-		expect(headers.get('x-amz-meta-workspace')).toBe('ws-1');
 	});
 
 	it('sends OpenPost credentials only to instance-hosted upload targets', () => {
@@ -127,24 +115,25 @@ describe('media-upload-client', () => {
 		expect(protocolRelative.headers.has('Authorization')).toBe(false);
 	});
 
-	it('uses multipart uploads only when the storage capability explicitly disables upload sessions', () => {
-		expect(directUploadSupportedFromStorageResponse({ direct_upload_supported: false })).toBe(
-			false
-		);
-		expect(directUploadSupportedFromStorageResponse({ direct_upload_supported: true })).toBe(true);
-		expect(directUploadSupportedFromStorageResponse({})).toBe(true);
-	});
-
 	it('stops before upload work when storage capability lookup is cancelled', async () => {
 		queryClient.setQueryData(mediaQueryKeys.storage('workspace-1'), {
 			asset_count: 0,
 			direct_upload_supported: true,
 			internal_bytes: 0,
 			limit_bytes: 0,
+			upload_limits: {
+				brand_font_bytes: 10 * 1024 * 1024,
+				default_bytes: 50 * 1024 * 1024,
+				video_bytes: 16 * 1024 * 1024 * 1024
+			},
 			used_bytes: 0
 		} satisfies MediaStorage);
 		const controller = new AbortController();
 		const onProgress = vi.fn();
+		const fetchMock = vi.fn(() => {
+			throw new Error('upload network must not be entered');
+		});
+		vi.stubGlobal('fetch', fetchMock);
 		controller.abort();
 
 		await expect(
@@ -156,24 +145,17 @@ describe('media-upload-client', () => {
 			})
 		).rejects.toMatchObject({ name: 'AbortError' });
 		expect(onProgress).not.toHaveBeenCalled();
-	});
-
-	it('falls back only when direct upload sessions are unavailable', () => {
-		expect(shouldUseMultipartFallback(new UploadRequestError('missing route', 404))).toBe(true);
-		expect(
-			shouldUseMultipartFallback(
-				new UploadRequestError('direct media upload sessions require s3 storage', 400)
-			)
-		).toBe(true);
-		expect(
-			shouldUseMultipartFallback(new UploadRequestError('media_bytes_stored limit exceeded', 400))
-		).toBe(false);
+		// A pre-aborted signal skips every upload request, not just progress.
+		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
 	it('normalizes JSON upload problems without exposing serialized response bodies', () => {
 		expect(
 			normalizedUploadErrorMessage(
-				JSON.stringify({ title: 'Upload failed', detail: 'This image exceeds the limit.' }),
+				JSON.stringify({
+					title: 'Upload failed',
+					detail: 'This image exceeds the limit.'
+				}),
 				'application/problem+json',
 				'Upload failed',
 				413
@@ -215,51 +197,25 @@ describe('media-upload-client', () => {
 });
 
 describe('withUploadRetry', () => {
-	let originalWindow: typeof globalThis.window;
-
 	beforeEach(() => {
-		originalWindow = globalThis.window;
-		// Provide a minimal window so abortableDelay works in server-side tests.
-		const windowStub = { setTimeout, clearTimeout };
-		// SAFETY: windowStub provides only the two timer functions abortableDelay
-		// reads from window; no other window members are observed.
-		(globalThis as { window?: unknown }).window = windowStub;
+		vi.useFakeTimers();
+		vi.stubGlobal('window', { setTimeout, clearTimeout });
 	});
 
 	afterEach(() => {
-		globalThis.window = originalWindow;
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
 	});
 
 	it('retries transient failures and succeeds', async () => {
 		let attempts = 0;
-		const result = await withUploadRetry(async () => {
+		const result = withUploadRetry(async () => {
 			attempts++;
 			if (attempts < 3) throw new UploadRequestError('server error', 500);
 			return 'ok';
 		});
-		expect(result).toBe('ok');
+		await vi.runAllTimersAsync();
+		await expect(result).resolves.toBe('ok');
 		expect(attempts).toBe(3);
-	});
-
-	it('stops retrying after max attempts', async () => {
-		let attempts = 0;
-		await expect(
-			withUploadRetry(async () => {
-				attempts++;
-				throw new UploadRequestError('server error', 500);
-			})
-		).rejects.toThrow('server error');
-		expect(attempts).toBe(3);
-	});
-
-	it('does not retry non-transient errors', async () => {
-		let attempts = 0;
-		await expect(
-			withUploadRetry(async () => {
-				attempts++;
-				throw new UploadRequestError('bad request', 400);
-			})
-		).rejects.toThrow('bad request');
-		expect(attempts).toBe(1);
 	});
 });

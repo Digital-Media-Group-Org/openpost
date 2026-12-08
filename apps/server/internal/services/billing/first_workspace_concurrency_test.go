@@ -1,71 +1,27 @@
 package billing
 
 import (
-	"context"
-	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/openpost/backend/internal/models"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/pgdialect"
-	"github.com/uptrace/bun/driver/pgdriver"
 )
 
 func TestConfirmFirstWorkspaceConcurrentKeysPostgres(t *testing.T) {
-	dsn := os.Getenv("OPENPOST_TEST_POSTGRES_URL")
-	if dsn == "" {
-		t.Skip("OPENPOST_TEST_POSTGRES_URL is not configured")
-	}
-
-	schema := fmt.Sprintf("billing_first_workspace_%d", time.Now().UnixNano())
-	adminDB := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dsn))), pgdialect.New())
-	t.Cleanup(func() { require.NoError(t, adminDB.Close()) })
-	_, err := adminDB.ExecContext(t.Context(), `CREATE SCHEMA "`+schema+`"`)
+	db := testdb.New(t)
+	db.SetMaxOpenConns(24)
+	_, err := db.NewInsert().Model(&models.User{ID: "user-1", Email: "user@example.com", PasswordHash: "hash"}).Exec(t.Context())
 	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, cleanupErr := adminDB.ExecContext(context.Background(), `DROP SCHEMA IF EXISTS "`+schema+`" CASCADE`)
-		require.NoError(t, cleanupErr)
-	})
+	assertConcurrentFirstWorkspaceConfirmation(t, db)
+}
 
-	sqlDB := sql.OpenDB(pgdriver.NewConnector(
-		pgdriver.WithDSN(dsn),
-		pgdriver.WithConnParams(map[string]any{"search_path": schema}),
-	))
-	sqlDB.SetMaxOpenConns(24)
-	db := bun.NewDB(sqlDB, pgdialect.New())
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	for _, model := range []any{
-		(*models.Organization)(nil),
-		(*models.OrganizationMember)(nil),
-		(*models.Workspace)(nil),
-		(*models.WorkspaceMember)(nil),
-		(*models.BillingCheckoutAttempt)(nil),
-		(*models.Job)(nil),
-	} {
-		_, err := db.NewCreateTable().Model(model).Exec(t.Context())
-		require.NoError(t, err)
-	}
-	_, err = db.ExecContext(t.Context(), `CREATE TABLE voice_profiles (
-		id TEXT PRIMARY KEY,
-		workspace_id TEXT NOT NULL,
-		name TEXT NOT NULL,
-		normalized_name TEXT NOT NULL,
-		is_default BOOLEAN NOT NULL DEFAULT false,
-		revision INTEGER NOT NULL DEFAULT 1,
-		schema_version INTEGER NOT NULL DEFAULT 1,
-		definition_json TEXT NOT NULL DEFAULT '{}',
-		created_by_id TEXT NOT NULL DEFAULT '',
-		created_at TIMESTAMPTZ NOT NULL DEFAULT current_timestamp,
-		updated_at TIMESTAMPTZ NOT NULL DEFAULT current_timestamp
-	)`)
-	require.NoError(t, err)
-
+func assertConcurrentFirstWorkspaceConfirmation(t *testing.T, db *bun.DB) {
+	t.Helper()
 	service := NewService(db, "", PaddleConfig{
 		Environment: "sandbox",
 		ClientToken: "test_client_token",

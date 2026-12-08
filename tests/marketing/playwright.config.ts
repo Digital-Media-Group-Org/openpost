@@ -22,15 +22,18 @@ export default defineConfig({
   outputDir: `${repositoryRoot}/test-results`,
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
-  failOnFlakyTests: !!process.env.CI,
-  retries: process.env.CI ? 2 : 0,
-  workers: process.env.CI ? 1 : undefined,
+  // CI retries a failed test once so a single timing flake cannot fail the
+  // run; the GitHub reporter still annotates every flaky test. The nightly
+  // qualification run rejects flakes so they keep getting fixed.
+  retries: process.env.CI ? 1 : 0,
+  failOnFlakyTests: process.env.GITHUB_EVENT_NAME === "schedule",
+  workers: process.env.CI ? 4 : undefined,
   reporter: process.env.CI
     ? [["github"], ["html", { open: "never", outputFolder: `${repositoryRoot}/playwright-report` }]]
     : "list",
   use: {
     baseURL,
-    trace: "on-first-retry",
+    trace: "retain-on-failure",
   },
   webServer: {
     cwd: repositoryRoot,
@@ -52,8 +55,9 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"], ...chromiumUse },
     },
     {
+      // Only behaviour that differs on a phone runs twice.
       name: "mobile-chrome",
-      grepInvert: /@desktop/,
+      grep: /@mobile/,
       use: { ...devices["Pixel 5"], ...chromiumUse },
     },
   ],

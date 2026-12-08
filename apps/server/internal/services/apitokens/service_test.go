@@ -2,19 +2,17 @@ package apitokens
 
 import (
 	"context"
-	"database/sql"
-	"fmt"
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/openpost/backend/internal/models"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/sqlitedialect"
 )
 
 type blockLastUsedUpdateHook struct {
@@ -44,57 +42,11 @@ func (hook *blockLastUsedUpdateHook) BeforeQuery(ctx context.Context, event *bun
 
 func (*blockLastUsedUpdateHook) AfterQuery(context.Context, *bun.QueryEvent) {}
 
-func newServiceTestDB(t *testing.T) *bun.DB {
-	t.Helper()
-
-	sqldb, err := sql.Open("sqlite3", fmt.Sprintf("file:%s?mode=memory&cache=private", strings.ReplaceAll(t.Name(), "/", "_")))
-	require.NoError(t, err)
-	sqldb.SetMaxOpenConns(1)
-
-	db := bun.NewDB(sqldb, sqlitedialect.New())
-	for _, model := range []interface{}{
-		(*models.User)(nil),
-		(*models.APIToken)(nil),
-	} {
-		_, err := db.NewCreateTable().Model(model).IfNotExists().Exec(context.Background())
-		require.NoError(t, err)
-	}
-	t.Cleanup(func() {
-		require.NoError(t, db.Close())
-	})
-	return db
-}
-
-func newConcurrentServiceTestDB(t *testing.T) *bun.DB {
-	t.Helper()
-
-	testName := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name())
-	dsn := fmt.Sprintf(
-		"file:%s_%s?mode=memory&cache=shared&_busy_timeout=5000",
-		testName,
-		uuid.NewString(),
-	)
-	sqldb, err := sql.Open("sqlite3", dsn)
-	require.NoError(t, err)
-	sqldb.SetMaxOpenConns(4)
-
-	db := bun.NewDB(sqldb, sqlitedialect.New())
-	for _, model := range []interface{}{
-		(*models.User)(nil),
-		(*models.APIToken)(nil),
-	} {
-		_, err = db.NewCreateTable().Model(model).IfNotExists().Exec(t.Context())
-		require.NoError(t, err)
-	}
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	return db
-}
-
 func TestGenerateTokenStoresHashOnlyAndDefaultExpiry(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	db := newServiceTestDB(t)
+	db := testdb.New(t)
 	seedServiceUser(ctx, t, db)
 
 	service := NewService(db)
@@ -105,41 +57,86 @@ func TestGenerateTokenStoresHashOnlyAndDefaultExpiry(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, generated.Token)
-	require.NotContains(t, generated.Model.TokenHash, generated.Token)
-	require.Equal(t, DefaultScope, generated.Model.Scope)
-	require.Equal(t, "ws-1", generated.Model.WorkspaceID)
-	require.Equal(t, "desktop-client", generated.Model.ClientID)
-	require.WithinDuration(t, time.Now().UTC().Add(DefaultExpiration), generated.Model.ExpiresAt, 5*time.Second)
 
 	parts := strings.SplitN(generated.Token, "_", 4)
 	require.Len(t, parts, 4)
 	require.Equal(t, "op", parts[0])
 	require.Equal(t, "cli", parts[1])
-	require.Len(t, parts[2], prefixHexLength)
+	require.Len(t, parts[2], 8)
 	require.Len(t, parts[3], 43)
 
-	prefix, hash := HashToken(parts[3])
-	require.Equal(t, prefix, generated.Model.TokenPrefix)
-	require.Equal(t, hash, generated.Model.TokenHash)
+	digest := sha256.Sum256([]byte(parts[3]))
+	wantHash := hex.EncodeToString(digest[:])
+	require.Equal(t, wantHash[:8], parts[2], "token prefix must be the leading digest bytes")
+
+	var persisted models.APIToken
+	require.NoError(t, db.NewSelect().Model(&persisted).Where("id = ?", generated.Model.ID).Scan(ctx))
+	require.Equal(t, wantHash, persisted.TokenHash, "stored hash must be the SHA-256 digest of the raw secret")
+	require.Equal(t, wantHash[:8], persisted.TokenPrefix)
+	require.NotContains(t, persisted.TokenHash, parts[3], "stored hash must never contain the raw secret")
+	require.Equal(t, "cli:full", persisted.Scope)
+	require.Equal(t, "ws-1", persisted.WorkspaceID)
+	require.Equal(t, "desktop-client", persisted.ClientID)
+	require.WithinDuration(t, time.Now().UTC().Add(90*24*time.Hour), persisted.ExpiresAt, 5*time.Second)
 }
 
-func TestGenerateTokenRejectsExplicitNoExpiryAndUnsafeLifetimes(t *testing.T) {
+func TestGenerateTokenRejectsUnsafeLifetimesAndUnboundExternalScope(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now().UTC()
+	svc := NewService(nil)
+	for _, tc := range []struct {
+		name, scope string
+		expiry      *time.Time
+		want        error
+	}{
+		{"zero expiry without opt-in", "cli:full", new(time.Time{}), ErrInvalidExpiry},
+		{"past expiry", "cli:full", new(now.Add(-time.Minute)), ErrInvalidExpiry},
+		{"expiry beyond maximum", "cli:full", new(now.Add(366 * 24 * time.Hour)), ErrInvalidExpiry},
+		{"external scope without installation", ScopeExternalApp, nil, ErrInvalidScope},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.GenerateToken(t.Context(), "user-1", "CI", tc.scope, tc.expiry)
+			require.ErrorIs(t, err, tc.want)
+		})
+	}
+}
+
+func TestGenerateTokenNeverExpiresOnlyWhenRequestedAndStaysRevocable(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	db := newServiceTestDB(t)
+	db := testdb.New(t)
 	seedServiceUser(ctx, t, db)
+	service := NewService(db)
 
-	never := time.Time{}
-	_, err := NewService(db).GenerateToken(ctx, "user-1", "CI", DefaultScope, &never)
-	require.ErrorIs(t, err, ErrInvalidExpiry)
+	generated, err := service.GenerateTokenWithOptions(ctx, "user-1", "Home server", ScopeAPIRead, GenerateOptions{
+		NeverExpires: true,
+	})
+	require.NoError(t, err)
+	require.True(t, generated.Model.ExpiresAt.IsZero())
 
-	past := time.Now().UTC().Add(-time.Minute)
-	_, err = NewService(db).GenerateToken(ctx, "user-1", "CI", DefaultScope, &past)
-	require.ErrorIs(t, err, ErrInvalidExpiry)
+	nullExpiry, err := db.NewSelect().Model((*models.APIToken)(nil)).
+		Where("id = ? AND expires_at IS NULL", generated.Model.ID).Count(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, nullExpiry, "a never-expiring token must be stored without an expiry")
 
-	tooLong := time.Now().UTC().Add(MaximumExpiration + time.Hour)
-	_, err = NewService(db).GenerateToken(ctx, "user-1", "CI", DefaultScope, &tooLong)
+	principal, err := service.ValidateToken(ctx, generated.Token)
+	require.NoError(t, err)
+	require.Equal(t, generated.Model.ID, principal.TokenID)
+	var used models.APIToken
+	require.NoError(t, db.NewSelect().Model(&used).Where("id = ?", generated.Model.ID).Scan(ctx))
+	require.False(t, used.LastUsedAt.IsZero(), "authentication must record use of a token without an expiry")
+
+	require.NoError(t, service.RevokeToken(ctx, "user-1", generated.Model.ID))
+	_, err = service.ValidateToken(ctx, generated.Token)
+	require.ErrorIs(t, err, ErrRevokedToken)
+
+	dated := time.Now().UTC().Add(time.Hour)
+	_, err = service.GenerateTokenWithOptions(ctx, "user-1", "Ambiguous", ScopeAPIRead, GenerateOptions{
+		ExpiresAt:    &dated,
+		NeverExpires: true,
+	})
 	require.ErrorIs(t, err, ErrInvalidExpiry)
 }
 
@@ -147,7 +144,7 @@ func TestGenerateTokenAcceptsMaximumLifetimeWithClientClockSkew(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	db := newServiceTestDB(t)
+	db := testdb.New(t)
 	seedServiceUser(ctx, t, db)
 
 	// The UI's "1 year" preset is exactly 365 days computed against the
@@ -159,21 +156,11 @@ func TestGenerateTokenAcceptsMaximumLifetimeWithClientClockSkew(t *testing.T) {
 	require.WithinDuration(t, skewed, generated.Model.ExpiresAt, time.Second)
 }
 
-func TestGenerateTokenRejectsExternalScopeWithoutInstallation(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	db := newServiceTestDB(t)
-	seedServiceUser(ctx, t, db)
-
-	_, err := NewService(db).GenerateToken(ctx, "user-1", "Manual", ScopeExternalApp, nil)
-	require.ErrorIs(t, err, ErrInvalidScope)
-}
-
 func TestValidateTokenRejectsInvalidExpiredAndRevokedTokens(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	db := newServiceTestDB(t)
+	db := testdb.New(t)
 	seedServiceUser(ctx, t, db)
 
 	service := NewService(db)
@@ -195,7 +182,7 @@ func TestValidateTokenRejectsInvalidExpiredAndRevokedTokens(t *testing.T) {
 }
 
 func TestValidateTokenCannotReturnPrincipalAfterConcurrentRevocation(t *testing.T) {
-	db := newConcurrentServiceTestDB(t)
+	db := testdb.New(t)
 	ctx := t.Context()
 	seedServiceUser(ctx, t, db)
 
@@ -244,5 +231,10 @@ func seedServiceUser(ctx context.Context, t *testing.T, db *bun.DB) {
 		Email:        "user@example.com",
 		PasswordHash: "hash",
 	}).Exec(ctx)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	_, err = db.NewInsert().Model(&models.Organization{ID: "org-1", Name: "Org", CreatedAt: now, UpdatedAt: now}).Exec(ctx)
+	require.NoError(t, err)
+	_, err = db.NewInsert().Model(&models.Workspace{ID: "ws-1", OrganizationID: "org-1", Name: "Workspace", CreatedAt: now}).Exec(ctx)
 	require.NoError(t, err)
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { Badge } from '$lib/components/ui/badge';
-	import { m } from '$lib/paraglide/messages';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
 
 	let { planIDs }: { planIDs: string[] | null } = $props();
 
@@ -18,7 +18,7 @@
 {#if planIDs?.length}
 	<div class="flex max-w-48 flex-wrap gap-1">
 		{#each planIDs as planID (planID)}
-			<Badge class="border-primary/15 bg-primary/10 text-primary">{planName(planID)}</Badge>
+			<Badge tone="info">{planName(planID)}</Badge>
 		{/each}
 	</div>
 {:else}

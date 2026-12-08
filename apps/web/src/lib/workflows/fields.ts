@@ -1,6 +1,6 @@
 /* oxlint-disable anti-slop/no-runtime-typeof -- Authored JSON fields can be stored as structured literals or editor text; parse the text before discovering their output keys. */
 import type { Step } from './api';
-import { m } from '$lib/paraglide/messages';
+import { m } from '#lib/paraglide/messages.js';
 export type Reference = { value: string; label: string; dynamic?: boolean };
 export type FieldSpec = {
 	key: string;
@@ -56,6 +56,29 @@ export function stepFields(kind: Step['kind'], inputs?: Step['inputs']): FieldSp
 		build_draft: () => [
 			text,
 			field('instructions', m.workflows_instructions(), { multiline: true })
+		],
+		comment_handoff: () => [field('engagement_id', m.workflows_comment_id(), required)],
+		private_comment_reply: () => [
+			field('engagement_id', m.workflows_comment_id(), required),
+			field('text', m.workflows_comment_saved(), { ...required, multiline: true }),
+			field('delivery', m.workflows_comment_delivery(), {
+				...required,
+				options: [
+					{ value: 'review', label: m.workflows_comment_review() },
+					{ value: 'automatic', label: m.workflows_comment_automatic() }
+				]
+			})
+		],
+		comment_reply: () => [
+			field('engagement_id', m.workflows_comment_id(), required),
+			field('text', m.workflows_comment_saved(), { ...required, multiline: true }),
+			field('delivery', m.workflows_comment_delivery(), {
+				...required,
+				options: [
+					{ value: 'review', label: m.workflows_comment_review() },
+					{ value: 'automatic', label: m.workflows_comment_automatic() }
+				]
+			})
 		],
 		approval: () => [post],
 		schedule: () => [
@@ -237,6 +260,9 @@ const outputs = {
 	date: ['text', 'timestamp'],
 	tracking_link: ['url'],
 	schedule: ['publication_id', 'job_id', 'scheduled_at', 'status', 'renditions'],
+	comment_handoff: ['engagement_id', 'status'],
+	private_comment_reply: ['engagement_id', 'job_id', 'status', 'text', 'channel'],
+	comment_reply: ['engagement_id', 'job_id', 'status', 'text', 'channel'],
 	reply: ['rendition_id', 'job_id', 'status'],
 	wait: ['until']
 } satisfies Record<Exclude<Step['kind'], 'set_fields'>, string[]>;

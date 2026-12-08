@@ -71,12 +71,13 @@ func newOwnershipHandlerTestWithReauth(t *testing.T, reauthAvailable bool) (*ech
 	}
 	service := organizationownership.NewService(db, nil, reauthService)
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1"))
 	NewOrganizationOwnershipHandler(service, auth).RegisterRoutes(api)
 	return e, service, reauth, db
 }
 
 func TestOwnershipInitiationRequiresOwnerRecentAuthAndExactConfirmation(t *testing.T) {
+	t.Parallel()
 	e, _, reauth, db := newOwnershipHandlerTest(t)
 	body := map[string]any{"nominee_user_id": "nominee", "confirm_organization_name": "Acme", "reauth_grant": "recent"}
 	member := jsonRequest(t, e, http.MethodPost, "/api/v1/organizations/org/ownership-transfer", body, "member")
@@ -95,10 +96,10 @@ func TestOwnershipInitiationRequiresOwnerRecentAuthAndExactConfirmation(t *testi
 	require.Equal(t, http.StatusBadRequest, unknownNominee.Code, unknownNominee.Body.String())
 	failedCount, err := db.NewSelect().Model((*models.OrganizationOwnershipAuditEvent)(nil)).Where("action = ?", organizationownership.ActionInitiationFailed).Count(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 7, failedCount)
+	require.EqualValues(t, 7, failedCount)
 	nullNomineeCount, err := db.NewSelect().Model((*models.OrganizationOwnershipAuditEvent)(nil)).Where("action = ? AND nominee_user_id IS NULL", organizationownership.ActionInitiationFailed).Count(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 1, nullNomineeCount, "an unvalidated nominee must remain a nullable audit subject")
+	require.EqualValues(t, 1, nullNomineeCount, "an unvalidated nominee must remain a nullable audit subject")
 	created := jsonRequest(t, e, http.MethodPost, "/api/v1/organizations/org/ownership-transfer", body, "owner")
 	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
 	require.Contains(t, created.Body.String(), `"status":"pending"`)
@@ -108,16 +109,18 @@ func TestOwnershipInitiationRequiresOwnerRecentAuthAndExactConfirmation(t *testi
 }
 
 func TestOwnershipInitiationAuditsUnavailableReauthentication(t *testing.T) {
+	t.Parallel()
 	e, _, _, db := newOwnershipHandlerTestWithReauth(t, false)
 	body := map[string]any{"nominee_user_id": "nominee", "confirm_organization_name": "Acme", "reauth_grant": "recent"}
 	response := jsonRequest(t, e, http.MethodPost, "/api/v1/organizations/org/ownership-transfer", body, "owner")
 	require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
 	count, err := db.NewSelect().Model((*models.OrganizationOwnershipAuditEvent)(nil)).Where("action = ? AND result = ?", organizationownership.ActionInitiationFailed, "failed").Count(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 1, count)
+	require.EqualValues(t, 1, count)
 }
 
 func TestOwnershipEndpointsRejectMissingOrganizationIdentityAssurance(t *testing.T) {
+	t.Parallel()
 	e, service, _, db := newOwnershipHandlerTest(t)
 	transfer, err := service.Initiate(t.Context(), organizationownership.InitiateInput{
 		OrganizationID: "org", ActorUserID: "owner", ActorSessionID: "owner-session",
@@ -148,6 +151,7 @@ func TestOwnershipEndpointsRejectMissingOrganizationIdentityAssurance(t *testing
 }
 
 func TestOwnershipAcceptanceIsNomineeOnlyAndChangesAuthorityOnAcceptance(t *testing.T) {
+	t.Parallel()
 	e, service, _, _ := newOwnershipHandlerTest(t)
 	transfer, err := service.Initiate(t.Context(), organizationownership.InitiateInput{OrganizationID: "org", ActorUserID: "owner", ActorSessionID: "owner-session", ReauthGrant: "recent", NomineeUserID: "nominee", ConfirmOrganizationName: "Acme"})
 	require.NoError(t, err)

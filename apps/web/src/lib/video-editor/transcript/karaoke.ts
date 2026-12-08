@@ -7,18 +7,9 @@
 
 import type { SubtitleCue, SubtitleWord, TimelineItem } from '../project/types';
 
-export const KARAOKE_DEFAULT_ACTIVE_COLOR = '#FFD400';
-export const KARAOKE_DEFAULT_ACTIVE_BACKGROUND = '';
+const KARAOKE_DEFAULT_ACTIVE_COLOR = '#FFD400';
 
-export type CaptionHighlightMode = 'normal' | 'karaoke';
-
-export function karaokeModeOf(
-	item: Pick<TimelineItem, 'captionHighlightMode'>
-): CaptionHighlightMode {
-	return item.captionHighlightMode === 'karaoke' ? 'karaoke' : 'normal';
-}
-
-export function isKaraokeEnabled(item: Pick<TimelineItem, 'captionHighlightMode'>): boolean {
+function isKaraokeEnabled(item: Pick<TimelineItem, 'captionHighlightMode'>): boolean {
 	return item.captionHighlightMode === 'karaoke';
 }
 
@@ -52,7 +43,7 @@ function tokensFromPlainText(plainText: string): string[] {
  * word count, and each token equals the corresponding word text.
  * Any mismatch forces a normal-caption fallback so cues never flicker.
  */
-export function hasUsableKaraokeTimings(cue: SubtitleCue, plainText: string): boolean {
+function hasUsableKaraokeTimings(cue: SubtitleCue, plainText: string): boolean {
 	const words = cue.words;
 	if (!words || words.length === 0) return false;
 	for (const word of words) {
@@ -64,13 +55,6 @@ export function hasUsableKaraokeTimings(cue: SubtitleCue, plainText: string): bo
 	for (let index = 0; index < tokens.length; index += 1) {
 		if (tokens[index] !== words[index]?.text) return false;
 	}
-	return true;
-}
-
-export function hasUsableWordTimings(cue: SubtitleCue): boolean {
-	const words = cue.words;
-	if (!words || words.length === 0) return false;
-	for (const word of words) if (word.startFrame >= word.endFrame) return false;
 	return true;
 }
 

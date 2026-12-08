@@ -1,23 +1,24 @@
 <script lang="ts" module>
-	import type { CssFilterType } from '$lib/video-editor/effects/types';
-	import type { EffectTemplate } from '$lib/video-editor/timeline/effect-drop';
+	import type { EffectTemplate } from '#lib/video-editor/timeline/effect-drop.ts';
 
 	export interface EffectPickerOption {
 		value: string;
 		label: string;
 		group: string;
 		gpuEffectId?: string;
-		cssEffect?: CssFilterType;
-		cssAmount?: number;
 		previewEffects?: readonly EffectTemplate[];
 		removable?: boolean;
+		/** One sentence on what the option does, shown in its tooltip. */
+		hint?: string;
 	}
 </script>
 
 <script lang="ts">
-	import * as Command from '$lib/components/ui/command';
-	import * as Popover from '$lib/components/ui/popover';
-	import { ThemeIcon } from '$lib/themes/icons';
+	import { mergeProps } from 'bits-ui';
+	import * as Command from '#lib/components/ui/command/index.ts';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import * as Popover from '#lib/components/ui/popover/index.ts';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
 	import EffectThumbnail from './effect-thumbnail.svelte';
 
 	let {
@@ -56,7 +57,6 @@
 
 	let open = $state(false);
 	let hoveredValue = $state<string | null>(null);
-	let listElement = $state<HTMLElement | null>(null);
 	const selectedLabel = $derived(options.find((option) => option.value === value)?.label ?? value);
 	const groups = $derived(
 		[...new Set(options.map((option) => option.group))].map((label) => ({
@@ -83,29 +83,32 @@
 <Popover.Root bind:open>
 	<Popover.Trigger>
 		{#snippet child({ props })}
-			<button
-				{...props}
-				type="button"
-				class="flex h-8 min-w-0 flex-1 items-center justify-between gap-1 rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-control)] px-2 text-xs text-[var(--video-editor-text)] hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] disabled:cursor-not-allowed disabled:opacity-50"
-				aria-label={ariaLabel}
-				aria-expanded={open}
-				{draggable}
-				title={dragTitle}
-				data-effect-drag-handle
-				ondragstart={onDragStart}
-				ondragend={onDragEnd}
-				{disabled}
-			>
-				{#if triggerLabel}<ThemeIcon role="add" class="size-3 shrink-0" />{/if}
-				<span class="truncate">{triggerLabel ?? selectedLabel}</span>
-				<ThemeIcon role="chevron-down" class="size-3 shrink-0 opacity-60" />
-			</button>
+			<Tip label={dragTitle ?? ''}>
+				{#snippet trigger(tipProps)}
+					<button
+						{...mergeProps(props, tipProps)}
+						type="button"
+						class="flex h-8 min-w-0 flex-1 items-center justify-between gap-1 rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-control)] px-2 text-xs text-[var(--video-editor-text)] hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] disabled:cursor-not-allowed disabled:opacity-50"
+						aria-label={ariaLabel}
+						aria-expanded={open}
+						{draggable}
+						data-effect-drag-handle
+						ondragstart={onDragStart}
+						ondragend={onDragEnd}
+						{disabled}
+					>
+						{#if triggerLabel}<ThemeIcon role="add" class="size-3 shrink-0" />{/if}
+						<span class="truncate">{triggerLabel ?? selectedLabel}</span>
+						<ThemeIcon role="chevron-down" class="size-3 shrink-0 opacity-60" />
+					</button>
+				{/snippet}
+			</Tip>
 		{/snippet}
 	</Popover.Trigger>
 	<Popover.Content align="start" class="w-80 max-w-[calc(100vw-1rem)] p-0">
 		<Command.Root>
 			<Command.Input placeholder={searchPlaceholder} aria-label={searchPlaceholder} />
-			<Command.List bind:ref={listElement} class="max-h-[min(26rem,60vh)]">
+			<Command.List class="max-h-[min(26rem,60vh)]">
 				<Command.Empty>{emptyLabel}</Command.Empty>
 				{#each groups as group (group.label)}
 					<Command.Group heading={group.label}>
@@ -127,18 +130,19 @@
 							>
 								<EffectThumbnail
 									effectId={option.gpuEffectId}
-									cssEffect={option.cssEffect}
-									cssAmount={option.cssAmount}
 									effects={option.previewEffects}
-									viewport={listElement}
 									active={hoveredValue === option.value}
 									class="h-[27px] w-12 shrink-0 rounded"
 								/>
-								<span class="min-w-0 truncate">{option.label}</span>
+								<Tip label={option.label} hint={option.hint} side="right">
+									{#snippet trigger(props)}
+										<span {...props} class="min-w-0 truncate">{option.label}</span>
+									{/snippet}
+								</Tip>
 								{#if option.removable && onRemoveOption}
 									<button
 										type="button"
-										class="ml-auto rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-2 focus-visible:outline-primary"
+										class="ms-auto rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-2 focus-visible:outline-primary"
 										aria-label={removeOptionLabel?.(option.label) ?? option.label}
 										data-effect-preset-remove={option.value}
 										onpointerdown={(event) => event.preventDefault()}

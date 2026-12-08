@@ -1,37 +1,43 @@
 <script lang="ts">
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { mergeProps } from 'bits-ui';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { resolveAppPath } from '$lib/app-path';
+	import { resolveAppPath } from '#lib/app-path.ts';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import * as Sheet from '$lib/components/ui/sheet';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import MediaTagFilter from '$lib/components/media-tag-filter.svelte';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import * as Popover from '#lib/components/ui/popover/index.ts';
+	import * as Sheet from '#lib/components/ui/sheet/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Tabs, TabsList, TabsTrigger } from '#lib/components/ui/tabs/index.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import MediaTagFilter from '#lib/components/media-tag-filter.svelte';
+	import PageLoading from '#lib/components/page-loading.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
 	import MediaAcquisitionPanel from './media-acquisition-panel.svelte';
-	import MemeGenerator from './meme-generator.svelte';
-	import { getAuthenticatedMediaURL } from '$lib/media-url';
-	import type { MediaUploadResult } from '$lib/media-upload-client';
-	import type { MediaPickerVideoSelection } from '$lib/media-picker';
-	import { queryImageEditorMedia } from '$lib/query/image-editor';
-	import type { ImageEditorMediaItem } from '$lib/image-editor/types';
+	import MediaThumbnail from './media-thumbnail.svelte';
+	import type { MediaUploadResult } from '#lib/media-upload-client.ts';
+	import type { MediaPickerVideoSelection } from '#lib/media-picker.ts';
+	import { queryImageEditorMedia } from '#lib/query/image-editor.ts';
+	import type { ImageEditorMediaItem } from '#lib/image-editor/types.ts';
 	import { mediaQueryKeys } from '@openpost/query-catalog';
-	import { queryClient } from '$lib/query/client';
-	import { listMediaTags, type MediaTag } from '$lib/media-tags';
-	import { getLocaleTag } from '$lib/i18n';
-	import { listMemeTemplates, memeGeneratorAPI } from '$lib/meme-generator/api';
+	import { queryClient } from '#lib/query/client.ts';
+	import { listMediaTags, type MediaTag } from '#lib/media-tags.ts';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { listMemeTemplates, memeGeneratorAPI } from '#lib/meme-generator/api.ts';
 	import type {
 		MemeGeneratorAPI,
 		MemeRenderResult,
 		MemeSuggestionCandidate
-	} from '$lib/meme-generator/types';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { m } from '$lib/paraglide/messages';
-	import type { VideoConstraint } from '$lib/video/types';
+	} from '#lib/meme-generator/types.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { toUserMessage } from '#lib/errors.ts';
+	import type { VideoConstraint } from '#lib/video/types.ts';
 
 	let {
 		open = $bindable(false),
@@ -104,7 +110,8 @@
 		};
 	} = $props();
 
-	let memeEditor: MemeGenerator | undefined = $state();
+	/** The meme editor, loaded on demand so the composer does not bundle it. */
+	let memeEditor: { flush: () => Promise<boolean> } | undefined = $state();
 	async function changeOpen(next: boolean) {
 		if (!next && !((await memeEditor?.flush()) ?? true)) return;
 		open = next;
@@ -127,6 +134,9 @@
 	let selectedTagIDs = $state.raw<string[]>([]);
 	let showUntagged = $state(false);
 	let mediaType = $state<'all' | 'image' | 'video' | 'audio'>('all');
+	const activeLibraryFilterCount = $derived(
+		(mediaType === 'all' ? 0 : 1) + selectedTagIDs.length + (showUntagged ? 1 : 0)
+	);
 	let sort = $state<'newest' | 'oldest' | 'name' | 'size' | 'recently_used'>('newest');
 	const canUseCamera = $derived(mimeTypeAllowed('image'));
 	const canUseStock = $derived(mimeTypeAllowed('image') || mimeTypeAllowed('video'));
@@ -175,6 +185,7 @@
 			pendingInitialMeme = requestedMode === 'meme' && !canUseMeme;
 			pickerMode = pendingInitialMeme ? 'library' : requestedMode;
 			if (loadedForWorkspace !== workspaceId) {
+				media = [];
 				selectedTagIDs = [];
 				showUntagged = false;
 				mediaType = 'all';
@@ -253,7 +264,7 @@
 				void loadMedia();
 			}
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.media_picker_load_failed();
+			error = toUserMessage(cause, m.media_picker_load_failed());
 		}
 	}
 
@@ -296,7 +307,7 @@
 			).filter((item) => mimeAllowed(item.mime_type));
 			loadedForWorkspace = workspaceId;
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.media_picker_load_failed();
+			error = toUserMessage(cause, m.media_picker_load_failed());
 		} finally {
 			loading = false;
 		}
@@ -356,7 +367,7 @@
 			}
 			open = false;
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.media_picker_add_failed();
+			error = toUserMessage(cause, m.media_picker_add_failed());
 		} finally {
 			actionLoading = false;
 		}
@@ -456,7 +467,7 @@
 			);
 			open = false;
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.media_picker_image_editor_failed();
+			error = toUserMessage(cause, m.media_picker_image_editor_failed());
 		} finally {
 			actionLoading = false;
 		}
@@ -472,7 +483,7 @@
 			else await goto(resolveAppPath('/templates'));
 			open = false;
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.templates_load_failed();
+			error = toUserMessage(cause, m.templates_load_failed());
 		} finally {
 			actionLoading = false;
 		}
@@ -487,7 +498,7 @@
 			await onCreateVideo(selectedVideoForEditing);
 			open = false;
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.media_picker_video_editor_failed();
+			error = toUserMessage(cause, m.media_picker_video_editor_failed());
 		} finally {
 			actionLoading = false;
 		}
@@ -500,79 +511,59 @@
 		role="group"
 		aria-label={m.media_source()}
 	>
-		<div
-			class="flex min-w-0 flex-1 gap-1 overflow-x-auto"
-			role="tablist"
-			aria-label={m.media_source()}
+		<Tabs
+			value={pickerMode}
+			onValueChange={(value) => void selectPickerMode(value as typeof pickerMode)}
+			class="min-w-0 flex-1"
 		>
-			<Button
-				variant={pickerMode === 'library' ? 'secondary' : 'ghost'}
-				size="sm"
-				class="min-h-11 shrink-0 rounded-lg px-3 shadow-none sm:min-h-9"
-				role="tab"
-				aria-selected={pickerMode === 'library'}
-				onclick={() => {
-					selectPickerMode('library');
-				}}
+			<TabsList
+				class="w-full min-w-0 justify-start gap-1 overflow-x-auto"
+				aria-label={m.media_source()}
 			>
-				<ThemeIcon role="media" />
-				{m.media_picker_library()}
-			</Button>
-			<Button
-				variant={pickerMode === 'device' ? 'secondary' : 'ghost'}
-				size="sm"
-				class="min-h-11 shrink-0 rounded-lg px-3 shadow-none sm:min-h-9"
-				role="tab"
-				aria-selected={pickerMode === 'device'}
-				disabled={actionLoading || selectedIDs.length >= maxSelection}
-				onclick={() => selectPickerMode('device')}
-			>
-				<ThemeIcon role="upload" />
-				{m.media_upload_device()}
-			</Button>
-			{#if !useCompactNavigation && canUseCamera}
-				<Button
-					variant={pickerMode === 'camera' ? 'secondary' : 'ghost'}
-					size="sm"
-					class="min-h-11 shrink-0 rounded-lg px-3 shadow-none sm:min-h-9"
-					role="tab"
-					aria-selected={pickerMode === 'camera'}
+				<TabsTrigger value="library" class="min-h-11 flex-none px-3 sm:min-h-0">
+					<ThemeIcon role="media" />
+					{m.media_picker_library()}
+				</TabsTrigger>
+				<TabsTrigger
+					value="device"
+					class="min-h-11 flex-none px-3 sm:min-h-0"
 					disabled={actionLoading || selectedIDs.length >= maxSelection}
-					onclick={() => selectPickerMode('camera')}
 				>
-					<ThemeIcon role="camera" />
-					{m.media_camera()}
-				</Button>
-			{/if}
-			{#if !useCompactNavigation && canUseStock}
-				<Button
-					variant={pickerMode === 'stock' ? 'secondary' : 'ghost'}
-					size="sm"
-					class="min-h-11 shrink-0 rounded-lg px-3 shadow-none sm:min-h-9"
-					role="tab"
-					aria-selected={pickerMode === 'stock'}
-					disabled={actionLoading || selectedIDs.length >= maxSelection}
-					onclick={() => selectPickerMode('stock')}
-				>
-					<ThemeIcon role="image" />
-					{m.stock_media()}
-				</Button>
-			{/if}
-			{#if !useCompactNavigation && canUseMeme}
-				<Button
-					variant={pickerMode === 'meme' ? 'secondary' : 'ghost'}
-					size="sm"
-					class="min-h-11 shrink-0 rounded-lg px-3 shadow-none sm:min-h-9"
-					role="tab"
-					aria-selected={pickerMode === 'meme'}
-					disabled={actionLoading || selectedIDs.length >= maxSelection}
-					onclick={() => selectPickerMode('meme')}
-				>
-					<ProtectedIcon icon="editor-emoji" />
-					{m.media_picker_meme()}
-				</Button>
-			{/if}
-		</div>
+					<ThemeIcon role="upload" />
+					{m.media_upload_device()}
+				</TabsTrigger>
+				{#if !useCompactNavigation && canUseCamera}
+					<TabsTrigger
+						value="camera"
+						class="min-h-11 flex-none px-3 sm:min-h-0"
+						disabled={actionLoading || selectedIDs.length >= maxSelection}
+					>
+						<ThemeIcon role="camera" />
+						{m.media_camera()}
+					</TabsTrigger>
+				{/if}
+				{#if !useCompactNavigation && canUseStock}
+					<TabsTrigger
+						value="stock"
+						class="min-h-11 flex-none px-3 sm:min-h-0"
+						disabled={actionLoading || selectedIDs.length >= maxSelection}
+					>
+						<ThemeIcon role="image" />
+						{m.stock_media()}
+					</TabsTrigger>
+				{/if}
+				{#if !useCompactNavigation && canUseMeme}
+					<TabsTrigger
+						value="meme"
+						class="min-h-11 flex-none px-3 sm:min-h-0"
+						disabled={actionLoading || selectedIDs.length >= maxSelection}
+					>
+						<ProtectedIcon icon="editor-emoji" />
+						{m.media_picker_meme()}
+					</TabsTrigger>
+				{/if}
+			</TabsList>
+		</Tabs>
 		{#if !useCompactNavigation && showCreate && mimeTypeAllowed('image')}
 			<Button
 				variant="ghost"
@@ -610,15 +601,19 @@
 			<DropdownMenu.Root>
 				<DropdownMenu.Trigger>
 					{#snippet child({ props })}
-						<Button
-							{...props}
-							variant="outline"
-							size="icon"
-							class="size-11 shrink-0 shadow-none sm:size-9"
-							aria-label={m.sidebar_more()}
-						>
-							<ThemeIcon role="more-horizontal" />
-						</Button>
+						<Tip label={m.sidebar_more()}>
+							{#snippet trigger(tipProps)}
+								<Button
+									{...mergeProps(tipProps, props)}
+									variant="outline"
+									size="icon"
+									class="size-11 shrink-0 shadow-none sm:size-9"
+									aria-label={m.sidebar_more()}
+								>
+									<ThemeIcon role="more-horizontal" />
+								</Button>
+							{/snippet}
+						</Tip>
 					{/snippet}
 				</DropdownMenu.Trigger>
 				<DropdownMenu.Content class="w-56" align="end">
@@ -628,7 +623,7 @@
 							onclick={() => selectPickerMode('camera')}
 						>
 							<ThemeIcon role="camera" class="size-4" />
-							{m.media_camera()}
+							{m.media_picker_take_photo()}
 						</DropdownMenu.Item>
 					{/if}
 					{#if canUseStock}
@@ -637,7 +632,7 @@
 							onclick={() => selectPickerMode('stock')}
 						>
 							<ThemeIcon role="image" class="size-4" />
-							{m.stock_media()}
+							{m.media_picker_search_stock()}
 						</DropdownMenu.Item>
 					{/if}
 					{#if canUseMeme}
@@ -646,7 +641,7 @@
 							onclick={() => selectPickerMode('meme')}
 						>
 							<ProtectedIcon icon="editor-emoji" class="size-4" />
-							{m.media_picker_meme()}
+							{m.media_picker_make_meme()}
 						</DropdownMenu.Item>
 					{/if}
 					{#if (canUseCamera || canUseStock || canUseMeme) && (showCreate || onCreateVideo)}
@@ -654,13 +649,16 @@
 					{/if}
 					{#if showCreate && mimeTypeAllowed('image')}
 						<DropdownMenu.Item disabled={actionLoading} onclick={createTemplate}
-							><ThemeIcon role="editors" class="size-4" />{m.templates_title()}</DropdownMenu.Item
+							><ThemeIcon
+								role="editors"
+								class="size-4"
+							/>{m.media_picker_start_template()}</DropdownMenu.Item
 						>
 					{/if}
 					{#if showCreate}
 						<DropdownMenu.Item disabled={actionLoading} onclick={createDesign}>
 							<ThemeIcon role="appearance" class="size-4" />
-							{m.media_picker_create()}
+							{m.media_picker_design_image()}
 						</DropdownMenu.Item>
 					{/if}
 					{#if onCreateVideo}
@@ -678,85 +676,101 @@
 
 	{#if pickerMode === 'library'}
 		<div class="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-			{#if typeFilters.length > 1}
-				<div
-					class="mb-2 flex min-w-0 gap-1 overflow-x-auto"
-					role="group"
-					aria-label={m.media_type()}
-				>
-					{#each [{ value: 'all' as const, label: m.media_all_types() }, ...typeFilters] as typeFilter (typeFilter.value)}
-						<Button
-							variant={mediaType === typeFilter.value ? 'secondary' : 'ghost'}
-							size="sm"
-							class="min-w-11 shrink-0 rounded-full"
-							onclick={() => {
-								mediaType = typeFilter.value;
-								void loadMedia();
-							}}
-						>
-							{typeFilter.label}
-						</Button>
-					{/each}
-				</div>
-			{/if}
-			<div class="mb-3 overflow-x-auto pb-1">
-				<MediaTagFilter
-					{tags}
-					selectedIds={selectedTagIDs}
-					untagged={showUntagged}
-					onChange={changeTagFilters}
-				/>
-			</div>
 			<form
-				class="mb-3 flex flex-wrap gap-2"
+				class="mb-3 flex gap-2"
 				onsubmit={(event) => {
 					event.preventDefault();
 					void loadMedia();
 				}}
 			>
-				<div class="relative min-w-48 flex-1">
-					<ThemeIcon
-						role="search"
-						class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-					/>
+				<div class="relative min-w-0 flex-1">
+					{#if loading}
+						<ProtectedIcon
+							icon="loading"
+							class="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 animate-spin text-muted-foreground motion-reduce:animate-none"
+						/>
+					{:else}
+						<ThemeIcon
+							role="search"
+							class="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+						/>
+					{/if}
 					<Input
 						bind:value={search}
-						class="pl-9"
+						type="search"
+						enterkeyhint="search"
+						class="ps-9"
 						placeholder={m.media_picker_search()}
 						aria-label={m.media_picker_search()}
 					/>
 				</div>
-				<AppSelect
-					value={sort}
-					onValueChange={(value) => {
-						sort = value as typeof sort;
-						void loadMedia();
-					}}
-					options={[
-						{ value: 'newest', label: m.media_sort_newest() },
-						{ value: 'oldest', label: m.media_sort_oldest() },
-						{ value: 'name', label: m.media_sort_name() },
-						{ value: 'size', label: m.media_sort_size() },
-						{ value: 'recently_used', label: m.media_recently_used() }
-					]}
-					class="h-10 w-36"
-				/>
-				<Button
-					variant="outline"
-					type="submit"
-					size="icon"
-					aria-label={m.media_picker_search_action()}
-				>
-					{#if loading}<ProtectedIcon icon="loading" class="animate-spin" />{:else}<ThemeIcon
-							role="search"
-						/>{/if}
-				</Button>
+				<Popover.Root>
+					<Popover.Trigger>
+						{#snippet child({ props })}
+							<Button {...props} type="button" variant="outline" class="shrink-0 gap-1.5">
+								<ThemeIcon role="filter" class="size-4" />
+								<span class="hidden sm:inline">{m.media_filters()}</span>
+								{#if activeLibraryFilterCount > 0}<span
+										class="rounded-full bg-muted px-1.5 text-xs tabular-nums"
+										>{activeLibraryFilterCount}</span
+									>{/if}
+							</Button>
+						{/snippet}
+					</Popover.Trigger>
+					<Popover.Content align="end" class="w-80 space-y-4">
+						{#if typeFilters.length > 1}
+							<div class="space-y-1.5">
+								<p class="text-sm font-medium">{m.media_type()}</p>
+								<div class="flex flex-wrap gap-1" role="group" aria-label={m.media_type()}>
+									{#each [{ value: 'all' as const, label: m.media_all_types() }, ...typeFilters] as typeFilter (typeFilter.value)}
+										<Button
+											variant={mediaType === typeFilter.value ? 'secondary' : 'ghost'}
+											size="sm"
+											class="min-w-11 shrink-0 rounded-full"
+											aria-pressed={mediaType === typeFilter.value}
+											onclick={() => {
+												mediaType = typeFilter.value;
+												void loadMedia();
+											}}
+										>
+											{typeFilter.label}
+										</Button>
+									{/each}
+								</div>
+							</div>
+						{/if}
+						<div class="space-y-1.5">
+							<p class="text-sm font-medium">{m.media_filter_by_tag()}</p>
+							<MediaTagFilter
+								{tags}
+								selectedIds={selectedTagIDs}
+								untagged={showUntagged}
+								onChange={changeTagFilters}
+							/>
+						</div>
+						<div class="space-y-1.5">
+							<p class="text-sm font-medium">{m.media_sort_label()}</p>
+							<AppSelect
+								value={sort}
+								ariaLabel={m.media_sort_label()}
+								onValueChange={(value) => {
+									sort = value as typeof sort;
+									void loadMedia();
+								}}
+								options={[
+									{ value: 'newest', label: m.media_sort_newest() },
+									{ value: 'oldest', label: m.media_sort_oldest() },
+									{ value: 'name', label: m.media_sort_name() },
+									{ value: 'size', label: m.media_sort_size() },
+									{ value: 'recently_used', label: m.media_recently_used() }
+								]}
+							/>
+						</div>
+					</Popover.Content>
+				</Popover.Root>
 			</form>
 			{#if loading && media.length === 0}
-				<div class="flex min-h-48 items-center justify-center text-muted-foreground">
-					<ProtectedIcon icon="loading" class="mr-2 size-5 animate-spin" />
-					{m.media_picker_loading()}
-				</div>
+				<PageLoading layout="gallery" label={m.media_picker_loading()} items={8} />
 			{:else if media.length === 0}
 				<div
 					class="flex min-h-48 flex-col items-center justify-center rounded-xl border border-dashed px-4 text-center"
@@ -770,7 +784,7 @@
 					{#each media as item (item.id)}
 						<button
 							type="button"
-							class="group relative aspect-square overflow-hidden rounded-lg border bg-muted text-left focus-visible:ring-2 focus-visible:ring-ring {selectedIDs.includes(
+							class="group relative aspect-square overflow-hidden rounded-lg border bg-muted text-start focus-visible:ring-2 focus-visible:ring-ring {selectedIDs.includes(
 								item.id
 							)
 								? 'ring-2 ring-primary'
@@ -779,40 +793,36 @@
 							aria-pressed={selectedIDs.includes(item.id)}
 							aria-label={m.media_picker_select_item({ name: item.original_filename })}
 						>
-							{#if item.mime_type.startsWith('video/')}
-								{#if item.thumbnail_url || item.poster_thumbnail_url}
-									<img
-										src={getAuthenticatedMediaURL(
-											item.thumbnail_url || item.poster_thumbnail_url || ''
-										)}
-										alt={item.alt_text || item.original_filename}
-										class="size-full object-cover transition-transform group-hover:scale-[1.02]"
-										loading="lazy"
-									/>
-								{:else}
-									<div class="flex size-full items-center justify-center">
-										{#if item.processing_status === 'processing'}
-											<ProtectedIcon
-												icon="loading"
-												class="size-6 animate-spin text-muted-foreground"
-											/>
-										{:else}
-											<ThemeIcon role="video" class="size-7 text-muted-foreground" />
-										{/if}
-									</div>
-								{/if}
-								<span
-									class="absolute bottom-2 left-2 flex size-7 items-center justify-center rounded-full bg-background/90 shadow-sm"
-								>
-									<ThemeIcon role="video" class="size-3.5" />
-								</span>
-							{:else if item.mime_type.startsWith('image/')}
-								<img
-									src={getAuthenticatedMediaURL(item.thumbnail_url || item.url)}
-									alt={item.alt_text || item.original_filename}
+							{#if item.mime_type.startsWith('video/') || item.mime_type.startsWith('image/')}
+								<MediaThumbnail
+									{item}
+									fallbackAlt={item.original_filename}
+									still={item.mime_type.startsWith('image/')
+										? `/media/${item.id}/thumb/md`
+										: undefined}
 									class="size-full object-cover transition-transform group-hover:scale-[1.02]"
-									loading="lazy"
-								/>
+								>
+									{#snippet noStill()}
+										<div class="flex size-full items-center justify-center">
+											{#if item.processing_status === 'processing'}
+												<ProtectedIcon
+													icon="loading"
+													class="size-6 animate-spin text-muted-foreground motion-reduce:animate-none"
+												/>
+											{:else}
+												<ThemeIcon role="video" class="size-7 text-muted-foreground" />
+											{/if}
+										</div>
+									{/snippet}
+								</MediaThumbnail>
+								{#if item.mime_type.startsWith('video/')}
+									<span
+										class="absolute start-2 bottom-2 flex size-7 items-center justify-center rounded-full bg-background/90 shadow-sm"
+										aria-hidden="true"
+									>
+										<ThemeIcon role="video" class="size-3.5" />
+									</span>
+								{/if}
 							{:else}
 								<div class="flex size-full flex-col items-center justify-center gap-2 p-2">
 									<ProtectedIcon icon="media-audio" class="size-7 text-muted-foreground" />
@@ -823,12 +833,12 @@
 							{/if}
 							{#if selectedIDs.includes(item.id)}
 								<span
-									class="absolute top-2 right-2 flex size-7 items-center justify-center rounded-full bg-primary text-primary-foreground shadow"
+									class="absolute end-2 top-2 flex size-7 items-center justify-center rounded-full bg-primary text-primary-foreground shadow"
 								>
 									<ThemeIcon role="check" class="size-4" />
 								</span>
 								<span
-									class="absolute right-2 bottom-2 rounded bg-background/90 px-2 py-1 text-xs font-medium"
+									class="absolute end-2 bottom-2 rounded bg-background/90 px-2 py-1 text-xs font-medium"
 								>
 									{selectedIDs.indexOf(item.id) + 1}
 								</span>
@@ -840,16 +850,30 @@
 		</div>
 	{:else if pickerMode === 'meme'}
 		<div class="meme-picker-body flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-0">
-			<MemeGenerator
-				bind:this={memeEditor}
-				{workspaceId}
-				api={services.memeAPI}
-				language={getLocaleTag()}
-				initialIdea={memeInitialIdea}
-				initialCandidate={memeInitialCandidate}
-				initialPreview={memeInitialPreview}
-				onAttach={handleMemeAttached}
-			/>
+			{#await import('./meme-generator.svelte')}
+				<PageLoading label={m.common_loading()} />
+			{:then module}
+				<module.default
+					bind:this={memeEditor}
+					{workspaceId}
+					api={services.memeAPI}
+					language={getLocaleTag()}
+					initialIdea={memeInitialIdea}
+					initialCandidate={memeInitialCandidate}
+					initialPreview={memeInitialPreview}
+					onAttach={handleMemeAttached}
+				/>
+			{:catch}
+				<div class="p-4">
+					<InlineNotice tone="error" message={m.media_picker_load_failed()}>
+						{#snippet actions()}
+							<Button variant="outline" onclick={() => window.location.reload()}
+								>{m.common_refresh()}</Button
+							>
+						{/snippet}
+					</InlineNotice>
+				</div>
+			{/await}
 		</div>
 	{:else}
 		<div
@@ -885,7 +909,10 @@
 		<div class="flex flex-col-reverse gap-2 border-t px-4 py-3 sm:flex-row sm:justify-end">
 			<Button variant="ghost" onclick={() => (open = false)}>{m.common_cancel()}</Button>
 			<Button onclick={confirm} disabled={actionLoading || selectedIDs.length === 0}>
-				{#if actionLoading}<ProtectedIcon icon="loading" class="animate-spin" />{/if}
+				{#if actionLoading}<ProtectedIcon
+						icon="loading"
+						class="animate-spin motion-reduce:animate-none"
+					/>{/if}
 				{m.media_picker_add_media()}
 			</Button>
 		</div>
@@ -901,7 +928,7 @@
 				: 'sm:max-w-2xl'}"
 		>
 			<div class="media-picker-initializer contents" {@attach initializePicker}></div>
-			<Sheet.Header class="border-b px-4 py-3 pr-14 text-left">
+			<Sheet.Header class="border-b px-4 py-3 pe-14 text-start">
 				<Sheet.Title>{pickerMode === 'meme' ? m.meme_generator_title() : title}</Sheet.Title>
 				<Sheet.Description>
 					{pickerMode === 'meme'
@@ -918,15 +945,15 @@
 {:else}
 	<Dialog.Root bind:open={() => open, (value) => void changeOpen(value)}>
 		<Dialog.Content
-			class="top-0 left-0 flex h-dvh max-h-dvh max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none p-0 sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-xl {pickerMode ===
-			'meme'
+			mobileLayout="fullscreen"
+			class="flex flex-col gap-0 p-0 {pickerMode === 'meme'
 				? 'meme-picker-workbench overflow-hidden sm:w-[min(96vw,90rem)] sm:max-w-[90rem]'
 				: desktopSize === 'compact'
 					? 'sm:h-[min(640px,calc(100dvh-2rem))] sm:max-w-3xl'
 					: 'sm:h-[min(760px,calc(100dvh-2rem))] sm:max-w-5xl'}"
 		>
 			<div class="media-picker-initializer contents" {@attach initializePicker}></div>
-			<Dialog.Header class="border-b px-4 py-3 pr-14">
+			<Dialog.Header class="border-b px-4 py-3 pe-14">
 				<Dialog.Title>{pickerMode === 'meme' ? m.meme_generator_title() : title}</Dialog.Title>
 				<Dialog.Description>
 					{pickerMode === 'meme'

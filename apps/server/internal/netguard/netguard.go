@@ -46,6 +46,9 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),
 	netip.MustParsePrefix("::/128"),
 	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
 	netip.MustParsePrefix("100::/64"),
 	netip.MustParsePrefix("fc00::/7"),
 	netip.MustParsePrefix("fe80::/10"),
@@ -123,7 +126,7 @@ func resolvePublicHost(ctx context.Context, host string, policy URLPolicy) ([]ne
 		return nil, fmt.Errorf("%s host did not resolve", label)
 	}
 	for _, addr := range ips {
-		if !IsPublicAddress(addr.IP) {
+		if !IsPublicAddress(addr.IP) && !isAllowedPrivateAddress(addr.IP) {
 			return nil, fmt.Errorf("%s host resolves to a private or local address", label)
 		}
 	}

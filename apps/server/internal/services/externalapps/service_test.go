@@ -3,19 +3,18 @@ package externalapps
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/apitokens"
+	"github.com/openpost/backend/internal/services/delegatedaccess"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/sqlitedialect"
 )
 
 func TestPublicClientAuthorizesSelectedCurrentWorkspacesAndRotatesRefreshTokens(t *testing.T) {
@@ -60,29 +59,21 @@ func TestPublicClientAuthorizesSelectedCurrentWorkspacesAndRotatesRefreshTokens(
 	require.Equal(t, authorized.InstallationID, principal.InstallationID)
 	require.Equal(t, strings.Join([]string{ScopeAccountsRead, ScopeDraftsWrite, ScopeWorkspaceRead}, " "), principal.DelegatedScopes)
 
-	allowed, err := service.WorkspaceAllowed(ctx, authorized.InstallationID, "admin-1", "ws-1")
+	allowed, err := delegatedaccess.WorkspaceAllowed(ctx, db, authorized.InstallationID, "admin-1", "ws-1")
 	require.NoError(t, err)
 	require.True(t, allowed)
-	allowed, err = service.WorkspaceAllowed(ctx, authorized.InstallationID, "admin-1", "ws-future")
+	allowed, err = delegatedaccess.WorkspaceAllowed(ctx, db, authorized.InstallationID, "admin-1", "ws-future")
 	require.NoError(t, err)
 	require.False(t, allowed)
-	allowed, err = service.WorkspaceAllowed(ctx, authorized.InstallationID, "admin-1", "ws-empty")
+	allowed, err = delegatedaccess.WorkspaceAllowed(ctx, db, authorized.InstallationID, "admin-1", "ws-empty")
 	require.NoError(t, err)
 	require.True(t, allowed)
-	accountAllowed, err := service.AccountAllowed(ctx, authorized.InstallationID, "ws-1", "account-1")
-	require.NoError(t, err)
-	require.True(t, accountAllowed)
-	accountAllowed, err = service.AccountAllowed(ctx, authorized.InstallationID, "ws-1", "account-2")
-	require.NoError(t, err)
-	require.False(t, accountAllowed)
-	accountAllowed, err = service.AccountAllowed(ctx, authorized.InstallationID, "ws-2", "account-2")
-	require.NoError(t, err)
-	require.True(t, accountAllowed)
+	require.NoError(t, RequireAccounts(ctx, db, authorized.InstallationID, "ws-1", []string{"account-1"}))
+	require.ErrorIs(t, RequireAccounts(ctx, db, authorized.InstallationID, "ws-1", []string{"account-2"}), ErrAccountNotGranted)
+	require.NoError(t, RequireAccounts(ctx, db, authorized.InstallationID, "ws-2", []string{"account-2"}))
 	_, err = db.NewUpdate().Model((*models.SocialAccount)(nil)).Set("is_active = ?", true).Where("id = ?", "account-inactive").Exec(ctx)
 	require.NoError(t, err)
-	accountAllowed, err = service.AccountAllowed(ctx, authorized.InstallationID, "ws-2", "account-inactive")
-	require.NoError(t, err)
-	require.False(t, accountAllowed, "all current accounts must be the exact active snapshot approved at consent")
+	require.ErrorIs(t, RequireAccounts(ctx, db, authorized.InstallationID, "ws-2", []string{"account-inactive"}), ErrAccountNotGranted, "all current accounts must be the exact active snapshot approved at consent")
 
 	rotated, err := service.Refresh(ctx, RefreshInput{ClientID: registered.Application.ClientID, RefreshToken: tokens.RefreshToken})
 	require.NoError(t, err)
@@ -121,25 +112,6 @@ func TestOperatorRotatesAndRevokesConfidentialApplication(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestDynamicRegistrationStoresNoOperatorForeignKey(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	db := newExternalAppsTestDB(t)
-	seedExternalAppsTestData(t, db)
-	service := NewService(db, apitokens.NewService(db), "https://app.openpost.test")
-	service.SetDynamicRegistrationEnabled(true)
-
-	registered, err := service.RegisterDynamicApplication(ctx, RegisterApplicationInput{
-		Name: "Dynamic client", ClientType: ClientTypePublic,
-		RedirectURIs: []string{"https://dynamic.example/callback"}, AllowedScopes: []string{ScopeWorkspaceRead},
-	})
-	require.NoError(t, err)
-
-	var createdBy sql.NullString
-	require.NoError(t, db.NewRaw("SELECT created_by_user_id FROM external_applications WHERE id = ?", registered.Application.ID).Scan(ctx, &createdBy))
-	require.False(t, createdBy.Valid)
-}
-
 func TestApplicationRegistrationRejectsUnboundedMetadata(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -164,21 +136,7 @@ func TestApplicationRegistrationRejectsUnboundedMetadata(t *testing.T) {
 
 func newExternalAppsTestDB(t *testing.T) *bun.DB {
 	t.Helper()
-	sqldb, err := sql.Open("sqlite3", fmt.Sprintf("file:%s?mode=memory&cache=private", strings.ReplaceAll(t.Name(), "/", "_")))
-	require.NoError(t, err)
-	sqldb.SetMaxOpenConns(1)
-	db := bun.NewDB(sqldb, sqlitedialect.New())
-	for _, model := range []any{
-		(*models.User)(nil), (*models.Workspace)(nil), (*models.WorkspaceMember)(nil),
-		(*models.SocialAccount)(nil), (*models.APIToken)(nil),
-		(*models.ExternalApplication)(nil), (*models.ExternalAppInstallation)(nil),
-		(*models.ExternalAppWorkspaceGrant)(nil), (*models.ExternalAppAccountGrant)(nil),
-		(*models.ExternalOAuthCode)(nil), (*models.ExternalRefreshToken)(nil),
-	} {
-		_, err = db.NewCreateTable().Model(model).IfNotExists().Exec(context.Background())
-		require.NoError(t, err)
-	}
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	db := testdb.New(t)
 	return db
 }
 
@@ -215,4 +173,80 @@ func seedExternalAppsTestData(t *testing.T, db *bun.DB) {
 func pkceChallenge(verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func TestDynamicallyRegisteredClientCanAuthorizeEverySupportedScopeAndRefresh(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newExternalAppsTestDB(t)
+	seedExternalAppsTestData(t, db)
+	service := NewService(db, apitokens.NewService(db), "https://app.openpost.test")
+	service.SetDynamicRegistrationEnabled(true)
+
+	var granular []string
+	for _, scope := range SupportedScopes() {
+		if !isMCPScope(scope) {
+			granular = append(granular, scope)
+		}
+	}
+	registered, err := service.RegisterDynamicApplication(ctx, RegisterApplicationInput{
+		Name: "Dynamic", ClientType: ClientTypePublic,
+		RedirectURIs: []string{"https://dynamic.example/callback"}, AllowedScopes: granular,
+	})
+	require.NoError(t, err)
+
+	verifier := strings.Repeat("d", 43)
+	authorized, err := service.Authorize(ctx, AuthorizeInput{
+		UserID: "admin-1", ClientID: registered.Application.ClientID, RedirectURI: "https://dynamic.example/callback",
+		Scopes:          granular,
+		WorkspaceGrants: []WorkspaceGrantInput{{WorkspaceID: "ws-1", AccountIDs: []string{"account-1"}}},
+		CodeChallenge:   pkceChallenge(verifier),
+	})
+	require.NoError(t, err)
+	tokens, err := service.ExchangeCode(ctx, ExchangeInput{
+		Code: authorized.Code, ClientID: registered.Application.ClientID,
+		RedirectURI: "https://dynamic.example/callback", CodeVerifier: verifier,
+	})
+	require.NoError(t, err)
+	_, err = service.Refresh(ctx, RefreshInput{ClientID: registered.Application.ClientID, RefreshToken: tokens.RefreshToken})
+	require.NoError(t, err)
+}
+
+func TestMCPScopesCannotBeMixedWithGranularScopes(t *testing.T) {
+	t.Parallel()
+	for _, scopes := range [][]string{{ScopeMCPFull, ScopeWorkspaceRead}, {ScopeMCPRead, ScopeDraftsWrite, ScopeMCPFull}} {
+		_, err := normalizeScopes(scopes)
+		require.ErrorIs(t, err, ErrInvalidScope, scopes)
+	}
+	for _, scopes := range [][]string{{ScopeMCPFull}, {ScopeMCPRead, ScopeMCPFull}, {ScopeWorkspaceRead, ScopeDraftsWrite}} {
+		_, err := normalizeScopes(scopes)
+		require.NoError(t, err, scopes)
+	}
+}
+
+func TestTokenTargetBindsMCPScopesToTheMCPResource(t *testing.T) {
+	t.Parallel()
+	service := NewService(nil, nil, "https://app.openpost.test")
+	api := "https://app.openpost.test/api/v1"
+	mcp := "https://app.openpost.test/mcp"
+	for _, tc := range []struct {
+		name, scopes, resource, wantAudience, wantScope string
+		wantErr                                         error
+	}{
+		{"full defaults to mcp", "mcp:full", "", mcp, apitokens.ScopeMCP, nil},
+		{"full wins over read", "mcp:full mcp:read", mcp + "/", mcp, apitokens.ScopeMCP, nil},
+		{"read stays read", "mcp:read", mcp, mcp, apitokens.ScopeMCPRead, nil},
+		{"mcp scope on api resource", "mcp:full", api, "", "", ErrInvalidTarget},
+		{"granular defaults to api", "workspace:read", "", api, apitokens.ScopeExternalApp, nil},
+		{"granular on mcp resource", "workspace:read", mcp, "", "", ErrInvalidTarget},
+		{"granular on its api resource", "workspace:read", api + "/", api, apitokens.ScopeExternalApp, nil},
+		{"granular on a foreign resource", "workspace:read", "https://other.example/api", "", "", ErrInvalidTarget},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			audience, scope, err := service.tokenTarget(models.ExternalAppInstallation{Scopes: tc.scopes}, api, tc.resource, "")
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.wantAudience, audience)
+			require.Equal(t, tc.wantScope, scope)
+		})
+	}
 }

@@ -9,7 +9,7 @@
  * (v1 has no compositions).
  */
 
-import { createLogger } from '../../workspace-fs/logger';
+import { createLogger } from '@openpost/editor-shared/workspace';
 import { timelineStore } from '../stores/timeline-store.svelte';
 import { captureSnapshot, restoreSnapshot, snapshotsEqual } from './snapshot.svelte';
 import type { CommandEntry, CommandPayloadValue, TimelineCommand, TimelineSnapshot } from './types';
@@ -104,13 +104,16 @@ class CommandHistory {
 		return result;
 	}
 
-	/** Commit a gesture that captured its own "before" snapshot at drag start. */
-	addUndoEntry(command: TimelineCommand, beforeSnapshot: TimelineSnapshot): void {
+	/**
+	 * Commit a gesture that captured its own "before" snapshot at drag start.
+	 * Returns whether the gesture changed anything (and so pushed an entry).
+	 */
+	addUndoEntry(command: TimelineCommand, beforeSnapshot: TimelineSnapshot): boolean {
 		this.reconcilePlayhead(beforeSnapshot.items);
 		const afterSnapshot = captureSnapshot();
-		if (!snapshotsEqual(beforeSnapshot, afterSnapshot)) {
-			this.push(command, beforeSnapshot, afterSnapshot);
-		}
+		if (snapshotsEqual(beforeSnapshot, afterSnapshot)) return false;
+		this.push(command, beforeSnapshot, afterSnapshot);
+		return true;
 	}
 
 	private push(
@@ -177,6 +180,24 @@ class CommandHistory {
 
 	removeContext(context: string): void {
 		this.contextHistory.delete(context);
+	}
+
+	/**
+	 * Adds payload to the newest undo entry when it is not `previous`, so the
+	 * author of an edit (an agent request) can find its entry after later
+	 * undo and redo. Returns whether an entry was tagged.
+	 */
+	tagLatest(
+		previous: CommandEntry | undefined,
+		payload: Record<string, CommandPayloadValue>
+	): boolean {
+		const entry = this.undoStack.at(-1);
+		if (!entry || entry === previous) return false;
+		this.undoStack = [
+			...this.undoStack.slice(0, -1),
+			{ ...entry, command: { ...entry.command, payload: { ...entry.command.payload, ...payload } } }
+		];
+		return true;
 	}
 
 	getLastCommandType(): string | null {

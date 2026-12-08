@@ -2,13 +2,13 @@
 	/* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- These fetches target Huma-generated responses from OpenPost's own authenticated editor assistant endpoints. */
 	import { onDestroy } from 'svelte';
 	import { createQuery } from '@tanstack/svelte-query';
-	import { m } from '$lib/paraglide/messages';
-	import { Button } from '$lib/components/ui/button';
-	import { Textarea } from '$lib/components/ui/textarea';
-	import AppSelect from '$lib/components/app-select.svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Textarea } from '#lib/components/ui/textarea/index.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
 	import PreferencesPanel from './preferences-panel.svelte';
-	import { client } from '$lib/api/client';
-	import { toast } from 'svelte-sonner';
+	import { client } from '#lib/api/client.ts';
+	import { showToast } from '#lib/toast.ts';
 	import {
 		queryEditorPreferences,
 		removeEditorPreference,
@@ -17,9 +17,13 @@
 		type EditorStyle,
 		saveEditorPreference
 	} from './preferences';
-	import { editorAssistantStatusOptions } from '$lib/query/editor-agent';
-	import { queryClient } from '$lib/query/client';
+	import { editorAssistantStatusOptions } from '#lib/query/editor-agent.ts';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import { assistantUnavailable } from './assistant-availability';
+	import { queryClient } from '#lib/query/client.ts';
 	import { editorPreferencesQueryKeys } from '@openpost/query-catalog';
+	import EmptyState from '#lib/components/empty-state.svelte';
+	import { auth } from '#lib/stores/auth.ts';
 
 	let {
 		workspaceId,
@@ -52,9 +56,12 @@
 			? false
 			: (assistantStatus.data?.available ?? (assistantStatus.isError ? false : null))
 	);
-	let unavailableReason = $derived(
-		assistantStatus.data?.reason ??
-			(assistantStatus.error instanceof Error ? assistantStatus.error.message : '')
+	let unavailable = $derived(
+		assistantUnavailable(assistantStatus.data?.reason, assistantStatus.isError)
+	);
+	// Instance admins can fix a missing model themselves; everyone else is told who can.
+	const adminCanConfigure = $derived(
+		assistantStatus.data?.reason === 'not_configured' && Boolean($auth.user?.is_admin)
 	);
 	let messages = $state<ChatMessage[]>([]);
 	let input = $state('');
@@ -114,7 +121,7 @@
 			undoneRules = [...undoneRules, rule.id!];
 			preferencesRevision++;
 		} catch (error) {
-			toast.error(error instanceof Error ? error.message : String(error));
+			showToast(error instanceof Error ? error.message : String(error), 'error');
 		}
 	}
 	/* oxlint-disable anti-slop/no-runtime-typeof -- Assistant steps cross the HTTP boundary as raw tool JSON. Validate the receipt before offering a rule undo action. */
@@ -249,112 +256,133 @@
 	}
 </script>
 
-<div class="flex h-full min-h-0 flex-col" data-testid="hosted-editor-chat-panel">
-	<div class="min-h-0 flex-1 overflow-y-auto">
-		<div class="border-b border-border p-3">
-			<div class="flex min-w-0 items-center gap-2">
-				<AppSelect
-					value={styleChoice}
-					options={styleOptions}
-					ariaLabel={m.editor_agent_style()}
-					onValueChange={(value) => {
-						styleChoice = value;
-						pinnedStyle =
-							(preferences?.styles ?? []).find(
-								(style) => `${style.id}@${style.version}` === value
-							) ?? null;
-					}}
-					disabled={busy || !workspaceId}
-					class="min-w-0 flex-1"
-				/>
-				<Button
-					variant="ghost"
-					size="sm"
-					disabled={!workspaceId}
-					aria-expanded={preferencesOpen}
-					onclick={() => (preferencesOpen = !preferencesOpen)}
-					>{m.editor_agent_preferences()}</Button
-				>
-			</div>
-			<p class="mt-1 text-xs text-muted-foreground">{m.editor_agent_style_help()}</p>
-		</div>
-		{#if preferencesOpen}<div>
-				<PreferencesPanel
-					{workspaceId}
-					{projectId}
-					{kind}
-					revision={preferencesRevision}
-					onchange={(data) => {
-						preferences = data;
-						if (pinnedStyle && !data.styles?.some((style) => style.id === pinnedStyle?.id)) {
-							pinnedStyle = null;
-							styleChoice = 'match';
-						}
-					}}
-				/>
-			</div>{/if}
-		<div class="space-y-3 p-3" role="log" aria-label={m.video_editor_agent_assistant()}>
-			{#if available === null}
-				<p class="text-xs text-muted-foreground">{m.common_loading()}</p>
-			{:else if !available}
-				<p class="text-xs text-muted-foreground">
-					{unavailableReason === 'paid_plan_required'
-						? m.editor_agent_paid_plan_required()
-						: m.editor_agent_unavailable()}
-				</p>
-			{:else}
-				<p class="text-xs text-muted-foreground">{m.editor_agent_hosted_intro()}</p>
-				{#if !sessionId}<p class="text-xs text-muted-foreground">
-						{m.editor_agent_connecting()}
-					</p>{/if}
-			{/if}
-			{#each messages as message, index (index)}
-				<div class="flex {message.role === 'user' ? 'justify-end' : 'justify-start'}">
-					<p
-						class="max-w-[85%] rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs break-words whitespace-pre-wrap"
-					>
-						{message.content}
-					</p>
-				</div>
-				{#each message.preferences ?? [] as receipt (receipt.saved.id)}
-					{@const rule = receipt.saved}
-					<div class="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-						<span class="min-w-0 break-words">{rule.rule}</span>
-						<Button
-							size="sm"
-							variant="ghost"
-							disabled={undoneRules.includes(rule.id!)}
-							onclick={() => void undoRule(rule, receipt.previous, receipt.deleted)}
-							>{m.video_editor_undo()}</Button
-						>
-					</div>
-				{/each}
-			{/each}
-			{#if status}<p role="status" class="text-xs text-muted-foreground">{status}</p>{/if}
-		</div>
-	</div>
-	<div class="flex shrink-0 items-end gap-2 border-t border-border p-2 sm:block sm:p-3">
-		<Textarea
-			bind:value={input}
-			class="h-11 min-h-11 min-w-0 flex-1 sm:h-auto sm:max-h-32 sm:min-h-16"
-			placeholder={m.video_editor_agent_placeholder()}
-			aria-label={m.video_editor_agent_placeholder()}
-			rows={3}
-			disabled={!available || !sessionId || busy}
-			onkeydown={handleKeydown}
+{#if available === false}
+	<!-- Unusable: say why and what to do, without a prompt box that cannot run. -->
+	<div class="flex flex-col gap-3 p-3" data-testid="hosted-editor-chat-panel" role="status">
+		<EmptyState
+			themeIconRole="sparkles"
+			title={m.editor_agent_unavailable_title()}
+			description={adminCanConfigure ? m.editor_agent_not_configured_admin() : unavailable.message}
+			actionLabel={adminCanConfigure
+				? m.editor_agent_open_configuration()
+				: unavailable.action === 'plan'
+					? m.editor_agent_view_plans()
+					: unavailable.action === 'retry'
+						? m.common_retry()
+						: undefined}
+			actionHref={adminCanConfigure
+				? resolveAppPath('/settings?tab=configuration')
+				: unavailable.action === 'plan'
+					? resolveAppPath('/settings?tab=plan')
+					: undefined}
+			onAction={unavailable.action === 'retry' ? () => void assistantStatus.refetch() : undefined}
+			variant="muted"
+			size="sm"
+			headingLevel={3}
 		/>
-		<div class="flex shrink-0 justify-end gap-2 sm:mt-2">
-			{#if busy}
-				<Button class="h-11 sm:h-9" variant="outline" onclick={() => requestAbort?.abort()}
-					>{m.common_cancel()}</Button
-				>
-			{:else}
-				<Button
-					class="h-11 sm:h-9"
-					disabled={!available || !sessionId || !input.trim()}
-					onclick={() => void send()}>{m.video_editor_agent_run()}</Button
-				>
-			{/if}
+	</div>
+{:else}
+	<div class="flex h-full min-h-0 flex-col" data-testid="hosted-editor-chat-panel">
+		<div class="min-h-0 flex-1 overflow-y-auto">
+			<div class="border-b border-border p-3">
+				<div class="flex min-w-0 items-center gap-2">
+					<AppSelect
+						value={styleChoice}
+						options={styleOptions}
+						ariaLabel={m.editor_agent_style()}
+						onValueChange={(value) => {
+							styleChoice = value;
+							pinnedStyle =
+								(preferences?.styles ?? []).find(
+									(style) => `${style.id}@${style.version}` === value
+								) ?? null;
+						}}
+						disabled={busy || !workspaceId || !available}
+						class="min-w-0 flex-1"
+					/>
+					<Button
+						variant="ghost"
+						size="sm"
+						disabled={!workspaceId || !available}
+						aria-expanded={preferencesOpen}
+						onclick={() => (preferencesOpen = !preferencesOpen)}
+						>{m.editor_agent_preferences()}</Button
+					>
+				</div>
+				<p class="mt-1 text-xs text-muted-foreground">{m.editor_agent_style_help()}</p>
+			</div>
+			{#if preferencesOpen}<div>
+					<PreferencesPanel
+						{workspaceId}
+						{projectId}
+						{kind}
+						revision={preferencesRevision}
+						onchange={(data) => {
+							preferences = data;
+							if (pinnedStyle && !data.styles?.some((style) => style.id === pinnedStyle?.id)) {
+								pinnedStyle = null;
+								styleChoice = 'match';
+							}
+						}}
+					/>
+				</div>{/if}
+			<div class="space-y-3 p-3" role="log" aria-label={m.video_editor_agent_assistant()}>
+				{#if available === null}
+					<p class="text-xs text-muted-foreground">{m.common_loading()}</p>
+				{:else}
+					<p class="text-xs text-muted-foreground">{m.editor_agent_hosted_intro()}</p>
+					{#if !sessionId}<p class="text-xs text-muted-foreground">
+							{m.editor_agent_connecting()}
+						</p>{/if}
+				{/if}
+				{#each messages as message, index (index)}
+					<div class="flex {message.role === 'user' ? 'justify-end' : 'justify-start'}">
+						<p
+							class="max-w-[85%] rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs break-words whitespace-pre-wrap"
+						>
+							{message.content}
+						</p>
+					</div>
+					{#each message.preferences ?? [] as receipt (receipt.saved.id)}
+						{@const rule = receipt.saved}
+						<div class="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+							<span class="min-w-0 break-words">{rule.rule}</span>
+							<Button
+								size="sm"
+								variant="ghost"
+								disabled={undoneRules.includes(rule.id!)}
+								onclick={() => void undoRule(rule, receipt.previous, receipt.deleted)}
+								>{m.video_editor_undo()}</Button
+							>
+						</div>
+					{/each}
+				{/each}
+				{#if status}<p role="status" class="text-xs text-muted-foreground">{status}</p>{/if}
+			</div>
+		</div>
+		<div class="flex shrink-0 items-end gap-2 border-t border-border p-2 sm:block sm:p-3">
+			<Textarea
+				bind:value={input}
+				class="h-11 min-h-11 min-w-0 flex-1 sm:h-auto sm:max-h-32 sm:min-h-16"
+				placeholder={m.video_editor_agent_placeholder()}
+				aria-label={m.video_editor_agent_placeholder()}
+				rows={3}
+				disabled={!available || !sessionId || busy}
+				onkeydown={handleKeydown}
+			/>
+			<div class="flex shrink-0 justify-end gap-2 sm:mt-2">
+				{#if busy}
+					<Button class="h-11 sm:h-9" variant="outline" onclick={() => requestAbort?.abort()}
+						>{m.common_cancel()}</Button
+					>
+				{:else}
+					<Button
+						class="h-11 sm:h-9"
+						disabled={!available || !sessionId || !input.trim()}
+						onclick={() => void send()}>{m.video_editor_agent_run()}</Button
+					>
+				{/if}
+			</div>
 		</div>
 	</div>
-</div>
+{/if}

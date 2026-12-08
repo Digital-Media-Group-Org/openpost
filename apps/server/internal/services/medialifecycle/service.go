@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openpost/backend/internal/database/migrations"
+	"github.com/openpost/backend/internal/database"
 	"github.com/openpost/backend/internal/jobregistry"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/mediastore"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect"
+	"github.com/uptrace/bun/dialect/pgdialect"
 )
 
 const (
@@ -30,12 +30,13 @@ const (
 	TemporaryIdleDays = 14
 	TemporaryIdleAge  = TemporaryIdleDays * 24 * time.Hour
 	TrashRetentionAge = 7 * 24 * time.Hour
+	// Exceeds every direct-upload signing lifetime, including slow uploads.
+	AbandonedUploadAge = 24 * time.Hour
 
 	lifecycleBatchSize           = 250
 	jsonUpdateBatchSize          = 150
 	editorRevisionPruneBatchSize = 250
 	videoProjectPruneBatchSize   = 100
-	threadDraftPrefix            = "__openpost_thread__:"
 )
 
 var settingMediaKeys = map[string]struct{}{
@@ -172,9 +173,7 @@ func (s *Service) TrashTemporaryForPublication(ctx context.Context, publicationI
 		query := tx.NewSelect().Model(&publication).
 			Column("id", "workspace_id", "status").
 			Where("id = ?", publicationID)
-		if tx.Dialect().Name() == dialect.PG {
-			query = query.For("UPDATE")
-		}
+		query = query.For("UPDATE")
 		if err := query.Scan(txCtx); err != nil {
 			return err
 		}
@@ -277,12 +276,12 @@ func (s *Service) Sweep(ctx context.Context, workspaceID string, now time.Time) 
 	if workspaceID == "" {
 		return errors.New("workspace_id is required for media cleanup")
 	}
-	pending, err := migrations.WorkspaceEditorRevisionMediaBackfillPending(ctx, s.db, workspaceID)
+	pending, err := WorkspaceEditorRevisionMediaBackfillPending(ctx, s.db, workspaceID)
 	if err != nil {
 		return fmt.Errorf("check editor revision media indexing: %w", err)
 	}
 	if pending {
-		if err := migrations.AdvanceWorkspaceEditorRevisionMediaBackfill(ctx, s.db, workspaceID); err != nil {
+		if err := AdvanceWorkspaceEditorRevisionMediaBackfill(ctx, s.db, workspaceID); err != nil {
 			return fmt.Errorf("advance editor revision media indexing: %w", err)
 		}
 	}
@@ -305,8 +304,29 @@ func (s *Service) Sweep(ctx context.Context, workspaceID string, now time.Time) 
 	}
 }
 
+// serializableAttempts bounds retries of a lifecycle transaction that
+// PostgreSQL aborted as a serialization failure or deadlock.
+const serializableAttempts = 5
+
+// runSerializable runs fn at SERIALIZABLE and retries it when PostgreSQL
+// reports a serialization failure (40001) or deadlock (40P01). fn must only
+// change the database, so a retry starts from a clean transaction.
 func (s *Service) runSerializable(ctx context.Context, fn func(context.Context, bun.Tx) error) error {
-	return s.db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable}, fn)
+	var err error
+	for attempt := 1; attempt <= serializableAttempts; attempt++ {
+		err = s.db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable}, fn)
+		if code := database.ErrorCode(err); code != "40001" && code != "40P01" {
+			return err
+		}
+		timer := time.NewTimer(time.Duration(attempt*attempt) * 10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errors.Join(err, ctx.Err())
+		case <-timer.C:
+		}
+	}
+	return err
 }
 
 func sweepLifecycleBatch(
@@ -322,7 +342,7 @@ func sweepLifecycleBatch(
 	if err := pruneExpiredEditorRevisions(ctx, tx, workspaceID, now); err != nil {
 		return lifecycleBatchResult{}, fmt.Errorf("prune expired editor revisions: %w", err)
 	}
-	pending, err := migrations.WorkspaceEditorRevisionMediaBackfillPending(
+	pending, err := WorkspaceEditorRevisionMediaBackfillPending(
 		ctx,
 		tx,
 		workspaceID,
@@ -339,16 +359,15 @@ func sweepLifecycleBatch(
 		WhereGroup(" AND ", func(group *bun.SelectQuery) *bun.SelectQuery {
 			return group.
 				Where("retention_class = ? AND trashed_at IS NULL AND is_favorite = ? AND COALESCE(last_used_at, created_at) <= ?", RetentionTemporary, false, now.Add(-TemporaryIdleAge)).
-				WhereOr("trashed_at IS NOT NULL AND purge_after IS NOT NULL AND purge_after <= ?", now)
+				WhereOr("trashed_at IS NOT NULL AND purge_after IS NOT NULL AND purge_after <= ?", now).
+				WhereOr("file_hash LIKE ? AND processing_status IN (?, ?, ?) AND created_at <= ?", "pending:%", "uploading", "processing", "failed", now.Add(-AbandonedUploadAge))
 		}).
 		Order("id ASC").
 		Limit(lifecycleBatchSize)
 	if cursor != "" {
 		query = query.Where("id > ?", cursor)
 	}
-	if tx.Dialect().Name() == dialect.PG {
-		query = query.For("UPDATE")
-	}
+	query = query.For("UPDATE")
 	if err := query.Scan(ctx); err != nil {
 		return lifecycleBatchResult{}, err
 	}
@@ -397,9 +416,7 @@ func pruneExpiredVideoProjectState(ctx context.Context, tx bun.Tx, workspaceID s
 		Where("trashed_at IS NOT NULL AND retention_expires_at IS NOT NULL AND retention_expires_at <= ?", now).
 		OrderExpr("retention_expires_at ASC, id ASC").
 		Limit(videoProjectPruneBatchSize)
-	if tx.Dialect().Name() == dialect.PG {
-		query = query.For("UPDATE")
-	}
+	query = query.For("UPDATE")
 	if err := query.Scan(ctx, &projectIDs); err != nil {
 		return fmt.Errorf("list expired video projects: %w", err)
 	}
@@ -524,6 +541,9 @@ func partitionLifecycleBatch(
 }
 
 func shouldPurgeLifecycleMedia(item models.MediaAttachment, snapshot *protectionSnapshot, now time.Time) bool {
+	if strings.HasPrefix(item.FileHash, "pending:") && (item.ProcessingStatus == "uploading" || item.ProcessingStatus == "processing" || item.ProcessingStatus == "failed") && !item.CreatedAt.After(now.Add(-AbandonedUploadAge)) {
+		return !snapshot.isReferenced(item.ID)
+	}
 	return !item.TrashedAt.IsZero() &&
 		!item.PurgeAfter.IsZero() &&
 		!item.PurgeAfter.After(now) &&
@@ -546,9 +566,7 @@ func loadMediaForUpdate(ctx context.Context, tx bun.Tx, workspaceID string, ids 
 	query := tx.NewSelect().Model(&media).
 		Where("workspace_id = ? AND id IN (?)", workspaceID, bun.List(ids)).
 		Order("id ASC")
-	if tx.Dialect().Name() == dialect.PG {
-		query = query.For("UPDATE")
-	}
+	query = query.For("UPDATE")
 	if err := query.Scan(ctx); err != nil {
 		return nil, err
 	}
@@ -734,31 +752,34 @@ func (snapshot *protectionSnapshot) loadJSON(
 	workspaceID string,
 	candidateIDs []string,
 ) error {
+	// Ship only settings that mention a candidate as a string; the Go walker
+	// still decides which keys count as media references.
+	candidates := pgdialect.Array(candidateIDs)
 	var rows []jsonReferenceRow
 	err := tx.NewRaw(`
 		SELECT 'rendition_settings' AS reference_kind, rendition.id AS owner_id,
 		       publication.status AS owner_status, rendition.settings_json AS payload
 		FROM renditions rendition
 		JOIN publications publication ON publication.id = rendition.publication_id
-		WHERE publication.workspace_id = ?
+		WHERE publication.workspace_id = ? AND EXISTS (SELECT 1 FROM jsonb_path_query(rendition.settings_json, 'strict $.**') AS value WHERE jsonb_typeof(value) = 'string' AND btrim(value #>> '{}') = ANY(?))
 		UNION ALL
 		SELECT 'publication_segment_settings', segment.id, publication.status, segment.settings_json
 		FROM publication_segments segment
 		JOIN publications publication ON publication.id = segment.publication_id
-		WHERE publication.workspace_id = ?
+		WHERE publication.workspace_id = ? AND EXISTS (SELECT 1 FROM jsonb_path_query(segment.settings_json, 'strict $.**') AS value WHERE jsonb_typeof(value) = 'string' AND btrim(value #>> '{}') = ANY(?))
 		UNION ALL
 		SELECT 'rendition_segment_settings', segment.id, publication.status, segment.settings_json
 		FROM rendition_segments segment
 		JOIN renditions rendition ON rendition.id = segment.rendition_id
 		JOIN publications publication ON publication.id = rendition.publication_id
-		WHERE publication.workspace_id = ?
+		WHERE publication.workspace_id = ? AND EXISTS (SELECT 1 FROM jsonb_path_query(segment.settings_json, 'strict $.**') AS value WHERE jsonb_typeof(value) = 'string' AND btrim(value #>> '{}') = ANY(?))
 		UNION ALL
 		SELECT 'publication_segment_media_settings', segment_media.segment_id || ':' || segment_media.media_id,
 		       publication.status, segment_media.settings_json
 		FROM publication_segment_media segment_media
 		JOIN publication_segments segment ON segment.id = segment_media.segment_id
 		JOIN publications publication ON publication.id = segment.publication_id
-		WHERE publication.workspace_id = ?
+		WHERE publication.workspace_id = ? AND EXISTS (SELECT 1 FROM jsonb_path_query(segment_media.settings_json, 'strict $.**') AS value WHERE jsonb_typeof(value) = 'string' AND btrim(value #>> '{}') = ANY(?))
 		UNION ALL
 		SELECT 'rendition_segment_media_settings', segment_media.rendition_segment_id || ':' || segment_media.media_id,
 		       publication.status, segment_media.settings_json
@@ -766,23 +787,23 @@ func (snapshot *protectionSnapshot) loadJSON(
 		JOIN rendition_segments segment ON segment.id = segment_media.rendition_segment_id
 		JOIN renditions rendition ON rendition.id = segment.rendition_id
 		JOIN publications publication ON publication.id = rendition.publication_id
-		WHERE publication.workspace_id = ?
-	`, workspaceID, workspaceID, workspaceID, workspaceID, workspaceID).Scan(ctx, &rows)
+		WHERE publication.workspace_id = ? AND EXISTS (SELECT 1 FROM jsonb_path_query(segment_media.settings_json, 'strict $.**') AS value WHERE jsonb_typeof(value) = 'string' AND btrim(value #>> '{}') = ANY(?))
+	`, workspaceID, candidates, workspaceID, candidates, workspaceID, candidates, workspaceID, candidates, workspaceID, candidates).Scan(ctx, &rows)
 	if err != nil {
 		return fmt.Errorf("load JSON media reference set: %w", err)
 	}
-	candidates := make(map[string]struct{}, len(candidateIDs))
+	candidateSet := make(map[string]struct{}, len(candidateIDs))
 	for _, id := range candidateIDs {
-		candidates[id] = struct{}{}
+		candidateSet[id] = struct{}{}
 	}
 	for _, row := range rows {
-		ids, decodeErr := mediaIDsFromJSONReference(row)
+		ids, decodeErr := settingMediaIDs(row.Payload)
 		if decodeErr != nil {
 			return fmt.Errorf("decode %s %s media references: %w", row.Kind, row.OwnerID, decodeErr)
 		}
 		if lifecycleStatusProtected(row.Status) {
 			for _, id := range ids {
-				if _, ok := candidates[id]; ok {
+				if _, ok := candidateSet[id]; ok {
 					snapshot.referenced[id] = struct{}{}
 				}
 			}
@@ -791,115 +812,6 @@ func (snapshot *protectionSnapshot) loadJSON(
 		snapshot.legacyJSON = append(snapshot.legacyJSON, row)
 	}
 	return nil
-}
-
-func mediaIDsFromJSONReference(row jsonReferenceRow) ([]string, error) {
-	switch row.Kind {
-	case "post_variant":
-		return decodeStringArray(row.Payload)
-	case "thread_draft", "legacy_thread_draft":
-		return threadDraftMediaIDs(row.Payload)
-	default:
-		return settingMediaIDs(row.Payload)
-	}
-}
-
-func decodeStringArray(raw string) ([]string, error) {
-	var ids []string
-	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
-		return nil, err
-	}
-	return uniqueIDs(ids), nil
-}
-
-func threadDraftMediaIDs(raw string) ([]string, error) {
-	decoded, err := decodeThreadDraft(raw)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]string, 0)
-	if err := walkThreadDraftMedia(decoded, func(id string) { ids = append(ids, id) }, nil); err != nil {
-		return nil, err
-	}
-	return uniqueIDs(ids), nil
-}
-
-func decodeThreadDraft(raw string) (map[string]any, error) {
-	if !strings.HasPrefix(raw, threadDraftPrefix) {
-		return nil, errors.New("thread draft prefix is missing")
-	}
-	var decoded map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimPrefix(raw, threadDraftPrefix)), &decoded); err != nil {
-		return nil, err
-	}
-	if decoded == nil {
-		return nil, errors.New("thread draft must be a JSON object")
-	}
-	return decoded, nil
-}
-
-func walkThreadDraftMedia(node any, visit func(string), remove map[string]struct{}) error {
-	switch value := node.(type) {
-	case map[string]any:
-		return walkThreadDraftMap(value, visit, remove)
-	case []any:
-		return walkThreadDraftArray(value, visit, remove)
-	}
-	return nil
-}
-
-func walkThreadDraftMap(value map[string]any, visit func(string), remove map[string]struct{}) error {
-	for key, child := range value {
-		if key == "m" || key == "mediaIds" {
-			filtered, err := walkThreadMediaArray(key, child, visit, remove)
-			if err != nil {
-				return err
-			}
-			if remove != nil && child != nil {
-				value[key] = filtered
-			}
-			continue
-		}
-		if err := walkThreadDraftMedia(child, visit, remove); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func walkThreadDraftArray(value []any, visit func(string), remove map[string]struct{}) error {
-	for _, child := range value {
-		if err := walkThreadDraftMedia(child, visit, remove); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func walkThreadMediaArray(key string, child any, visit func(string), remove map[string]struct{}) ([]any, error) {
-	if child == nil {
-		return nil, nil
-	}
-	items, ok := child.([]any)
-	if !ok {
-		return nil, fmt.Errorf("%s must be an array", key)
-	}
-	filtered := make([]any, 0, len(items))
-	for _, item := range items {
-		id, ok := item.(string)
-		if !ok {
-			return nil, fmt.Errorf("%s must contain only strings", key)
-		}
-		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
-		}
-		visit(id)
-		if _, drop := remove[id]; !drop {
-			filtered = append(filtered, id)
-		}
-	}
-	return filtered, nil
 }
 
 func settingMediaIDs(raw string) ([]string, error) {
@@ -982,16 +894,7 @@ func purgeMediaBatch(
 	if err := rewriteHistoricalJSONReferences(ctx, tx, snapshot.legacyJSON, remove); err != nil {
 		return err
 	}
-	for _, model := range []any{
-		(*models.RenditionMedia)(nil),
-		(*models.PublicationSegmentMedia)(nil),
-		(*models.RenditionSegmentMedia)(nil),
-		(*models.PublicationAsset)(nil),
-	} {
-		if _, err := tx.NewDelete().Model(model).Where("media_id IN (?)", bun.List(ids)).Exec(ctx); err != nil {
-			return err
-		}
-	}
+	// Publication and Rendition media links cascade with the media row.
 	result, err := tx.NewDelete().Model((*models.MediaAttachment)(nil)).
 		Where("id IN (?)", bun.List(ids)).
 		Exec(ctx)
@@ -1042,9 +945,6 @@ func rewriteHistoricalJSONReferences(
 	rows []jsonReferenceRow,
 	remove map[string]struct{},
 ) error {
-	variantUpdates := make(map[string]string)
-	threadUpdates := make(map[string]string)
-	postUpdates := make(map[string]string)
 	settingUpdates := map[string]map[string]string{
 		"rendition_settings":                 {},
 		"publication_segment_settings":       {},
@@ -1053,49 +953,22 @@ func rewriteHistoricalJSONReferences(
 		"rendition_segment_media_settings":   {},
 	}
 	for _, row := range rows {
-		switch row.Kind {
-		case "post_variant":
-			updated, changed, err := rewriteStringArray(row.Payload, remove)
-			if err != nil {
-				return fmt.Errorf("rewrite post variant %s media references: %w", row.OwnerID, err)
-			}
-			if changed {
-				variantUpdates[row.OwnerID] = updated
-			}
-		case "thread_draft", "legacy_thread_draft":
-			updated, changed, err := rewriteThreadDraft(row.Payload, remove)
-			if err != nil {
-				return fmt.Errorf("rewrite %s %s media references: %w", row.Kind, row.OwnerID, err)
-			}
-			if !changed {
-				continue
-			}
-			if row.Kind == "thread_draft" {
-				threadUpdates[row.OwnerID] = updated
-			} else {
-				postUpdates[row.OwnerID] = updated
-			}
-		default:
-			updates, ok := settingUpdates[row.Kind]
-			if !ok {
-				return fmt.Errorf("rewrite historical media references: unknown kind %q", row.Kind)
-			}
-			updated, changed, err := rewriteSettingMedia(row.Payload, remove)
-			if err != nil {
-				return fmt.Errorf("rewrite %s %s media references: %w", row.Kind, row.OwnerID, err)
-			}
-			if changed {
-				updates[row.OwnerID] = updated
-			}
+		updates, ok := settingUpdates[row.Kind]
+		if !ok {
+			return fmt.Errorf("rewrite historical media references: unknown kind %q", row.Kind)
+		}
+		updated, changed, err := rewriteSettingMedia(row.Payload, remove)
+		if err != nil {
+			return fmt.Errorf("rewrite %s %s media references: %w", row.Kind, row.OwnerID, err)
+		}
+		if changed {
+			updates[row.OwnerID] = updated
 		}
 	}
 	for _, update := range []struct {
 		table, idColumn, valueColumn string
 		values                       map[string]string
 	}{
-		{table: "post_variants", idColumn: "id", valueColumn: "media_ids", values: variantUpdates},
-		{table: "thread_drafts", idColumn: "post_id", valueColumn: "draft_json", values: threadUpdates},
-		{table: "posts", idColumn: "id", valueColumn: "content", values: postUpdates},
 		{table: "renditions", idColumn: "id", valueColumn: "settings_json", values: settingUpdates["rendition_settings"]},
 		{table: "publication_segments", idColumn: "id", valueColumn: "settings_json", values: settingUpdates["publication_segment_settings"]},
 		{table: "rendition_segments", idColumn: "id", valueColumn: "settings_json", values: settingUpdates["rendition_segment_settings"]},
@@ -1107,51 +980,6 @@ func rewriteHistoricalJSONReferences(
 		}
 	}
 	return nil
-}
-
-func rewriteStringArray(raw string, remove map[string]struct{}) (string, bool, error) {
-	ids, err := decodeStringArray(raw)
-	if err != nil {
-		return "", false, err
-	}
-	filtered := make([]string, 0, len(ids))
-	changed := false
-	for _, id := range ids {
-		if _, drop := remove[id]; drop {
-			changed = true
-			continue
-		}
-		filtered = append(filtered, id)
-	}
-	if !changed {
-		return raw, false, nil
-	}
-	encoded, err := json.Marshal(filtered)
-	return string(encoded), true, err
-}
-
-func rewriteThreadDraft(raw string, remove map[string]struct{}) (string, bool, error) {
-	decoded, err := decodeThreadDraft(raw)
-	if err != nil {
-		return "", false, err
-	}
-	changed := false
-	visit := func(id string) {
-		if _, drop := remove[id]; drop {
-			changed = true
-		}
-	}
-	if err := walkThreadDraftMedia(decoded, visit, remove); err != nil {
-		return "", false, err
-	}
-	if !changed {
-		return raw, false, nil
-	}
-	encoded, err := json.Marshal(decoded)
-	if err != nil {
-		return "", false, err
-	}
-	return threadDraftPrefix + string(encoded), true, nil
 }
 
 func rewriteSettingMedia(raw string, remove map[string]struct{}) (string, bool, error) {

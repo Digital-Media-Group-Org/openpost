@@ -5,17 +5,21 @@
  * resolveMediaBlob, one worker per generation run.
  *
  * Memory tier ported from FreeCut (MIT): a size-bounded
- * least-recently-accessed cache replaces the unbounded Map.
+ * least-recently-accessed cache replaces the unbounded Map. Finished proxies
+ * also persist in the browser's OPFS media cache, keyed by media id and
+ * source fingerprint, so reopening a project reuses them instead of
+ * re-encoding (FreeCut persists proxies the same way).
  */
 
-import { startProfileSpan } from '$lib/performance/profiling';
-import type { MediaMetadata } from './types';
-import type { ProxyRequest, ProxyWorkerResponse } from './proxy-worker';
-import { SizedAccessedMemoryCache } from './sized-accessed-memory-cache';
+import { startProfileSpan } from '#lib/performance/profiling.ts';
+import type { MediaMetadata } from '@openpost/editor-shared/media';
+import { PROXY_MAX_HEIGHT, type ProxyRequest, type ProxyWorkerResponse } from './proxy-protocol';
+import { SizedAccessedMemoryCache } from '@openpost/editor-shared/media';
 import { mediaTaskId, mediaTasks } from './media-tasks.svelte';
+import { readOpfsBlob, removeOpfsEntry, writeOpfsBlob } from './opfs-cache';
 
-export const PROXY_MAX_HEIGHT = 540;
-export const PROXY_BITRATE = 1_000_000;
+const PROXY_CACHE_KIND = 'proxies';
+const PROXY_FORMAT_VERSION = 1;
 
 interface ProxyCacheEntry {
 	blob: Blob | null;
@@ -31,13 +35,50 @@ interface ProxyJob {
 }
 
 const inflight = new Map<string, ProxyJob>();
+const restoring = new Map<string, Promise<Blob | null>>();
+const removing = new Map<string, Promise<void>>();
+
+/** The persisted proxy name changes with the source and encoder settings. */
+function persistedProxyName(media: MediaMetadata): string {
+	const source = media.contentHash ?? `${media.fileSize}-${Math.round(media.duration * 1000)}`;
+	return `v${PROXY_FORMAT_VERSION}-${PROXY_MAX_HEIGHT}p-${source}.mp4`;
+}
+
+function rememberProxy(mediaId: string, blob: Blob): void {
+	cache.add(mediaId, { blob, sizeBytes: blob.size, lastAccessed: Date.now() });
+}
+
+/** Load a proxy encoded in an earlier session into the memory tier. */
+function restorePersistedProxy(media: MediaMetadata): Promise<Blob | null> {
+	const cached = cache.get(media.id)?.blob;
+	if (cached) return Promise.resolve(cached);
+	let pending = restoring.get(media.id);
+	if (!pending) {
+		pending = (removing.get(media.id) ?? Promise.resolve())
+			.then(() => readOpfsBlob(PROXY_CACHE_KIND, media.id, persistedProxyName(media)))
+			.then(async (file) => {
+				if (!file || file.size === 0) return null;
+				// Copy into memory once. Handing the preview a blob that still points
+				// at the OPFS file stalled the main thread for about a second on the
+				// next timeline edit in Chromium.
+				const blob = new Blob([await file.arrayBuffer()], { type: 'video/mp4' });
+				rememberProxy(media.id, blob);
+				return blob;
+			})
+			.catch(() => null)
+			.finally(() => restoring.delete(media.id));
+		restoring.set(media.id, pending);
+	}
+	return pending;
+}
+
+function persistProxy(media: MediaMetadata, blob: Blob): void {
+	void removeOpfsEntry(PROXY_CACHE_KIND, media.id)
+		.then(() => writeOpfsBlob(PROXY_CACHE_KIND, media.id, persistedProxyName(media), blob))
+		.catch(() => undefined);
+}
 const automaticInflight = new Map<string, ProxyJob>();
 let automaticQueue: Promise<void> = Promise.resolve();
-
-export interface ProxyDimensions {
-	width: number;
-	height: number;
-}
 
 /**
  * Keep ordinary HD clips on their source. Auto proxies target footage that is
@@ -65,30 +106,12 @@ export function shouldUseAutomaticProxy(
 	return previewQuality === 'auto' && isAutomaticProxyCandidate(media);
 }
 
-/**
- * Pure sizing math: cap height at `maxHeight`, preserve aspect ratio, and
- * keep even dimensions (a codec requirement for VP9).
- */
-export function proxyDimensions(
-	width: number,
-	height: number,
-	maxHeight: number = PROXY_MAX_HEIGHT
-): ProxyDimensions {
-	if (!(width > 0) || !(height > 0)) return { width: 0, height: 0 };
-	const scale = Math.min(1, maxHeight / height);
-	let nextWidth = Math.max(2, Math.round(width * scale));
-	let nextHeight = Math.max(2, Math.round(height * scale));
-	nextWidth -= nextWidth % 2;
-	nextHeight -= nextHeight % 2;
-	return { width: nextWidth, height: nextHeight };
-}
-
 /** The cached proxy blob for a media id, if one has been generated. */
 export function cachedProxy(mediaId: string): Blob | null {
 	return cache.get(mediaId)?.blob ?? null;
 }
 
-export async function getProxy(
+async function getProxy(
 	media: MediaMetadata,
 	onProgress?: (progress: number) => void,
 	signal?: AbortSignal
@@ -96,6 +119,11 @@ export async function getProxy(
 	if (signal?.aborted) throw new DOMException('Proxy generation aborted', 'AbortError');
 	const existing = cache.get(media.id);
 	if (existing?.blob) return existing.blob;
+	if (!inflight.has(media.id)) {
+		const restored = await restorePersistedProxy(media);
+		if (restored) return restored;
+		if (signal?.aborted) throw new DOMException('Proxy generation aborted', 'AbortError');
+	}
 	let job = inflight.get(media.id);
 	if (!job || job.controller.signal.aborted) {
 		const controller = new AbortController();
@@ -148,9 +176,12 @@ function startAutomaticProxyJob(media: MediaMetadata): ProxyJob {
 	});
 	const onAbort = () => mediaTasks.finish(taskId, taskRevision);
 	taskController.signal.addEventListener('abort', onAbort, { once: true });
-	const request = automaticQueue
-		.catch(() => undefined)
-		.then(() => {
+	const previousJobs = automaticQueue;
+	// A proxy from an earlier session skips the encode queue.
+	const request = restorePersistedProxy(media)
+		.then((restored) => restored ?? previousJobs.catch(() => undefined).then(() => null))
+		.then((restored) => {
+			if (restored) return restored;
 			if (taskController.signal.aborted) {
 				throw new DOMException('Proxy generation aborted', 'AbortError');
 			}
@@ -257,11 +288,8 @@ function encodeProxy(
 				const message = event.data;
 				if (message.type === 'complete') {
 					finish(() => {
-						cache.add(media.id, {
-							blob: message.blob,
-							sizeBytes: message.blob.size,
-							lastAccessed: Date.now()
-						});
+						rememberProxy(media.id, message.blob);
+						persistProxy(media, message.blob);
 						resolve(message.blob);
 					});
 				} else if (message.type === 'progress') {
@@ -277,7 +305,7 @@ function encodeProxy(
 	});
 }
 
-/** Total bytes currently held by session proxy blobs. Proxies are session memory only (never persisted), so there is no cache version to migrate. */
+/** Total bytes currently held by in-memory proxy blobs. */
 export function proxyCacheBytes(): number {
 	return cache.sizeBytes;
 }
@@ -286,6 +314,11 @@ export function proxyCacheBytes(): number {
 export function clearProxyCache(mediaId: string): boolean {
 	const existed = cachedProxy(mediaId) !== null;
 	cache.delete(mediaId);
+	restoring.delete(mediaId);
+	const removal = removeOpfsEntry(PROXY_CACHE_KIND, mediaId).finally(() => {
+		if (removing.get(mediaId) === removal) removing.delete(mediaId);
+	});
+	removing.set(mediaId, removal);
 	const automatic = automaticInflight.get(mediaId);
 	automaticInflight.delete(mediaId);
 	automatic?.controller.abort();

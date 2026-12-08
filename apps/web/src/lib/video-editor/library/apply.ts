@@ -1,5 +1,6 @@
+import { UserFacingError } from '#lib/errors.ts';
 import type { LibraryEntry } from './types';
-import type { ProjectAssetImporter } from '../media/types';
+import type { ProjectAssetImporter } from '@openpost/editor-shared/media';
 import { applyLibraryTextStyle, insertLibrarySelection } from './selection';
 import { addTimer } from '../timers/actions';
 import { addTextTemplateItem } from '../timeline/actions/items';
@@ -12,7 +13,7 @@ import { sequenceStore } from '../sequences/sequence-store.svelte';
 import { videoLibrary } from './library-store.svelte';
 import { commandHistory } from '../timeline/commands/command-store.svelte';
 import { executeAtomic } from '../timeline/commands/command-store.svelte';
-import { m } from '$lib/paraglide/messages';
+import { m } from '#lib/paraglide/messages.js';
 
 interface LibraryApplyOptions {
 	selectedIds: string[];
@@ -84,7 +85,7 @@ async function applyRecipe(entry: LibraryEntry, options: LibraryApplyOptions): P
 		});
 	}
 	if (recipe.kind === 'effects' && !addEffectTemplates(selectedIds, recipe.effects))
-		throw new Error(m.video_editor_library_select_target());
+		throw new UserFacingError(m.video_editor_library_select_target());
 	if (recipe.kind === 'animation') {
 		const result = applySavedAnimation({
 			itemIds: selectedIds,
@@ -93,7 +94,7 @@ async function applyRecipe(entry: LibraryEntry, options: LibraryApplyOptions): P
 			retime: true,
 			anchorAbsoluteFrame: timelineStore.currentFrame
 		});
-		if (!result.ok) throw new Error(m.video_editor_library_select_target());
+		if (!result.ok) throw new UserFacingError(m.video_editor_library_select_target());
 	}
 	return [];
 }

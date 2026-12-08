@@ -33,6 +33,12 @@
       <img src="./assets/badges/stars-light.svg" alt="GitHub stars">
     </picture>
   </a>
+  <a href="https://github.com/getopenpost/openpost/tree/main/apps/web/messages">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./assets/badges/translations-dark.svg">
+      <img src="./assets/badges/translations-light.svg" alt="Translations">
+    </picture>
+  </a>
   <a href="https://url.rgo.pt/x">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./assets/badges/follow-dev-dark.svg">
@@ -52,10 +58,6 @@
 </p>
 
 <p align="center">
-  Both editors are free to use without an account or watermark.<br>
-</p>
-
-<p align="center">
   <a href="https://www.youtube.com/watch?v=_mZf3HzQaN8">
     <picture>
       <source media="(prefers-reduced-motion: reduce)" srcset="./assets/screenshots/readme-hero-dark.webp">
@@ -70,15 +72,6 @@
   <a href="https://openpo.st/#features">See all features</a>
 </p>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/screenshots/mobile-gallery-dark.png">
-    <img src="./assets/screenshots/mobile-gallery-light.png" alt="OpenPost on iOS: Drafts, Post, Calendar, and Analytics, each shown in a labelled phone mockup" width="100%">
-  </picture>
-</p>
-
-Demos use sample accounts and data. [How to refresh them](./docs/development/readme-demos.md).
-
 ## What you can do
 
 - <img src="./assets/brand/features/accounts.svg" alt="" width="24" height="24" align="top"> **[Connect accounts](https://openpo.st/docs/guides/accounts).** Manage your social connections in one workspace. Each provider keeps its own capabilities and publishing limits.
@@ -88,7 +81,7 @@ Demos use sample accounts and data. [How to refresh them](./docs/development/rea
 - <img src="./assets/brand/features/repost.svg" alt="" width="24" height="24" align="top"> **Auto repost.** Set delays and engagement rules for native reposts on supported networks. Override the defaults for individual posts.
 - <img src="./assets/brand/features/media.svg" alt="" width="24" height="24" align="top"> **[Media library](https://openpo.st/docs/guides/media-library).** Keep reusable images, videos, fonts, and brand assets in your workspace. Organize files with tags, collections, and favorites. Attach saved media without uploading it again.
 - <img src="./assets/brand/features/memes.svg" alt="" width="24" height="24" align="top"> **[Meme maker](https://openpo.st/docs/guides/media-library#add-media-to-a-post).** Pick a template, edit its captions, and replace its images. Save the result to your media library or attach it to a post.
-- <img src="./assets/brand/features/inbox.svg" alt="" width="24" height="24" align="top"> **[Inbox and messages](https://openpo.st/docs/guides/inbox).** Read and reply to supported comments and direct messages without switching between social apps.
+- <img src="./assets/brand/features/inbox.svg" alt="" width="24" height="24" align="top"> **[Inbox and messages](https://openpo.st/docs/guides/inbox).** Read and reply to supported comments and direct messages without switching between social apps. [View the mobile Inbox screens](./assets/screenshots/mobile-inbox-gallery-light.png).
 - <img src="./assets/brand/features/analytics.svg" alt="" width="24" height="24" align="top"> **[Analytics and repurposing](https://openpo.st/docs/guides/analytics).** Compare post results and track audience changes across your accounts. Use a previous post as the starting point for a new draft.
 - <img src="./assets/brand/features/grow.svg" alt="" width="24" height="24" align="top"> **Find people.** Find accounts to follow on Bluesky and Mastodon. Review the suggestions and choose who to follow.
 - <img src="./assets/brand/features/ideas.svg" alt="" width="24" height="24" align="top"> **AI writing and ideas.** Generate ideas, compare draft directions, and adapt posts for your selected platforms. You review the result before publishing. AI writing is optional. [Self-hosted AI setup](https://openpo.st/docs/self-hosting/ai).
@@ -97,31 +90,33 @@ Demos use sample accounts and data. [How to refresh them](./docs/development/rea
 
 ### Design images and carousels
 
-Design thumbnails and multi-page carousels with layers, templates, and custom fonts.
-Remove backgrounds in your browser, then export your design or attach it to a post.
+Design posts, thumbnails, and multi-page carousels with layers, templates, and custom fonts.
+Grade photos, remove backgrounds or cut out a subject in your browser, then export your design or attach it to a post.
 [Try the image editor](https://app.openpo.st/image-editor) · [Image editor guide](https://openpo.st/docs/image-editor)
 
 <a href="https://app.openpo.st/image-editor">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="./assets/screenshots/image-editor-dark.webp">
-    <img src="./assets/demos/image-editor.gif" alt="Recreate a RISC-V YouTube thumbnail by dragging, resizing, and styling its logo and text" width="640">
+    <source media="(prefers-reduced-motion: reduce)" srcset="./assets/demos/image-editor.webp">
+    <img src="./assets/demos/image-editor.gif" alt="Turn a night photo of Lisbon's tram 28 into a poster: frame it, grade its color, cut out the tram, and set the title LISBOA behind it" width="640">
   </picture>
 </a>
 
 ### Edit and record videos
 
-Trim and arrange clips on a multitrack timeline. Add captions, animations, transitions,
-effects, and audio, or cut footage by selecting words in its transcript.
-The [Recorder](https://openpo.st/docs/video-editor/quick-cut-and-recorder) captures your
+Trim and arrange clips on a multitrack timeline and cut them to the beat of your music. Add captions,
+animations, transitions, effects, and audio, or cut footage by selecting words in its transcript.
+The [Recorder](https://openpo.st/docs/video-editor/recorder) captures your
 screen, camera, and microphone for the same timeline.
 [Try the video editor](https://app.openpo.st/video-editor) · [Video editor guide](https://openpo.st/docs/video-editor)
 
 <a href="https://app.openpo.st/video-editor">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="./assets/screenshots/video-editor-dark.webp">
-    <img src="./assets/demos/video-editor.gif" alt="Animate a title in and out, add music, cut footage, apply a transition and effects, and adjust its color" width="640">
+    <source media="(prefers-reduced-motion: reduce)" srcset="./assets/demos/video-editor.webp">
+    <img src="./assets/demos/video-editor.gif" alt="Cut four Lisbon shots to the beat of a track, blend the cuts with transitions, add an animated title, grade every shot, and play it back" width="640">
   </picture>
 </a>
+
+<sub>Demo footage: excerpts of Lisbon tram videos by jazzcool, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>, via Wikimedia Commons. Demo photo: "Estrela 28" by Terry Kearney, CC0. <a href="./tests/app/fixtures/product-demos/README.md">Sources</a>.</sub>
 
 ## Get started
 
@@ -140,7 +135,7 @@ Hosted signups are temporarily on a waitlist while we finish the remaining socia
 
 ### Self-host
 
-Run OpenPost with Docker Compose. The default setup uses one container with SQLite and local media storage.
+Run OpenPost with Docker Compose. The default setup is one container with PostgreSQL included and local media storage. You can also use your own PostgreSQL 17. Upgrading from v7? See [Upgrade to v8](https://openpo.st/docs/self-hosting/upgrade-to-v8).
 
 <a href="https://openpo.st/docs/self-hosting/">
   <picture>
@@ -151,25 +146,38 @@ Run OpenPost with Docker Compose. The default setup uses one container with SQLi
 
 [Configure integrations](https://openpo.st/docs/self-hosting/integrations) · [Backups and upgrades](https://openpo.st/docs/self-hosting/maintenance)
 
+<p>
+  <a href="https://openpo.st/docs/self-hosting/"><img src="./assets/logos/docker.svg" alt="Docker Compose" title="Docker Compose" width="32" height="32" align="middle"></a>
+  <a href="https://openpo.st/docs/self-hosting/coolify"><img src="./assets/logos/coolify.svg" alt="Coolify" title="Coolify" width="32" height="32" align="middle"></a>
+  <a href="https://openpo.st/docs/self-hosting/dokploy"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/logos/dokploy-white.svg"><img src="./assets/logos/dokploy.svg" alt="Dokploy" title="Dokploy" width="32" height="32" align="middle"></picture></a>
+  <a href="https://openpo.st/docs/self-hosting/portainer"><img src="./assets/logos/portainer.svg" alt="Portainer" title="Portainer" width="32" height="32" align="middle"></a>
+  <a href="https://openpo.st/docs/self-hosting/dockge"><img src="./assets/logos/dockge.svg" alt="Dockge" title="Dockge" width="32" height="32" align="middle"></a>
+  <a href="https://openpo.st/docs/self-hosting/casaos"><img src="./assets/logos/casaos.svg" alt="CasaOS" title="CasaOS" width="32" height="32" align="middle"></a>
+  <a href="https://openpo.st/docs/self-hosting/zimaos"><img src="./assets/logos/zimaos.png" alt="ZimaOS" title="ZimaOS" width="32" height="32" align="middle"></a>
+  <a href="https://openpo.st/docs/self-hosting/umbrelos"><img src="./assets/logos/umbrelos.png" alt="umbrelOS" title="umbrelOS" width="32" height="32" align="middle"></a>
+  <a href="https://openpo.st/docs/self-hosting/nixos"><img src="./assets/logos/nixos.svg" alt="NixOS" title="NixOS" width="32" height="32" align="middle"></a>
+  <a href="https://openpo.st/docs/self-hosting/binary"><img src="./assets/logos/ubuntu.svg" alt="Ubuntu" title="Ubuntu" width="32" height="32" align="middle"></a>
+</p>
+
 ## Supported platforms
 
 <p>
-  <img src="./assets/postiz-socials/Instagram.svg" alt="Instagram" width="32" height="32">
-  <img src="./assets/postiz-socials/Facebook.svg" alt="Facebook" width="32" height="32">
-  <img src="./assets/postiz-socials/Linkedin.svg" alt="LinkedIn" width="32" height="32">
-  <img src="./assets/postiz-socials/X.svg" alt="X" width="32" height="32">
-  <img src="./assets/postiz-socials/TikTok.svg" alt="TikTok" width="32" height="32">
-  <img src="./assets/postiz-socials/Youtube.svg" alt="YouTube" width="32" height="32">
-  <img src="./assets/postiz-socials/Threads.svg" alt="Threads" width="32" height="32">
-  <img src="./assets/postiz-socials/Bluesky.svg" alt="Bluesky" width="32" height="32">
-  <img src="./assets/postiz-socials/Mastodon.svg" alt="Mastodon" width="32" height="32">
-  <img src="./assets/postiz-socials/Pixelfed.svg" alt="Pixelfed" width="32" height="32">
-  <img src="./assets/postiz-socials/Peertube.svg" alt="PeerTube" width="32" height="32">
-  <img src="./assets/postiz-socials/Lemmy.svg" alt="Lemmy" width="32" height="32">
-  <img src="./assets/postiz-socials/PieFed.svg" alt="PieFed" width="32" height="32">
-  <img src="./assets/postiz-socials/Discord.svg" alt="Discord" width="32" height="32">
-  <img src="./assets/postiz-socials/Pinterest.svg" alt="Pinterest" width="32" height="32">
-  <img src="./assets/postiz-socials/Telegram.svg" alt="Telegram" width="32" height="32">
+  <img src="./assets/postiz-socials/Instagram.svg" alt="Instagram" width="32" height="32" align="middle">
+  <img src="./assets/postiz-socials/Facebook.svg" alt="Facebook" width="32" height="32" align="middle">
+  <img src="./assets/postiz-socials/Linkedin.svg" alt="LinkedIn" width="32" height="32" align="middle">
+  <img src="./assets/postiz-socials/X.svg" alt="X" width="32" height="32" align="middle">
+  <img src="./assets/postiz-socials/TikTok.svg" alt="TikTok" width="32" height="32" align="middle">
+  <a href="https://www.youtube.com/"><img src="./assets/logos/youtube.svg" alt="YouTube" width="56" height="48" align="middle"></a>
+  <img src="./assets/postiz-socials/Threads.svg" alt="Threads" width="32" height="32" align="middle">
+  <img src="./assets/postiz-socials/Bluesky.svg" alt="Bluesky" width="32" height="32" align="middle">
+  <img src="./assets/postiz-socials/Mastodon.svg" alt="Mastodon" width="32" height="32" align="middle">
+  <img src="./assets/postiz-socials/Pixelfed.svg" alt="Pixelfed" width="32" height="32" align="middle">
+  <img src="./assets/postiz-socials/Peertube.svg" alt="PeerTube" width="32" height="32" align="middle">
+  <img src="./assets/postiz-socials/Lemmy.svg" alt="Lemmy" width="32" height="32" align="middle">
+  <img src="./assets/postiz-socials/PieFed.svg" alt="PieFed" width="32" height="32" align="middle">
+  <img src="./assets/postiz-socials/Discord.svg" alt="Discord" width="32" height="32" align="middle">
+  <img src="./assets/postiz-socials/Pinterest.svg" alt="Pinterest" width="32" height="32" align="middle">
+  <img src="./assets/postiz-socials/Telegram.svg" alt="Telegram" width="32" height="32" align="middle">
 </p>
 
 OpenPost has integrations for Instagram, Facebook, LinkedIn, X, TikTok, YouTube, Threads, Bluesky, Mastodon, Pixelfed, PeerTube, Lemmy, PieFed, Discord, Pinterest, and Telegram. Mastodon and Pixelfed connect per instance over OAuth; PeerTube, Lemmy, and PieFed connect with instance credentials. Discord supports incoming webhooks and a bot integration; Telegram uses a bot.
@@ -177,6 +185,29 @@ OpenPost has integrations for Instagram, Facebook, LinkedIn, X, TikTok, YouTube,
 Posting formats, inbox features, and analytics vary by platform. Some integrations require provider app approval or publicly reachable media URLs.
 
 [Connect accounts](https://openpo.st/docs/guides/accounts) · [Integration requirements](https://openpo.st/docs/self-hosting/integrations)
+
+## AI assistants
+
+Connect OpenPost to your AI assistant with MCP or the OpenPost skill, then ask it to turn your work into posts and schedule them.
+
+<p>
+  <a href="https://openpo.st/docs/mcp/chatgpt"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/logos/ai/chatgpt-white.svg"><img src="./apps/docs/public/clients/chatgpt.svg" alt="ChatGPT" title="ChatGPT" width="32" height="32" align="middle"></picture></a>
+  <a href="https://openpo.st/docs/mcp/claude"><img src="./apps/docs/public/clients/claude.svg" alt="Claude" title="Claude" width="32" height="32" align="middle"></a>
+  <a href="https://openpo.st/docs/mcp/grok"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/logos/ai/grok-white.svg"><img src="./apps/docs/public/clients/grok.svg" alt="Grok" title="Grok" width="32" height="32" align="middle"></picture></a>
+  <a href="https://openpo.st/docs/mcp/perplexity"><img src="./apps/docs/public/clients/perplexity.svg" alt="Perplexity" title="Perplexity" width="32" height="32" align="middle"></a>
+  <a href="https://openpo.st/docs/mcp/codex"><img src="./apps/docs/public/clients/codex.svg" alt="Codex" title="Codex" width="32" height="32" align="middle"></a>
+  <a href="https://openpo.st/docs/mcp/cursor"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/logos/ai/cursor-white.svg"><img src="./apps/docs/public/clients/cursor.svg" alt="Cursor" title="Cursor" width="32" height="32" align="middle"></picture></a>
+  <a href="https://openpo.st/docs/mcp/vs-code"><img src="./apps/docs/public/clients/vscode.svg" alt="VS Code" title="VS Code" width="32" height="32" align="middle"></a>
+  <a href="https://openpo.st/docs/mcp/github-copilot"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/logos/ai/github-copilot-white.svg"><img src="./apps/docs/public/clients/github-copilot.svg" alt="GitHub Copilot" title="GitHub Copilot" width="32" height="32" align="middle"></picture></a>
+  <a href="https://openpo.st/docs/mcp/gemini-cli"><img src="./apps/docs/public/clients/gemini.svg" alt="Gemini CLI" title="Gemini CLI" width="32" height="32" align="middle"></a>
+  <a href="https://openpo.st/docs/mcp/devin"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/logos/ai/devin-white.svg"><img src="./apps/docs/public/clients/devin.svg" alt="Devin" title="Devin" width="32" height="32" align="middle"></picture></a>
+  <a href="https://openpo.st/docs/mcp/antigravity"><img src="./apps/docs/public/clients/antigravity.svg" alt="Antigravity" title="Antigravity" width="32" height="32" align="middle"></a>
+  <a href="https://openpo.st/docs/mcp/opencode"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/logos/ai/opencode-white.svg"><img src="./apps/docs/public/clients/opencode.svg" alt="OpenCode" title="OpenCode" width="32" height="32" align="middle"></picture></a>
+  <a href="https://openpo.st/docs/mcp/openclaw"><img src="./apps/docs/public/clients/openclaw.svg" alt="OpenClaw" title="OpenClaw" width="32" height="32" align="middle"></a>
+  <a href="https://openpo.st/docs/mcp/hermes"><img src="./apps/docs/public/clients/hermes.png" alt="Hermes Agent" title="Hermes Agent" width="32" height="32" align="middle"></a>
+</p>
+
+[Connect an AI assistant](https://openpo.st/docs/mcp) · [MCP guide](https://openpo.st/docs/mcp/mcp-guide)
 
 ## Contributing
 

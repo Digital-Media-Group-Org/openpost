@@ -31,6 +31,10 @@ let
   openpostPostgresUser = "openpost";
   openpostPostgresDatabase = "openpost";
   openpostPostgresImage = "docker.io/library/postgres:17-alpine@sha256:0a8a1e76503c091f0feb387d51b10fcd746c2d61cf6cdd6e8356973a45e40a0f";
+  databaseRoles = import ../_postgres-roles.nix {
+    inherit lib pkgs;
+    service = "openpost";
+  };
   openpostImageRepository = lib.removeSuffix ":latest" cfg.image;
   openpostApplicationUnits = [
     "podman-openpost.service"
@@ -164,6 +168,12 @@ let
       target = "/run/secrets/openpost_openrouter_api_key";
       value = config.sops.placeholder.openpost_openrouter_api_key;
     }
+    {
+      name = "fal-api-key";
+      env = "FAL_KEY_FILE";
+      target = "/run/secrets/openpost_fal_api_key";
+      value = config.sops.placeholder.openpost_fal_api_key;
+    }
   ];
 
   openpostFileSecretEnvironment = lib.listToAttrs (
@@ -198,7 +208,10 @@ let
     OPENPOST_PUBLIC_URL = "https://${cfg.domain}";
     OPENPOST_DISABLE_REGISTRATIONS = "false";
     OPENPOST_STOCK_MEDIA_ENABLED = "true";
-    LINKEDIN_DISABLE_THREAD_REPLIES = "true";
+    OPENPOST_LINKEDIN_AUTH_MODE = "community_management";
+    OPENPOST_LINKEDIN_ORGANIZATIONS_ENABLED = "true";
+    OPENPOST_LINKEDIN_MEMBER_ANALYTICS_ENABLED = "true";
+    OPENPOST_DISABLE_LINKEDIN_THREAD_REPLIES = "false";
     X_REDIRECT_URI = "https://${cfg.domain}/api/v1/accounts/x/callback";
     LINKEDIN_REDIRECT_URI = "https://${cfg.domain}/api/v1/accounts/linkedin/callback";
     THREADS_REDIRECT_URI = "https://${cfg.domain}/api/v1/accounts/threads/callback";
@@ -209,13 +222,10 @@ let
   // (
     if isCloud then
       {
-        OPENPOST_DATABASE_DRIVER = "postgres";
         OPENPOST_STORAGE_DRIVER = "s3";
       }
     else
       {
-        OPENPOST_DATABASE_DRIVER = "sqlite";
-        OPENPOST_DATABASE_PATH = "/data/db/openpost.db";
         OPENPOST_STORAGE_DRIVER = "local";
         OPENPOST_MEDIA_PATH = "/data/media";
         OPENPOST_MEDIA_URL = "https://${cfg.domain}/media";
@@ -307,8 +317,9 @@ in
       ];
       default = "selfhost";
       description = ''
-        OpenPost edition. `selfhost` keeps SQLite and local media defaults.
-        `cloud` wires the container for Postgres and S3-compatible storage.
+        OpenPost edition. `selfhost` runs the image's bundled PostgreSQL and keeps
+        media under /data. `cloud` wires the container to the openpost-postgres
+        container and S3-compatible storage.
       '';
     };
 
@@ -413,9 +424,11 @@ in
         "openpost_threads_client_id"
         "openpost_threads_client_secret"
         "openpost_openrouter_api_key"
+        "openpost_fal_api_key"
       ]
       ++ lib.optionals isCloud [
         "openpost_postgres_password"
+        "openpost_postgres_admin_password"
         "openpost_s3_endpoint"
         "openpost_s3_region"
         "openpost_s3_bucket"
@@ -447,7 +460,6 @@ in
     ]
     ++ lib.optionals (!isCloud) [
       "d /var/lib/openpost/data 0750 ${toString openpostHostUid} ${toString openpostHostGid} -"
-      "d /var/lib/openpost/data/db 0750 ${toString openpostHostUid} ${toString openpostHostGid} -"
       "d /var/lib/openpost/data/media 0750 ${toString openpostHostUid} ${toString openpostHostGid} -"
     ];
 
@@ -546,7 +558,7 @@ in
 
       extraOptions = [
         "--network=podman"
-        "--health-cmd=sh -ec 'attempt=0; until pg_isready -U ${openpostPostgresUser} -d ${openpostPostgresDatabase}; do attempt=$((attempt + 1)); [ \"$attempt\" -ge 60 ] && exit 1; sleep 1; done'"
+        "--health-cmd=sh -ec 'attempt=0; until pg_isready -h 127.0.0.1 -U ${openpostPostgresUser} -d ${openpostPostgresDatabase}; do attempt=$((attempt + 1)); [ \"$attempt\" -ge 60 ] && exit 1; sleep 1; done'"
         "--health-interval=10s"
         "--health-timeout=75s"
         "--health-retries=12"
@@ -564,9 +576,10 @@ in
       // lib.optionalAttrs isCloud {
         "openpost-postgres-env" = {
           content = ''
-            POSTGRES_USER=${openpostPostgresUser}
+            POSTGRES_USER=openpost_cluster_admin
             POSTGRES_DB=${openpostPostgresDatabase}
-            POSTGRES_PASSWORD=${config.sops.placeholder.openpost_postgres_password}
+            POSTGRES_PASSWORD=${config.sops.placeholder.openpost_postgres_admin_password}
+            APP_POSTGRES_PASSWORD=${config.sops.placeholder.openpost_postgres_password}
           '';
           mode = "0400";
           restartUnits = [
@@ -575,6 +588,7 @@ in
           ]
           ++ openpostApplicationUnits;
         };
+        # Each binary owns its policy versions, including rollback images.
         "openpost-cloud-env" = {
           content = ''
             OPENPOST_DATABASE_URL=postgres://${openpostPostgresUser}:${config.sops.placeholder.openpost_postgres_password}@openpost-postgres:5432/${openpostPostgresDatabase}?sslmode=disable
@@ -587,8 +601,6 @@ in
             OPENPOST_LEGAL_ACCEPTANCE_REQUIRED=true
             OPENPOST_TERMS_URL=https://openpo.st/terms
             OPENPOST_PRIVACY_URL=https://openpo.st/privacy
-            OPENPOST_TERMS_VERSION=2026-08-05
-            OPENPOST_PRIVACY_VERSION=2026-09-01
             OPENPOST_TELEMETRY_ENABLED=true
             OPENPOST_POSTHOG_API_HOST=https://eu.i.posthog.com
             OPENPOST_POSTHOG_BROWSER_HOST=https://cool.openpo.st
@@ -687,7 +699,8 @@ in
     };
 
     systemd.services.openpost-postgres-credential-reconcile = lib.mkIf isCloud {
-      description = "Reconcile the authoritative OpenPost PostgreSQL credential";
+      description = "Separate OpenPost cluster administration and reconcile credentials";
+      restartTriggers = [ databaseRoles ];
       after = [ "podman-openpost-postgres.service" ];
       requires = [ "podman-openpost-postgres.service" ];
       before = openpostApplicationUnits;
@@ -696,32 +709,12 @@ in
         Type = "oneshot";
         EnvironmentFile = config.sops.templates.openpost-postgres-env.path;
         UMask = "0077";
-        ExecStart = pkgs.writeShellScript "openpost-postgres-credential-reconcile" ''
-          set -euo pipefail
-          for attempt in $(${pkgs.coreutils}/bin/seq 1 60); do
-            if ${pkgs.podman}/bin/podman exec openpost-postgres pg_isready \
-              -U ${openpostPostgresUser} -d ${openpostPostgresDatabase} >/dev/null; then
-              break
-            fi
-            if [ "$attempt" = 60 ]; then
-              echo "OpenPost PostgreSQL did not become ready for credential reconciliation" >&2
-              exit 1
-            fi
-            ${pkgs.coreutils}/bin/sleep 1
-          done
-
-          encoded_password="$(printf '%s' "$POSTGRES_PASSWORD" | ${pkgs.coreutils}/bin/base64 | ${pkgs.coreutils}/bin/tr -d '\n')"
-          printf "SELECT format('ALTER ROLE ${openpostPostgresUser} PASSWORD %%L', convert_from(decode('%s', 'base64'), 'UTF8')) \\gexec\n" "$encoded_password" \
-            | ${pkgs.podman}/bin/podman exec -i openpost-postgres psql \
-                -v ON_ERROR_STOP=1 -U ${openpostPostgresUser} -d ${openpostPostgresDatabase} >/dev/null
-          ${pkgs.podman}/bin/podman exec --env POSTGRES_PASSWORD openpost-postgres sh -ec \
-            'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -v ON_ERROR_STOP=1 -U ${openpostPostgresUser} -d ${openpostPostgresDatabase} -Atqc "SELECT 1"' \
-            | ${pkgs.gnugrep}/bin/grep -Fx 1 >/dev/null
-        '';
+        ExecStart = databaseRoles;
       };
     };
 
     systemd.services.podman-openpost = {
+      restartTriggers = lib.optionals isCloud [ databaseRoles ];
       after = lib.optionals isCloud [ "openpost-postgres-credential-reconcile.service" ];
       requires = lib.optionals isCloud [ "openpost-postgres-credential-reconcile.service" ];
       serviceConfig = {
@@ -733,6 +726,7 @@ in
     };
 
     systemd.services.podman-openpost-worker = lib.mkIf isCloud {
+      restartTriggers = [ databaseRoles ];
       after = [ "openpost-postgres-credential-reconcile.service" ];
       requires = [ "openpost-postgres-credential-reconcile.service" ];
       serviceConfig = {
@@ -954,7 +948,7 @@ in
           cleanup() {
             if [ "$database_created" = true ]; then
               ${pkgs.podman}/bin/podman exec openpost-postgres dropdb \
-                --if-exists -U ${openpostPostgresUser} "$restore_database" >/dev/null
+                --if-exists -U openpost_cluster_admin "$restore_database" >/dev/null
             fi
             ${lib.optionalString cfg.offsiteBackup.enable ''
               if [ -n "$offsite_restore_root" ]; then
@@ -991,7 +985,7 @@ in
           restore_database="openpost_restore_drill_$(${pkgs.coreutils}/bin/date -u +%Y%m%d_%H%M%S)"
 
           ${pkgs.podman}/bin/podman exec openpost-postgres createdb \
-            -U ${openpostPostgresUser} "$restore_database"
+            -U openpost_cluster_admin -O ${openpostPostgresUser} "$restore_database"
           database_created=true
           ${pkgs.gzip}/bin/gzip -dc "$latest_backup" | ${pkgs.podman}/bin/podman exec -i \
             openpost-postgres psql -v ON_ERROR_STOP=1 \
@@ -1004,8 +998,8 @@ in
             "SELECT count(*) FROM users" -U ${openpostPostgresUser} -d "$restore_database")
           workspace_count=$(${pkgs.podman}/bin/podman exec openpost-postgres psql -Atqc \
             "SELECT count(*) FROM workspaces" -U ${openpostPostgresUser} -d "$restore_database")
-          post_count=$(${pkgs.podman}/bin/podman exec openpost-postgres psql -Atqc \
-            "SELECT count(*) FROM posts" -U ${openpostPostgresUser} -d "$restore_database")
+          publication_count=$(${pkgs.podman}/bin/podman exec openpost-postgres psql -Atqc \
+            "SELECT count(*) FROM publications" -U ${openpostPostgresUser} -d "$restore_database")
           database_media_count=$(${pkgs.podman}/bin/podman exec openpost-postgres psql -Atqc \
             "SELECT count(*) FROM media_attachments" -U ${openpostPostgresUser} -d "$restore_database")
           restored_media_root="$backup_source_root/media-current"
@@ -1037,7 +1031,7 @@ in
             printf '  "public_tables": %s,\n' "$table_count"
             printf '  "users": %s,\n' "$user_count"
             printf '  "workspaces": %s,\n' "$workspace_count"
-            printf '  "posts": %s,\n' "$post_count"
+            printf '  "publications": %s,\n' "$publication_count"
             printf '  "database_media": %s,\n' "$database_media_count"
             printf '  "media_files": %s\n' "$media_file_count"
             printf '}\n'

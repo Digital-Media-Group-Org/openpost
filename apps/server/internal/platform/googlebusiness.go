@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/openpost/backend/internal/textutil"
 )
 
 // Google Business Profile (GBP) adapter.
@@ -39,8 +41,8 @@ import (
 //     so content analytics stay unsupported and failed analytics empties are
 //     never cached as measurements.
 //
-// GBP remains behind capability flags: analytics and engagement report
-// unsupported, composer capabilities require app review and carry an
+// GBP remains behind capability flags: analytics report unsupported,
+// reviews use their own permission gate, and composer capabilities require app review with an
 // unavailable reason until Google API access and live certification exist.
 const (
 	googleBusinessAccountManagementBaseURL = "https://mybusinessaccountmanagement.googleapis.com/v1"
@@ -114,7 +116,6 @@ func (g *GoogleBusinessAdapter) GenerateAuthURL(state string) (string, map[strin
 	params.Set("state", state)
 	params.Set("access_type", "offline")
 	params.Set("prompt", "consent")
-	params.Set("include_granted_scopes", "true")
 	return googleOAuthURL + "?" + params.Encode(), nil
 }
 
@@ -157,13 +158,7 @@ func (g *GoogleBusinessAdapter) exchangeToken(ctx context.Context, values map[st
 // RevokeAuthorization invalidates the provider credential before OpenPost
 // clears the encrypted local grant.
 func (g *GoogleBusinessAdapter) RevokeAuthorization(ctx context.Context, accessToken string) error {
-	if strings.TrimSpace(accessToken) == "" {
-		return fmt.Errorf("google business revocation requires an access token")
-	}
-	if _, err := DoFormURLEncoded(ctx, http.MethodPost, googleOAuthRevokeURL, map[string]string{"token": accessToken}, nil); err != nil {
-		return fmt.Errorf("google business token revocation: %w", err)
-	}
-	return nil
+	return revokeGoogleOAuthToken(ctx, accessToken, "google business")
 }
 
 func (g *GoogleBusinessAdapter) GetProfile(ctx context.Context, accessToken string) (*UserProfile, error) {
@@ -270,6 +265,14 @@ func (g *GoogleBusinessAdapter) listAccountLocations(ctx context.Context, access
 // grant. Single-account enumeration misses locations under additional
 // organization accounts, so every account page is walked.
 func (g *GoogleBusinessAdapter) listOperableLocations(ctx context.Context, accessToken string) ([]googleBusinessLocation, error) {
+	return g.listGoogleBusinessLocations(ctx, accessToken, false)
+}
+
+func (g *GoogleBusinessAdapter) listConnectableLocations(ctx context.Context, accessToken string) ([]googleBusinessLocation, error) {
+	return g.listGoogleBusinessLocations(ctx, accessToken, true)
+}
+
+func (g *GoogleBusinessAdapter) listGoogleBusinessLocations(ctx context.Context, accessToken string, reviews bool) ([]googleBusinessLocation, error) {
 	accounts, err := g.listAccounts(ctx, accessToken)
 	if err != nil {
 		return nil, err
@@ -282,7 +285,9 @@ func (g *GoogleBusinessAdapter) listOperableLocations(ctx context.Context, acces
 			return nil, err
 		}
 		for _, location := range locations {
-			if !googleBusinessLocationOperable(location) {
+			postable := googleBusinessLocationOperable(location)
+			reviewable := reviews && location.LocationState.IsVerified && googleBusinessLocationNamePattern.MatchString(location.Name)
+			if !postable && !reviewable {
 				continue
 			}
 			if _, duplicate := seen[location.Name]; duplicate {
@@ -309,8 +314,8 @@ func googleBusinessLocationDescription(location googleBusinessLocation) string {
 func googleBusinessLocationOption(location googleBusinessLocation) AccountSelectionOption {
 	return AccountSelectionOption{
 		ID:          location.Name,
-		Username:    firstNonEmptyString(location.Title, location.Name),
-		DisplayName: firstNonEmptyString(location.Title, location.Name),
+		Username:    textutil.FirstNonEmpty(location.Title, location.Name),
+		DisplayName: textutil.FirstNonEmpty(location.Title, location.Name),
 		Description: googleBusinessLocationDescription(location),
 		Kind:        "location",
 	}
@@ -320,7 +325,7 @@ func (g *GoogleBusinessAdapter) ListAccountSelections(ctx context.Context, token
 	if token == nil {
 		return nil, fmt.Errorf("google business account selection requires a token")
 	}
-	locations, err := g.listOperableLocations(ctx, token.AccessToken)
+	locations, err := g.listConnectableLocations(ctx, token.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -339,7 +344,7 @@ func (g *GoogleBusinessAdapter) SelectAccount(ctx context.Context, token *TokenR
 	if !googleBusinessLocationNamePattern.MatchString(selectionID) {
 		return nil, fmt.Errorf("google business location selection %q is not a valid location", selectionID)
 	}
-	locations, err := g.listOperableLocations(ctx, token.AccessToken)
+	locations, err := g.listConnectableLocations(ctx, token.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +360,7 @@ func (g *GoogleBusinessAdapter) SelectAccount(ctx context.Context, token *TokenR
 		selectedToken.Extra["location_id"] = location.Name
 		return &SelectedAccount{
 			AccountID:        location.Name,
-			AccountUsername:  firstNonEmptyString(location.Title, location.Name),
+			AccountUsername:  textutil.FirstNonEmpty(location.Title, location.Name),
 			AccountAvatarURL: "",
 			Token:            &selectedToken,
 			CapabilityState: map[string]string{
@@ -363,7 +368,7 @@ func (g *GoogleBusinessAdapter) SelectAccount(ctx context.Context, token *TokenR
 			},
 		}, nil
 	}
-	return nil, fmt.Errorf("google business location selection %s is not operable for local posts", selectionID)
+	return nil, fmt.Errorf("google business location selection %s is not available for publishing or reviews", selectionID)
 }
 
 // RefreshAccountMetadata resolves the current provider-owned name for one
@@ -373,7 +378,7 @@ func (g *GoogleBusinessAdapter) RefreshAccountMetadata(ctx context.Context, acce
 	if !googleBusinessLocationNamePattern.MatchString(accountID) {
 		return nil, fmt.Errorf("google business metadata refresh requires a location resource name")
 	}
-	locations, err := g.listOperableLocations(ctx, accessToken)
+	locations, err := g.listConnectableLocations(ctx, accessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -383,14 +388,14 @@ func (g *GoogleBusinessAdapter) RefreshAccountMetadata(ctx context.Context, acce
 		}
 		return &UserProfile{
 			ID:          location.Name,
-			Username:    firstNonEmptyString(location.Title, location.Name),
-			DisplayName: firstNonEmptyString(location.Title, location.Name),
+			Username:    textutil.FirstNonEmpty(location.Title, location.Name),
+			DisplayName: textutil.FirstNonEmpty(location.Title, location.Name),
 			CapabilityState: map[string]string{
 				"googlebusiness_location_verified": fmt.Sprint(location.LocationState.IsVerified),
 			},
 		}, nil
 	}
-	return nil, fmt.Errorf("google business location %s is no longer operable for local posts", accountID)
+	return nil, fmt.Errorf("google business location %s is no longer available for publishing or reviews", accountID)
 }
 
 func (g *GoogleBusinessAdapter) ListDestinationOptions(ctx context.Context, accessToken string, _ DestinationOptionsInput) (map[string][]DestinationOption, error) {
@@ -400,7 +405,7 @@ func (g *GoogleBusinessAdapter) ListDestinationOptions(ctx context.Context, acce
 	}
 	options := make([]DestinationOption, 0, len(locations))
 	for _, location := range locations {
-		label := firstNonEmptyString(location.Title, location.Name)
+		label := textutil.FirstNonEmpty(location.Title, location.Name)
 		if description := googleBusinessLocationDescription(location); description != "" {
 			label += " (" + description + ")"
 		}
@@ -419,7 +424,7 @@ func (g *GoogleBusinessAdapter) SearchPublishingOptions(ctx context.Context, acc
 	}
 	options := make([]DestinationOption, 0, len(locations))
 	for _, location := range locations {
-		label := firstNonEmptyString(location.Title, location.Name)
+		label := textutil.FirstNonEmpty(location.Title, location.Name)
 		if description := googleBusinessLocationDescription(location); description != "" {
 			label += " (" + description + ")"
 		}
@@ -466,6 +471,8 @@ func paginateGoogleBusinessOptions(options []DestinationOption, search, cursor s
 	return page
 }
 
+func (g *GoogleBusinessAdapter) AccountCapabilityKeyInput(AccountCapabilityInput) string { return "" }
+
 func (g *GoogleBusinessAdapter) ResolveAccountPublishingCapabilities(ctx context.Context, accessToken string, input AccountCapabilityInput) (AccountCapabilityResult, error) {
 	options, err := g.ListDestinationOptions(ctx, accessToken, DestinationOptionsInput{
 		RegionCode: input.RegionCode,
@@ -489,7 +496,7 @@ func (g *GoogleBusinessAdapter) ResolveAccountPublishingCapabilities(ctx context
 // ValidatePublishingTarget rechecks that the selected location still reports
 // local-post operability before any provider mutation begins.
 func (g *GoogleBusinessAdapter) ValidatePublishingTarget(ctx context.Context, accessToken, accountID string, settings map[string]interface{}) error {
-	location := firstNonEmptyString(settingString(settings, "location_id"), strings.TrimSpace(accountID))
+	location := textutil.FirstNonEmpty(settingString(settings, "location_id"), strings.TrimSpace(accountID))
 	if !googleBusinessLocationNamePattern.MatchString(location) {
 		return fmt.Errorf("google business publishing requires a selected location")
 	}
@@ -503,19 +510,6 @@ func (g *GoogleBusinessAdapter) ValidatePublishingTarget(ctx context.Context, ac
 		}
 	}
 	return fmt.Errorf("google business location is no longer operable for local posts")
-}
-
-// GoogleBusinessAnalyticsSupport declares the reporting boundary: location
-// analytics are useful and planned through the performance surface, but Google
-// offers no per-post insights for local posts, so content analytics stay
-// unsupported. Failed analytics empties must never be cached as measurements.
-func GoogleBusinessAnalyticsSupport() AnalyticsSupport {
-	return AnalyticsSupport{
-		Account:            false,
-		Content:            false,
-		AccountUnavailable: "googlebusiness_location_analytics_pending",
-		ContentUnavailable: "google_no_per_post_insights",
-	}
 }
 
 func (g *GoogleBusinessAdapter) UploadMedia(_ context.Context, _, _, _ string, _ io.Reader) (string, error) {
@@ -656,18 +650,6 @@ func pendingGoogleBusinessPostResult(postName string) (PublishResult, error) {
 		RetrySafety:       PublishRetryReconcileOnly,
 		ReconcileAfter:    googleBusinessReconcileDelay,
 	}, nil
-}
-
-// settleGoogleBusinessDisabledDestination settles pending reviews when the
-// destination can no longer operate local posts. Disabled destinations never
-// retry; the operator reconnects or duplicates the post elsewhere.
-func settleGoogleBusinessDisabledDestination(reference string) PublishResult {
-	return PublishResult{
-		SubmissionState:   PublishSubmissionRejected,
-		ProviderState:     "destination_disabled",
-		ProviderReference: reference,
-		RetrySafety:       PublishRetryNever,
-	}
 }
 
 func buildGoogleBusinessLocalPost(req *PublishRequest) (googleBusinessLocalPostRequest, error) {
@@ -834,6 +816,9 @@ func googleBusinessSchedulePayload(settings map[string]interface{}) (*googleBusi
 	if err != nil {
 		return nil, err
 	}
+	if endDate != nil && googleBusinessDateBefore(endDate, startDate) {
+		return nil, fmt.Errorf("google business event_end_date must be on or after event_start_date")
+	}
 	schedule.EndDate = endDate
 	endTime, err := googleBusinessTimeValue(settingString(settings, "event_end_time"), "event_end_time")
 	if err != nil {
@@ -841,6 +826,19 @@ func googleBusinessSchedulePayload(settings map[string]interface{}) (*googleBusi
 	}
 	schedule.EndTime = endTime
 	return schedule, nil
+}
+
+func googleBusinessDateBefore(a, b *googleBusinessDate) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if a.Year != b.Year {
+		return a.Year < b.Year
+	}
+	if a.Month != b.Month {
+		return a.Month < b.Month
+	}
+	return a.Day < b.Day
 }
 
 func googleBusinessDateValue(raw, field string) (*googleBusinessDate, error) {
@@ -900,7 +898,7 @@ func (g *GoogleBusinessAdapter) Publish(ctx context.Context, accessToken, accoun
 	if err != nil {
 		return PublishResult{}, err
 	}
-	location := firstNonEmptyString(settingString(req.Settings, "location_id"), strings.TrimSpace(accountID))
+	location := textutil.FirstNonEmpty(settingString(req.Settings, "location_id"), strings.TrimSpace(accountID))
 
 	prepared := PublishResult{ProviderState: "creating", RetrySafety: PublishRetryNever}
 	if err := req.BeginWrite(prepared); err != nil {
@@ -1043,27 +1041,4 @@ func (g *GoogleBusinessAdapter) ResolveContentURL(ctx context.Context, accessTok
 		return "", fmt.Errorf("google business post has no shareable URL yet")
 	}
 	return searchURL, nil
-}
-
-func validateGoogleBusinessMedia(media []MediaItem) []MediaValidationIssue {
-	if len(media) == 0 {
-		return nil
-	}
-	if len(media) > 1 {
-		return []MediaValidationIssue{{
-			Provider: providerGoogleBusiness,
-			Severity: severityError,
-			Message:  "Google Business posts support at most one photo.",
-		}}
-	}
-	mimeType := strings.ToLower(strings.TrimSpace(media[0].MimeType))
-	if mimeType != "image/jpeg" && mimeType != "image/png" {
-		return []MediaValidationIssue{{
-			Provider: providerGoogleBusiness,
-			MediaID:  media[0].ID,
-			Severity: severityError,
-			Message:  "Google Business posts support JPEG or PNG photos.",
-		}}
-	}
-	return nil
 }

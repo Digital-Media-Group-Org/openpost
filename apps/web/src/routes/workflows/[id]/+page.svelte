@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appBranding } from '#lib/app-branding.svelte.ts';
 	import { page } from '$app/state';
 	import { createQuery } from '@tanstack/svelte-query';
 	import {
@@ -6,14 +7,14 @@
 		workflowConnectionsQueryOptions,
 		workspaceAccountsQueryOptions
 	} from '@openpost/query-catalog';
-	import { workflowQueryAPI } from '$lib/query/workflows';
-	import { queryAPI } from '$lib/query/api';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import Editor from '$lib/workflows/editor.svelte';
-	import PageContainer from '$lib/components/page-container.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { m } from '$lib/paraglide/messages';
+	import { workflowQueryAPI } from '#lib/query/workflows.ts';
+	import { queryAPI } from '#lib/query/api.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import Editor from '#lib/workflows/editor.svelte';
+	import PageContainer from '#lib/components/page-container.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	const workspaceID = $derived(workspaceCtx.currentWorkspace?.id ?? '');
 	const workflowQuery = createQuery(() =>
 		workflowQueryOptions(workflowQueryAPI, workspaceID, page.params.id ?? '')
@@ -34,14 +35,14 @@
 	);
 </script>
 
-<svelte:head><title>{m.workflows_title()} · Gestión de RRSS</title></svelte:head>
+<svelte:head><title>{m.nav_automations()} · {appBranding.profile.display_name}</title></svelte:head>
 {#if workflowQuery.data && !loading}
 	{#key `${workspaceID}:${workflowQuery.data.id}`}<Editor
 			initial={workflowQuery.data}
 			accounts={accountsQuery.data ?? []}
 			connections={connectionsQuery.data ?? []}
 		/>{/key}
-{:else}<PageContainer title={m.workflows_title()} themeIconRole="repeat" loading={loading && !error}
+{:else}<PageContainer title={m.nav_automations()} themeIconRole="repeat" loading={loading && !error}
 		>{#if error}<InlineNotice tone="error" message={String(error)} />{/if}<Button
 			variant="outline"
 			href="/workflows">{m.workflows_back()}</Button

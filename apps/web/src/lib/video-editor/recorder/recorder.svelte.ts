@@ -9,7 +9,7 @@
  * Blob[] accumulation.
  */
 
-import { createLogger } from '../workspace-fs/logger';
+import { createLogger } from '@openpost/editor-shared/workspace';
 import {
 	estimateBytesPerMinute as estimateBytesPerMinutePure,
 	formatBytes as formatBytesPure,
@@ -36,7 +36,8 @@ import {
 	type ScratchSink
 } from './recorder-scratch';
 import { microphoneConstraints, startMicLevelMeter } from './mic-recorder';
-import { createRecordingStreams } from './recording-streams';
+import { createRecordingStreams, type RecorderKind } from './recording-streams';
+export type { RecorderKind };
 import {
 	deriveSystemAudioStatus,
 	detectRecordingCapabilities,
@@ -67,8 +68,6 @@ export interface ScreenCaptureTruth {
 	systemAudioActive: boolean;
 	systemAudioStatus: SystemAudioStatus;
 }
-
-export type RecorderKind = 'screen' | 'camera' | 'microphone';
 
 export interface RecorderSelection {
 	screen: boolean;
@@ -220,14 +219,6 @@ export function hasRecorderSupport(selection: RecorderSelection): boolean {
 	if (selection.screen || selection.camera) return Boolean(pickVideoMimeType());
 	if (selection.microphone) return Boolean(pickAudioMimeType());
 	return false;
-}
-
-export function getRecordingCapabilities(): RecordingCapabilities {
-	return detectRecordingCapabilities();
-}
-
-export function refreshRecordingCapabilities(recorder: ScreenCaptureRecorder): void {
-	recorder.capabilities = detectRecordingCapabilities();
 }
 
 interface InternalRecorder {
@@ -1181,15 +1172,6 @@ export class ScreenCaptureRecorder {
 		this.elapsedMs = 0;
 		this.resetCounters();
 		this.clearError();
-	}
-
-	async discardScratch(scratchId: string): Promise<void> {
-		await discardScratchById(scratchId);
-		this.lastArtifacts = this.lastArtifacts.filter((a) => a.scratchId !== scratchId);
-		if (this.lastArtifacts.length === 0) {
-			this.activeCaptureTruth = null;
-			this.captureTruth = null;
-		}
 	}
 
 	async discardArtifacts(artifacts: CaptureArtifact[]): Promise<void> {

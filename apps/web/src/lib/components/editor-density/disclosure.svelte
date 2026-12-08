@@ -4,9 +4,9 @@
 		Content as CollapsibleContent,
 		Root as CollapsibleRoot,
 		Trigger as CollapsibleTrigger
-	} from '$lib/components/ui/collapsible';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import { cn } from '$lib/utils';
+	} from '#lib/components/ui/collapsible/index.ts';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { cn } from '#lib/utils.ts';
 
 	let {
 		label,
@@ -37,17 +37,16 @@
 		class="flex min-h-[var(--editor-25,25px)] items-center gap-1 [@media(pointer:coarse)]:min-h-11"
 	>
 		<CollapsibleTrigger
-			class="flex min-w-0 flex-1 items-center gap-1.5 rounded-[var(--editor-radius,5px)] px-1 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(pointer:coarse)]:h-11"
+			class="flex min-w-0 flex-1 items-center gap-1.5 rounded-[var(--editor-radius,5px)] px-1 text-start focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(pointer:coarse)]:h-11"
 			aria-label={summary ? `${label}: ${summary}` : label}
 		>
 			<ThemeIcon
 				role="chevron-down"
 				class={cn('size-3 shrink-0 transition-transform', open && '-rotate-180')}
 			/>
-			<span class="truncate text-[11px] font-medium tracking-wide uppercase">{label}</span>
+			<span class="truncate text-xs font-medium">{label}</span>
 			{#if !open && summary}
-				<span
-					class="min-w-0 flex-1 truncate text-right font-mono text-[10px] text-muted-foreground tabular-nums"
+				<span class="min-w-0 flex-1 truncate text-end text-[11px] text-muted-foreground"
 					>{summary}</span
 				>
 			{/if}

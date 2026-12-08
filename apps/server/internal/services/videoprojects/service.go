@@ -10,7 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openpost/backend/internal/textutil"
+
 	"github.com/google/uuid"
+	"github.com/openpost/backend/internal/database"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/workspaceaccess"
 	"github.com/uptrace/bun"
@@ -395,7 +398,7 @@ func MarkAssetNeedsStorage(ctx context.Context, db *bun.DB, actor workspaceacces
 		now := time.Now().UTC()
 		if _, err := tx.NewUpdate().Model((*models.ProjectAsset)(nil)).
 			Set("status = ?", models.ProjectAssetStatusNeedsStorage).
-			Set("attention_reason = ?", firstNonEmpty(reason, "storage quota exceeded")).
+			Set("attention_reason = ?", textutil.FirstNonEmpty(reason, "storage quota exceeded")).
 			Set("updated_at = ?", now).
 			Where("id = ?", asset.ID).Exec(txCtx); err != nil {
 			return err
@@ -413,7 +416,7 @@ func MarkAssetNeedsStorageForMedia(ctx context.Context, db *bun.DB, workspaceID,
 		now := time.Now().UTC()
 		if _, err := tx.NewUpdate().Model((*models.ProjectAsset)(nil)).
 			Set("status = ?", models.ProjectAssetStatusNeedsStorage).
-			Set("attention_reason = ?", firstNonEmpty(reason, "storage quota exceeded")).
+			Set("attention_reason = ?", textutil.FirstNonEmpty(reason, "storage quota exceeded")).
 			Set("updated_at = ?", now).
 			Where("workspace_id = ? AND media_id = ?", workspaceID, mediaID).Exec(txCtx); err != nil {
 			return err
@@ -689,7 +692,7 @@ func (s *Service) Create(ctx context.Context, actor workspaceaccess.ActorFacts, 
 
 	now := s.now().UTC()
 	project := &models.VideoProject{
-		ID: firstNonEmpty(input.ID, uuid.NewString()), WorkspaceID: input.WorkspaceID, Name: input.Name,
+		ID: textutil.FirstNonEmpty(input.ID, uuid.NewString()), WorkspaceID: input.WorkspaceID, Name: input.Name,
 		HeadRevision: 1, DocumentJSON: string(document), SyncStatus: models.VideoProjectSyncSynced,
 		CreatedByUserID: actor.UserID, UpdatedByUserID: actor.UserID, CreatedAt: now, UpdatedAt: now,
 	}
@@ -766,20 +769,62 @@ func (s *Service) Get(ctx context.Context, actor workspaceaccess.ActorFacts, wor
 	return project, nil
 }
 
-func (s *Service) List(ctx context.Context, actor workspaceaccess.ActorFacts, workspaceID string, includeTrash bool) ([]models.VideoProject, error) {
+func (s *Service) projectListQuery(ctx context.Context, actor workspaceaccess.ActorFacts, workspaceID string, includeTrash bool) (*bun.SelectQuery, error) {
 	workspaceID = strings.TrimSpace(workspaceID)
 	if err := authorize(ctx, s.db, actor, workspaceID, workspaceaccess.LevelRead); err != nil {
 		return nil, err
 	}
-	projects := []models.VideoProject{}
-	query := s.db.NewSelect().Model(&projects).Where("workspace_id = ?", workspaceID)
+	query := s.db.NewSelect().Where("workspace_id = ?", workspaceID)
 	if !includeTrash {
 		query = query.Where("trashed_at IS NULL")
 	}
-	if err := query.OrderExpr("updated_at DESC, id ASC").Scan(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	return query.OrderExpr("updated_at DESC, id ASC"), nil
+}
+
+func (s *Service) List(ctx context.Context, actor workspaceaccess.ActorFacts, workspaceID string, includeTrash bool) ([]models.VideoProject, error) {
+	query, err := s.projectListQuery(ctx, actor, workspaceID, includeTrash)
+	if err != nil {
+		return nil, err
+	}
+	projects := []models.VideoProject{}
+	if err := query.Model(&projects).Scan(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("list video projects: %w", err)
 	}
 	return projects, nil
+}
+
+type ProjectSummary struct {
+	models.VideoProject
+	SchemaFamily string
+}
+
+func (s *Service) ListSummaries(ctx context.Context, actor workspaceaccess.ActorFacts, workspaceID string, includeTrash bool) ([]ProjectSummary, error) {
+	query, err := s.projectListQuery(ctx, actor, workspaceID, includeTrash)
+	if err != nil {
+		return nil, err
+	}
+	// Only the family crosses the database connection.
+	var rows []struct {
+		models.VideoProject
+		FamilyJSON string
+	}
+	err = query.Model((*models.VideoProject)(nil)).ExcludeColumn("document_json").
+		ColumnExpr("document_json -> 'schemaFamily' AS family_json").Scan(ctx, &rows)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("list video project summaries: %w", err)
+	}
+	summaries := make([]ProjectSummary, 0, len(rows))
+	for i := range rows {
+		summaries = append(summaries, ProjectSummary{VideoProject: rows[i].VideoProject, SchemaFamily: decodeDocumentFamily([]byte(rows[i].FamilyJSON))})
+	}
+	return summaries, nil
+}
+
+func decodeDocumentFamily(raw []byte) string {
+	var family string
+	// Missing, null and non-string families match legacy client classification.
+	_ = json.Unmarshal(raw, &family)
+	return family
 }
 
 func (s *Service) ApplyMutation(ctx context.Context, actor workspaceaccess.ActorFacts, input ApplyMutationInput) (*MutationResult, error) {
@@ -847,7 +892,7 @@ func (s *Service) createMutationConflict(ctx context.Context, tx bun.Tx, actor w
 	now := s.now().UTC()
 	conflict := &models.VideoProjectConflict{
 		ID: uuid.NewString(), ProjectID: project.ID,
-		Name:         fmt.Sprintf("Conflict from %s at revision %d", firstNonEmpty(input.DeviceID, "another device"), project.HeadRevision),
+		Name:         fmt.Sprintf("Conflict from %s at revision %d", textutil.FirstNonEmpty(input.DeviceID, "another device"), project.HeadRevision),
 		BaseRevision: input.BaseRevision, HeadRevision: project.HeadRevision, MutationID: input.MutationID,
 		DocumentJSON: string(branchDocument), OverlapTargetsJSON: mustMarshal(overlaps),
 		AuthorUserID: actor.UserID, DeviceID: input.DeviceID, CreatedAt: now,
@@ -1118,7 +1163,8 @@ func normalizeDocument(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, ErrInvalid
 	}
-	return normalized, nil
+	// jsonb cannot store NUL; Go encoding already replaced unpaired surrogates.
+	return database.StripJSONNUL(normalized), nil
 }
 
 func stripDeviceState(value any) {
@@ -1196,7 +1242,7 @@ func applyOperations(raw json.RawMessage, operations []MutationOperation) (json.
 	if err != nil || len(out) > MaxDocumentBytes {
 		return nil, ErrInvalid
 	}
-	return out, nil
+	return database.StripJSONNUL(out), nil
 }
 
 func applyJSONPointer(root any, pointer, kind string, value any) (any, error) {
@@ -1397,7 +1443,7 @@ func projectSyncState(ctx context.Context, db bun.IDB, projectID string) (string
 		case models.ProjectAssetStatusReady:
 		case models.ProjectAssetStatusNeedsStorage, models.ProjectAssetStatusFailed:
 			status = models.VideoProjectSyncNeedsAttention
-			attention = firstNonEmpty(asset.AttentionReason, "required project asset needs attention")
+			attention = textutil.FirstNonEmpty(asset.AttentionReason, "required project asset needs attention")
 			return status, attention, nil
 		case models.ProjectAssetStatusUploading:
 			status = models.VideoProjectSyncUploading
@@ -1437,13 +1483,4 @@ func authorize(ctx context.Context, db bun.IDB, actor workspaceaccess.ActorFacts
 func mustMarshal(value any) string {
 	raw, _ := json.Marshal(value)
 	return string(raw)
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if value = strings.TrimSpace(value); value != "" {
-			return value
-		}
-	}
-	return ""
 }

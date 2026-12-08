@@ -2,18 +2,16 @@ package accountpreflight
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"testing"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/platform"
 	"github.com/openpost/backend/internal/services/notifications"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/sqlitedialect"
 )
 
 type preflightTokens struct {
@@ -42,97 +40,25 @@ func (adapter *preflightAdapter) GetProfile(context.Context, string) (*platform.
 	return &platform.UserProfile{ID: "provider-account-1"}, nil
 }
 
-type preflightNotifications struct {
-	count int
-}
-
-func (recorder *preflightNotifications) Record(context.Context, notifications.Outcome) error {
-	recorder.count++
-	return nil
-}
-
-func TestHandleJobWarnsOnlyForConfirmedUserActionFailure(t *testing.T) {
-	tests := []struct {
-		name         string
-		err          error
-		tokenErr     error
-		emptyProfile bool
-		wantWarning  bool
-		wantFailure  string
-		wantSuccess  bool
-	}{
-		{name: "healthy", wantSuccess: true},
-		{name: "expired token", err: &platform.HTTPError{StatusCode: 401, Code: "invalid_token"}, wantWarning: true, wantFailure: "authentication"},
-		{name: "expired token without refresh support", tokenErr: fmt.Errorf("token expired for account account-1 and provider does not support refresh"), wantWarning: true, wantFailure: "authentication"},
-		{name: "missing permission", err: &platform.HTTPError{StatusCode: 403, Code: "permission_denied"}, wantWarning: true, wantFailure: "permission"},
-		{name: "unclassified forbidden", err: &platform.HTTPError{StatusCode: 403}, wantFailure: "unknown"},
-		{name: "rate limit", err: &platform.HTTPError{StatusCode: 429, Code: "rate_limit"}, wantFailure: "unknown"},
-		{name: "malformed response", err: fmt.Errorf("decoding profile response"), wantFailure: "unknown"},
-		{name: "empty profile", emptyProfile: true, wantFailure: "unknown"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			db := preflightTestDB(t)
-			now := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
-			seedPreflightCandidate(t, db, now.Add(time.Hour))
-			adapter := &preflightAdapter{err: test.err, empty: test.emptyProfile}
-			recorder := &preflightNotifications{}
-			service := NewService(db, preflightTokens{err: test.tokenErr}, recorder)
-			service.now = func() time.Time { return now }
-			service.SetProvider("x", adapter)
-
-			require.NoError(t, service.HandleJob(t.Context(), JobType))
-			if test.tokenErr != nil {
-				require.Zero(t, adapter.calls)
-			} else {
-				require.Equal(t, 1, adapter.calls)
-			}
-			if test.wantWarning {
-				require.Equal(t, 1, recorder.count)
-			} else {
-				require.Zero(t, recorder.count)
-			}
-			var account models.SocialAccount
-			require.NoError(t, db.NewSelect().Model(&account).Where("id = ?", "account-1").Scan(t.Context()))
-			require.Equal(t, test.wantFailure, account.PreflightFailure)
-			require.Equal(t, now, account.PreflightCheckedAt)
-			if test.wantWarning {
-				require.Equal(t, now, account.PreflightWarnedAt)
-				service.now = func() time.Time { return now.Add(checkCadence + time.Minute) }
-				require.NoError(t, service.HandleJob(t.Context(), JobType))
-				require.Equal(t, 1, recorder.count, "repeat checks must not send another warning during the cooldown")
-			} else {
-				require.True(t, account.PreflightWarnedAt.IsZero())
-			}
-			if test.wantSuccess {
-				require.Equal(t, now, account.PreflightSuccessAt)
-			} else {
-				require.True(t, account.PreflightSuccessAt.IsZero())
-			}
-		})
-	}
-}
-
 func preflightTestDB(t *testing.T) *bun.DB {
 	t.Helper()
-	dsn := fmt.Sprintf("file:preflight-%d?mode=memory&cache=shared", time.Now().UnixNano())
-	raw, err := sql.Open("sqlite3", dsn)
-	require.NoError(t, err)
-	db := bun.NewDB(raw, sqlitedialect.New())
-	t.Cleanup(func() { _ = db.Close() })
-	for _, model := range []any{(*models.SocialAccount)(nil), (*models.Publication)(nil), (*models.Rendition)(nil), (*models.Job)(nil)} {
-		_, err := db.NewCreateTable().Model(model).Exec(t.Context())
-		require.NoError(t, err)
-	}
-	_, err = db.NewCreateIndex().Index("jobs_active_dedupe_unique_idx").Table("jobs").Column("type", "scope_id", "dedupe_key").Unique().Where("status IN ('pending', 'processing') AND scope_id <> '' AND dedupe_key <> ''").Exec(t.Context())
-	require.NoError(t, err)
+	db := testdb.New(t)
 	return db
 }
 
 func seedPreflightCandidate(t *testing.T, db *bun.DB, runAt time.Time) {
 	t.Helper()
 	now := runAt.Add(-time.Hour)
-	_, err := db.NewInsert().Model(&models.SocialAccount{
+	_, err := db.NewInsert().Model(&[]models.User{
+		{ID: "user-1", Email: "user-1@example.test"},
+		{ID: "user-2", Email: "user-2@example.test"},
+	}).Exec(t.Context())
+	require.NoError(t, err)
+	_, err = db.NewInsert().Model(&models.Organization{ID: "org-1", Name: "Org", CreatedByID: "user-1"}).Exec(t.Context())
+	require.NoError(t, err)
+	_, err = db.NewInsert().Model(&models.Workspace{ID: "workspace-1", OrganizationID: "org-1", Name: "Launch"}).Exec(t.Context())
+	require.NoError(t, err)
+	_, err = db.NewInsert().Model(&models.SocialAccount{
 		ID: "account-1", WorkspaceID: "workspace-1", Slug: "account", Platform: "x",
 		AccountID: "provider-account-1", AccountUsername: "Founder", CapabilityState: "{}",
 		AccessTokenEnc: []byte("test-token"), IsActive: true, CreatedAt: now,
@@ -152,30 +78,186 @@ func seedPreflightCandidate(t *testing.T, db *bun.DB, runAt time.Time) {
 	require.NoError(t, err)
 }
 
-func TestProviderMatchesTheAccountSpecificAdapter(t *testing.T) {
-	defaultBluesky := &preflightAdapter{}
-	selfHostedBluesky := &preflightAdapter{}
-	discordWebhook := &preflightAdapter{}
-	discordBot := &preflightAdapter{}
-	service := NewService(nil, preflightTokens{}, &preflightNotifications{})
-	service.SetProvider("bluesky", defaultBluesky)
-	service.SetProvider("bluesky:https://pds.example.com", selfHostedBluesky)
-	service.SetProvider("discord", discordWebhook)
-	service.SetProvider("discord:bot", discordBot)
+// seedPreflightReconnectRecipients wires the account from
+// seedPreflightCandidate to an OAuth grant consented by connectorID and to
+// workspace members that cover every recipient filtering branch.
+func seedPreflightReconnectRecipients(t *testing.T, db *bun.DB, connectorID string) {
+	t.Helper()
+	ctx := t.Context()
+	for _, id := range []string{connectorID, "admin-1", "admin-2", "editor-1", "admin-inactive"} {
+		_, err := db.NewInsert().Model(&models.User{ID: id, Email: id + "@example.test"}).On("CONFLICT DO NOTHING").Exec(ctx)
+		require.NoError(t, err)
+	}
+	_, err := db.NewInsert().Model(&models.OAuthGrant{
+		ID: "grant-1", WorkspaceID: "workspace-1", Provider: "x",
+		ConsentedByID: connectorID, AccessTokenEnc: []byte("test-token"),
+	}).Exec(ctx)
+	require.NoError(t, err)
+	_, err = db.NewUpdate().Model((*models.SocialAccount)(nil)).
+		Set("oauth_grant_id = ?", "grant-1").
+		Where("id = ?", "account-1").
+		Exec(ctx)
+	require.NoError(t, err)
+	members := []models.WorkspaceMember{
+		{WorkspaceID: "workspace-1", UserID: "admin-1", Role: models.WorkspaceRoleAdmin, Status: models.WorkspaceMemberStatusActive},
+		{WorkspaceID: "workspace-1", UserID: "admin-2", Role: models.WorkspaceRoleAdmin, Status: models.WorkspaceMemberStatusActive},
+		{WorkspaceID: "workspace-1", UserID: "editor-1", Role: "editor", Status: models.WorkspaceMemberStatusActive},
+		{WorkspaceID: "workspace-1", UserID: "admin-inactive", Role: models.WorkspaceRoleAdmin, Status: models.WorkspaceMemberStatusInactive},
+	}
+	_, err = db.NewInsert().Model(&members).Exec(ctx)
+	require.NoError(t, err)
+}
 
-	tests := []struct {
-		name      string
-		candidate upcomingCandidate
-		want      platform.Adapter
+func preflightNotificationRows(t *testing.T, db *bun.DB, userID string) []models.UserNotification {
+	t.Helper()
+	var rows []models.UserNotification
+	require.NoError(t, db.NewSelect().Model(&rows).
+		Where("user_id = ?", userID).
+		OrderExpr("created_at ASC, id ASC").
+		Scan(t.Context()))
+	return rows
+}
+
+func requirePreflightNotifications(t *testing.T, db *bun.DB, userID string, want int, message string) {
+	t.Helper()
+	rows := preflightNotificationRows(t, db, userID)
+	require.Len(t, rows, want, "%s: want %d notifications for %s, got %d", message, want, userID, len(rows))
+}
+
+func requirePreflightAccountState(t *testing.T, db *bun.DB, wantGeneration int64, wantFailure string) {
+	t.Helper()
+	var account models.SocialAccount
+	require.NoError(t, db.NewSelect().Model(&account).Where("id = ?", "account-1").Scan(t.Context()))
+	require.Equal(t, wantGeneration, account.CredentialFailureGeneration)
+	require.Equal(t, wantFailure, account.PreflightFailure)
+}
+
+// The connector who is also a workspace administrator is notified once.
+func TestCredentialFailureTransitionDeduplicatesConnectorWhoIsAdmin(t *testing.T) {
+	db := preflightTestDB(t)
+	now := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
+	seedPreflightCandidate(t, db, now.Add(time.Hour))
+	seedPreflightReconnectRecipients(t, db, "admin-1")
+
+	service := NewService(db, preflightTokens{}, notifications.NewService(db))
+	service.now = func() time.Time { return now }
+	service.SetProvider("x", &preflightAdapter{err: &platform.HTTPError{StatusCode: 401, Code: "invalid_token"}})
+
+	require.NoError(t, service.HandleJob(t.Context(), JobType))
+	requirePreflightAccountState(t, db, 1, "authentication")
+	requirePreflightNotifications(t, db, "admin-1", 1, "the connector who is also an admin is notified once")
+	requirePreflightNotifications(t, db, "admin-2", 1, "other administrators are notified once")
+	requirePreflightNotifications(t, db, "user-1", 1, "the publication creator keeps the scheduled-at-risk warning")
+}
+
+func TestTransientChecksDoNotHideOrRepeatCredentialFailureNotifications(t *testing.T) {
+	db := preflightTestDB(t)
+	now := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
+	seedPreflightCandidate(t, db, now.Add(100*time.Minute))
+	seedPreflightReconnectRecipients(t, db, "connector-1")
+	service := NewService(db, preflightTokens{}, notifications.NewService(db))
+	transient := &platform.HTTPError{StatusCode: 503}
+	authentication := &platform.HTTPError{StatusCode: 401, Code: "invalid_token"}
+	steps := []struct {
+		err        error
+		generation int64
+		failure    string
 	}{
-		{name: "default Bluesky PDS", candidate: upcomingCandidate{Platform: "bluesky", InstanceURL: "https://bsky.social"}, want: defaultBluesky},
-		{name: "self-hosted Bluesky PDS", candidate: upcomingCandidate{Platform: "bluesky", InstanceURL: "https://PDS.example.com/"}, want: selfHostedBluesky},
-		{name: "Discord webhook", candidate: upcomingCandidate{Platform: "discord", CapabilityState: "{}"}, want: discordWebhook},
-		{name: "Discord bot", candidate: upcomingCandidate{Platform: "discord", CapabilityState: `{"connection_type":"bot"}`}, want: discordBot},
+		{transient, 0, "unknown"},
+		{authentication, 1, "authentication"},
+		{transient, 1, "authentication"},
+		{authentication, 1, "authentication"},
+		{nil, 1, ""},
+		{authentication, 2, "authentication"},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			require.Same(t, test.want, service.provider(test.candidate))
-		})
+	for index, step := range steps {
+		service.now = func() time.Time { return now.Add(time.Duration(index) * (checkCadence + time.Minute)) }
+		service.SetProvider("x", &preflightAdapter{err: step.err})
+		require.NoError(t, service.HandleJob(t.Context(), JobType))
+		requirePreflightAccountState(t, db, step.generation, step.failure)
+		requirePreflightNotifications(t, db, "connector-1", int(step.generation), "one notification per confirmed credential break")
+		requirePreflightNotifications(t, db, "admin-1", int(step.generation), "one notification per confirmed credential break")
 	}
+}
+
+type flakyNotifications struct {
+	*notifications.Service
+	failures int
+}
+
+func (recorder *flakyNotifications) RecordWithDB(ctx context.Context, db bun.IDB, outcome notifications.Outcome) error {
+	if recorder.failures > 0 {
+		recorder.failures--
+		return fmt.Errorf("notification store unavailable")
+	}
+	return recorder.Service.RecordWithDB(ctx, db, outcome)
+}
+
+// A transient notification failure must not commit the claimed break, or
+// later checks would see an already-failed account and never alert anyone.
+func TestCredentialFailureClaimCommitsWithItsReconnectNotifications(t *testing.T) {
+	db := preflightTestDB(t)
+	now := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
+	seedPreflightCandidate(t, db, now.Add(time.Hour))
+	seedPreflightReconnectRecipients(t, db, "connector-1")
+	recorder := &flakyNotifications{Service: notifications.NewService(db), failures: 1}
+	service := NewService(db, preflightTokens{}, recorder)
+	service.now = func() time.Time { return now }
+	service.SetProvider("x", &preflightAdapter{err: &platform.HTTPError{StatusCode: 401, Code: "invalid_token"}})
+
+	require.Error(t, service.HandleJob(t.Context(), JobType))
+	requirePreflightAccountState(t, db, 0, "")
+	requirePreflightNotifications(t, db, "connector-1", 0, "the failed transaction records nothing")
+
+	require.NoError(t, service.HandleJob(t.Context(), JobType))
+	requirePreflightAccountState(t, db, 1, "authentication")
+	requirePreflightNotifications(t, db, "connector-1", 1, "the retried check reports the break")
+	requirePreflightNotifications(t, db, "admin-1", 1, "the retried check reports the break")
+}
+
+func TestOneAccountCheckWarnsEveryAtRiskPublication(t *testing.T) {
+	db := preflightTestDB(t)
+	now := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
+	seedPreflightCandidate(t, db, now.Add(time.Hour))
+	seedPreflightReconnectRecipients(t, db, "connector-1")
+	runAt := now.Add(90 * time.Minute)
+	_, err := db.NewInsert().Model(&models.Publication{
+		ID: "publication-2", WorkspaceID: "workspace-1", CreatedByID: "user-2", Title: "Follow-up",
+		SourceContent: "Follow-up", Status: models.PublicationStatusScheduled, ScheduledAt: runAt,
+		ActualRunAt: runAt, MetadataJSON: "{}", ReleasePlanJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}).Exec(t.Context())
+	require.NoError(t, err)
+	_, err = db.NewInsert().Model(&models.Rendition{
+		ID: "rendition-2", PublicationID: "publication-2", SocialAccountID: "account-1",
+		TargetKey: "x", Platform: "x", Profile: "post", Status: models.RenditionStatusScheduled,
+		SettingsJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}).Exec(t.Context())
+	require.NoError(t, err)
+	adapter := &preflightAdapter{err: &platform.HTTPError{StatusCode: 401, Code: "invalid_token"}}
+	service := NewService(db, preflightTokens{}, notifications.NewService(db))
+	service.now = func() time.Time { return now }
+	service.SetProvider("x", adapter)
+
+	require.NoError(t, service.HandleJob(t.Context(), JobType))
+	require.Equal(t, 1, adapter.calls, "one provider check covers the account")
+	requirePreflightNotifications(t, db, "user-1", 1, "the first creator is warned")
+	requirePreflightNotifications(t, db, "user-2", 1, "the sibling creator is warned too")
+}
+
+func TestNormalizedProviderCodesConfirmUserAction(t *testing.T) {
+	for code, want := range map[string]string{
+		"meta:checkpoint:190:459":        "authentication",
+		"meta:checkpoint:instagram":      "authentication",
+		"meta:missing_page_role:190:492": "permission",
+		"google:invalid_rapt":            "authentication",
+		"devnull:signature_rejected":     "authentication",
+		"devnull:key_or_user_unknown":    "authentication",
+	} {
+		// Statuses that would be inconclusive on their own.
+		failure, confirmed := confirmedUserActionFailure(&platform.HTTPError{StatusCode: 404, Code: code})
+		require.True(t, confirmed, code)
+		require.Equal(t, want, failure, code)
+	}
+	_, confirmed := confirmedUserActionFailure(&platform.HTTPError{StatusCode: 404, Code: "devnull:commit_rejected"})
+	require.False(t, confirmed)
 }

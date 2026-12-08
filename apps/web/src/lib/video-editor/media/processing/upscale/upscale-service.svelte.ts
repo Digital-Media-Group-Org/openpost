@@ -1,12 +1,13 @@
-import { createLogger } from '../../../workspace-fs/logger';
+import { abortError } from '#lib/errors.ts';
+import { createLogger } from '@openpost/editor-shared/workspace';
 import { localAiRuntimeRegistry } from '../../../local-ai/runtime-registry';
 import { importGeneratedVideo, rollbackNewGeneratedMedia } from '../../import.svelte';
 import { mediaTaskId, mediaTasks } from '../../media-tasks.svelte';
 import { resolveMediaBlob } from '../../resolve-media-blob';
-import type { MediaMetadata, ProjectAssetImporter } from '../../types';
+import type { MediaMetadata, ProjectAssetImporter } from '@openpost/editor-shared/media';
 import { mediaPool } from '../../pool.svelte';
 import { gpuMediaJobScheduler } from '../gpu-media-job-scheduler';
-import { abortable } from '$lib/abortable';
+import { abortable } from '#lib/abortable.ts';
 import type { UpscaleWorkerRequest, UpscaleWorkerResponse } from '../workers/upscale-worker';
 import {
 	UPSCALED_MEDIA_TAG,
@@ -15,7 +16,6 @@ import {
 	type UpscaleStage
 } from './constants';
 import { canUpscale } from './upscale-size';
-import type { UpscaleVariant } from './upscale-variant';
 
 const logger = createLogger('UpscaleService');
 const PROGRESS_EMIT_INTERVAL_MS = 150;
@@ -25,7 +25,6 @@ interface UpscaleJob {
 	jobId: string;
 	media: MediaMetadata;
 	projectId: string;
-	variant: UpscaleVariant;
 	importAsset?: ProjectAssetImporter;
 	taskId: string;
 	taskRevision: number;
@@ -61,10 +60,6 @@ async function removeTmpFile(jobId: string): Promise<void> {
 	}
 }
 
-function abortError(): DOMException {
-	return new DOMException('Video upscaling was cancelled.', 'AbortError');
-}
-
 export interface UpscaleServiceDependencies {
 	createWorker: () => Worker;
 	resolveSource: (media: MediaMetadata) => Promise<Blob>;
@@ -79,7 +74,9 @@ export interface UpscaleServiceDependencies {
 
 const DEFAULT_DEPENDENCIES: UpscaleServiceDependencies = {
 	createWorker: () =>
-		new Worker(new URL('../workers/upscale-worker.ts', import.meta.url), { type: 'module' }),
+		new Worker(new URL('../workers/upscale-worker.ts', import.meta.url), {
+			type: 'module'
+		}),
 	resolveSource: resolveMediaBlob,
 	importVideo: importGeneratedVideo,
 	rollbackImport: rollbackNewGeneratedMedia,
@@ -107,7 +104,6 @@ export class UpscaleService {
 	generate(
 		media: MediaMetadata,
 		projectId: string,
-		variant: UpscaleVariant,
 		importAsset?: ProjectAssetImporter
 	): Promise<MediaMetadata> {
 		if (!this.canUpscaleMedia(media)) {
@@ -126,7 +122,6 @@ export class UpscaleService {
 				jobId,
 				media,
 				projectId,
-				variant,
 				importAsset,
 				taskId,
 				taskRevision: 0,
@@ -160,7 +155,7 @@ export class UpscaleService {
 		const queuedIndex = this.pendingJobs.findIndex((candidate) => candidate.jobId === job.jobId);
 		if (queuedIndex >= 0) {
 			this.pendingJobs.splice(queuedIndex, 1);
-			this.settle(job, abortError());
+			this.settle(job, abortError('Video upscaling was cancelled.'));
 			return;
 		}
 		if (this.activeJob?.jobId === job.jobId && job.dispatched) {
@@ -185,7 +180,8 @@ export class UpscaleService {
 		this.worker = null;
 		if (!active) return;
 		active.releaseGpu?.();
-		if (this.jobsByMediaId.has(active.media.id)) this.settle(active, abortError());
+		if (this.jobsByMediaId.has(active.media.id))
+			this.settle(active, abortError('Video upscaling was cancelled.'));
 		void this.dependencies.removeScratch(active.jobId);
 		void this.drain();
 	}
@@ -264,16 +260,15 @@ export class UpscaleService {
 			const source = await abortable(
 				this.dependencies.resolveSource(job.media),
 				job.controller.signal,
-				abortError
+				() => abortError('Video upscaling was cancelled.')
 			);
-			if (job.cancelled) throw abortError();
+			if (job.cancelled) throw abortError('Video upscaling was cancelled.');
 			job.dispatched = true;
 			this.post({
 				type: 'upscale',
 				jobId: job.jobId,
 				source,
-				sourceFps: job.media.fps || 30,
-				variant: job.variant
+				sourceFps: job.media.fps || 30
 			});
 		} catch (error) {
 			this.activeJob = null;
@@ -297,14 +292,14 @@ export class UpscaleService {
 		job.releaseGpu?.();
 		try {
 			if (job.cancelled || message.type === 'cancelled') {
-				this.settle(job, abortError());
+				this.settle(job, abortError('Video upscaling was cancelled.'));
 			} else if (message.type === 'error') {
 				this.settle(job, new Error(message.error));
 			} else {
 				this.emitProgress(job, 1, 'rendering', 0);
 				const rendered = await this.dependencies.readScratch(job.jobId);
 				if (!rendered?.size) throw new Error('Upscale render produced no file.');
-				if (job.cancelled) throw abortError();
+				if (job.cancelled) throw abortError('Video upscaling was cancelled.');
 				const file = new File(
 					[rendered],
 					upscaledFileName(job.media.fileName, message.result.width, message.result.height),
@@ -313,17 +308,17 @@ export class UpscaleService {
 				const imported = job.importAsset
 					? await job.importAsset(file, {
 							projectId: job.projectId,
-							tags: ['video', UPSCALED_MEDIA_TAG, `upscale-${job.variant}`]
+							tags: ['video', UPSCALED_MEDIA_TAG]
 						})
 					: await this.dependencies.importVideo(file, {
 							projectId: job.projectId,
-							tags: [UPSCALED_MEDIA_TAG, `upscale-${job.variant}`]
+							tags: [UPSCALED_MEDIA_TAG]
 						});
 				if (!imported) throw new Error('The upscaled video import was cancelled.');
 				if (job.cancelled) {
 					if (job.importAsset) mediaPool.remove(imported.id);
 					else await this.dependencies.rollbackImport(job.projectId, imported.id);
-					throw abortError();
+					throw abortError('Video upscaling was cancelled.');
 				}
 				this.settle(job, imported);
 			}

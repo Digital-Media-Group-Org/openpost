@@ -4,8 +4,8 @@ import type {
 	MotionLayerKeyframe,
 	MotionLayerTrack,
 	TransformAnimatableProperty
-} from '$lib/video-editor/project/types';
-import { TRANSFORM_ANIMATABLE_PROPERTIES } from '$lib/video-editor/project/types';
+} from '#lib/video-editor/project/types.ts';
+import { TRANSFORM_ANIMATABLE_PROPERTIES } from '#lib/video-editor/project/types.ts';
 import type { ResolvedMotionTransform } from './motion-presets';
 
 const TRANSFORM_PROPERTIES = new Set(TRANSFORM_ANIMATABLE_PROPERTIES);
@@ -18,8 +18,8 @@ export interface MotionLayerPayload {
 	property: TransformAnimatableProperty;
 	frame: number;
 	value: number;
-	easing: import('$lib/video-editor/project/types').EasingType;
-	easingConfig?: import('$lib/video-editor/project/types').EasingConfig;
+	easing: import('#lib/video-editor/project/types.ts').EasingType;
+	easingConfig?: import('#lib/video-editor/project/types.ts').EasingConfig;
 }
 
 function blendForProperty(property: TransformAnimatableProperty): MotionLayerBlendMode {
@@ -119,7 +119,7 @@ export function getActiveMotionLayerChannels(
 	return [...channels];
 }
 
-import { applyEasing, applyEasingConfig } from './easing';
+import { evaluateEasing } from './easing';
 
 function interpolateLayerValue(
 	keyframes: readonly MotionLayerKeyframe[],
@@ -138,9 +138,7 @@ function interpolateLayerValue(
 		const span = right.frame - left.frame;
 		if (span <= 0) return right.value;
 		const progress = (frame - left.frame) / span;
-		const eased = left.easingConfig
-			? applyEasingConfig(progress, left.easingConfig)
-			: applyEasing(progress, left.easing);
+		const eased = evaluateEasing(progress, left.easing, left.easingConfig);
 		return left.value + eased * (right.value - left.value);
 	}
 	return keyframes[last].value;

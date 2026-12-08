@@ -1,5 +1,5 @@
-import { m } from '$lib/paraglide/messages';
-import { getLocale, type Locale } from '$lib/paraglide/runtime';
+import { m } from '#lib/paraglide/messages.js';
+import { getLocale, type Locale } from '#lib/paraglide/runtime.js';
 import { ThemeEditorValidationError } from './theme-editor-model';
 
 type LabelMessage = (inputs?: Record<string, never>, options?: { locale?: Locale }) => string;
@@ -181,17 +181,6 @@ const iconPackMessages = {
 	tabler: m.theme_icon_pack_tabler
 } satisfies Record<string, LabelMessage>;
 
-const builtInDescriptionMessages = {
-	workshop: m.theme_builtin_workshop_description,
-	studio: m.theme_builtin_studio_description,
-	notebook: m.theme_builtin_notebook_description,
-	playroom: m.theme_builtin_playroom_description,
-	'cloud-garden': m.theme_builtin_cloud_garden_description,
-	'study-hall': m.theme_builtin_study_hall_description,
-	corkboard: m.theme_builtin_corkboard_description,
-	midnight: m.theme_builtin_midnight_description
-} satisfies Record<string, LabelMessage>;
-
 function labelFor(labels: Record<string, LabelMessage>, value: string, locale: Locale): string {
 	const message = labels[value];
 	return message ? message({}, { locale }) : value;
@@ -208,10 +197,6 @@ export function themeEditorValueLabel(value: string, locale: Locale = getLocale(
 
 export function themeEditorIconPackLabel(value: string, locale: Locale = getLocale()): string {
 	return labelFor(iconPackMessages, value, locale);
-}
-
-export function themeBuiltInDescription(id: string, locale: Locale = getLocale()): string {
-	return labelFor(builtInDescriptionMessages, id, locale);
 }
 
 export function themeSchemeLabel(scheme: string, locale: Locale = getLocale()): string {
@@ -241,10 +226,6 @@ export function parseThemeEditorValidationMessage(
 			);
 		case 'scheme_not_shared':
 			return m.theme_validation_scheme_not_shared({ scheme: scheme() }, options);
-		case 'theme_id':
-			return m.theme_validation_theme_id({}, options);
-		case 'theme_name':
-			return m.theme_validation_theme_name({}, options);
 		case 'manifest_size':
 			return m.theme_validation_manifest_size({}, options);
 		case 'invalid_json':

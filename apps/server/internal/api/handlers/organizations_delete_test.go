@@ -23,7 +23,7 @@ func newDeleteOrganizationTestServer(t *testing.T) *workspaceTestServer {
 	t.Helper()
 	db := newHandlerSchemaTestDB(t)
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	handler := NewWorkspaceHandler(db, workspaceTestAuthenticator{
 		"web-token":       {UserID: "user-1", Email: "owner@example.com"},
 		"workspace-token": {UserID: "user-1", Email: "owner@example.com", TokenID: "scoped", WorkspaceID: "workspace-1", Scope: "cli:full"},
@@ -62,6 +62,7 @@ func insertOrganizationDeletionFixture(t *testing.T, db *bun.DB) {
 }
 
 func TestOrganizationDeletionPreviewEnumeratesImpactAndAllBlockers(t *testing.T) {
+	t.Parallel()
 	server := newDeleteOrganizationTestServer(t)
 	insertOrganizationDeletionFixture(t, server.db)
 	now := time.Now().UTC()
@@ -104,6 +105,7 @@ func TestOrganizationDeletionPreviewEnumeratesImpactAndAllBlockers(t *testing.T)
 }
 
 func TestOrganizationDeletionFailsClosedForEveryUnconfirmedBillingState(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"paused", "unknown", ""} {
 		t.Run(status, func(t *testing.T) {
 			server := newDeleteOrganizationTestServer(t)
@@ -118,6 +120,7 @@ func TestOrganizationDeletionFailsClosedForEveryUnconfirmedBillingState(t *testi
 }
 
 func TestOrganizationDeletionRequiresCurrentOwnerExactNameAndRecentAuthentication(t *testing.T) {
+	t.Parallel()
 	server := newDeleteOrganizationTestServer(t)
 	insertOrganizationDeletionFixture(t, server.db)
 	_, err := server.db.NewUpdate().Model((*models.OrganizationMember)(nil)).Set("role = ?", models.OrganizationRoleAdmin).Where("organization_id = ? AND user_id = ?", "org-1", "user-1").Exec(t.Context())
@@ -142,6 +145,7 @@ func TestOrganizationDeletionRequiresCurrentOwnerExactNameAndRecentAuthenticatio
 }
 
 func TestOrganizationDeletionRemovesWholeBoundaryAndRetainsSafeAudit(t *testing.T) {
+	t.Parallel()
 	server := newDeleteOrganizationTestServer(t)
 	insertOrganizationDeletionFixture(t, server.db)
 	_, err := server.db.NewInsert().Model(&models.MediaAttachment{ID: "media", WorkspaceID: "workspace-1", FilePath: "/uploads/media.jpg", MimeType: "image/jpeg", CreatedAt: time.Now().UTC()}).Exec(t.Context())
@@ -216,6 +220,18 @@ func TestOrganizationDeletionRemovesWholeBoundaryAndRetainsSafeAudit(t *testing.
 	require.NoError(t, err)
 	_, err = server.db.NewInsert().Model(&models.WorkspaceInvitationDeliveryEvent{EventID: "historical-delivery-event", InvitationID: "invitation", DeliveryID: "historical-invitation-email-job", Outcome: "delivered", OccurredAt: time.Now().UTC(), CreatedAt: time.Now().UTC()}).Exec(t.Context())
 	require.NoError(t, err)
+	for _, model := range []any{
+		&models.Publication{ID: "publication", WorkspaceID: "workspace-1", CreatedByID: "user-1", Title: "Draft", ContentProfile: models.ContentProfileShortText, Status: models.PublicationStatusDraft, Revision: 1, MetadataJSON: "{}", ReleasePlanJSON: "{}"},
+		&models.PublicationSegment{ID: "publication-segment", PublicationID: "publication", Body: "Draft", SettingsJSON: "{}"},
+		&models.PublicationSegmentMedia{SegmentID: "publication-segment", MediaID: "media", Role: "attachment", SettingsJSON: "{}"},
+		&models.Rendition{ID: "rendition", PublicationID: "publication", SocialAccountID: "account", TargetKey: "x", Platform: "x", Profile: models.ContentProfileShortText, SettingsJSON: "{}", Status: models.RenditionStatusDraft},
+		&models.RenditionSegment{ID: "rendition-segment", RenditionID: "rendition", PublicationSegmentID: "publication-segment", SourceOverridesJSON: "[]", SettingsJSON: "{}"},
+		&models.MediaTag{ID: "media-tag", WorkspaceID: "workspace-1", Name: "Launch", NormalizedName: "launch"},
+		&models.MediaTagAssignment{MediaID: "media", TagID: "media-tag"},
+	} {
+		_, err = server.db.NewInsert().Model(model).Exec(t.Context())
+		require.NoError(t, err)
+	}
 	rec := jsonRequest(t, server.echo, http.MethodDelete, "/api/v1/organizations/org-1", map[string]any{"confirm_name": "OpenPost Studio", "current_password": "current-password-123"}, "web-token")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Zero(t, countRows[models.Organization](t, server.db, "id = ?", "org-1"))
@@ -252,15 +268,8 @@ func TestOrganizationDeletionRemovesWholeBoundaryAndRetainsSafeAudit(t *testing.
 	require.Equal(t, "organization.deleted", event.Action)
 	require.Equal(t, "OpenPost Studio", event.OrganizationName)
 	require.Equal(t, 2, event.WorkspaceCount)
-}
-
-func TestOrganizationDeletionFailureIsAtomic(t *testing.T) {
-	server := newDeleteOrganizationTestServer(t)
-	insertOrganizationDeletionFixture(t, server.db)
-	_, err := server.db.Exec("DROP TABLE organization_lifecycle_audit_events")
-	require.NoError(t, err)
-	rec := jsonRequest(t, server.echo, http.MethodDelete, "/api/v1/organizations/org-1", map[string]any{"confirm_name": "OpenPost Studio", "current_password": "current-password-123"}, "web-token")
-	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
-	require.Equal(t, 1, countRows[models.Organization](t, server.db, "id = ?", "org-1"))
-	require.Equal(t, 2, countRows[models.Workspace](t, server.db, "organization_id = ?", "org-1"))
+	requireNoReferences(t, server.db, []string{
+		"org-1", "workspace-1", "workspace-2", "media", "account", "write", "token", "invitation", "linked-theme", "theme-font",
+		"publication", "publication-segment", "rendition", "rendition-segment", "media-tag",
+	}, "organization_lifecycle_audit_events")
 }

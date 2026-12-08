@@ -1,5 +1,5 @@
-import { readJson, writeJsonAtomic } from '../workspace-fs/fs-primitives';
-import { projectRenderQueuePath } from '../workspace-fs/paths';
+import { readJson, writeJsonAtomic } from '@openpost/editor-shared/workspace';
+import { projectRenderQueuePath } from '@openpost/editor-shared/workspace';
 import { exportStorageRoot } from '../workspace-fs/export-storage';
 import type { RenderQueueJob, RenderQueueSnapshot } from './render-queue-store';
 
@@ -35,6 +35,7 @@ export function renderQueuePersistenceSignature(
 			savedPath: job.savedPath,
 			outputLabel: job.outputLabel,
 			fileSize: job.fileSize,
+			mediaId: job.mediaId,
 			error: job.error,
 			startedAt: job.startedAt,
 			finishedAt: job.finishedAt

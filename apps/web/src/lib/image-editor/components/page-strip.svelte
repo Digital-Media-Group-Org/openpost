@@ -2,15 +2,19 @@
 	import { tick } from 'svelte';
 	import { flip } from 'svelte/animate';
 	import { prefersReducedMotion } from 'svelte/motion';
+	import { mergeProps } from 'bits-ui';
 	import { useImageEditor } from '../editor.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import { Input } from '$lib/components/ui/input';
-	import { ThemeIcon } from '$lib/themes/icons';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as ContextMenu from '#lib/components/ui/context-menu/index.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import IconTooltip from './icon-tooltip.svelte';
 	import TemplatePreview from './template-preview.svelte';
 	import ImageEditorResizeDialog from './image-editor-resize-dialog.svelte';
 	import { imageEditorPageDimensions } from '../page-dimensions';
-	import { m } from '$lib/paraglide/messages';
+	import { m } from '#lib/paraglide/messages.js';
 	import type { SelectionPoint } from '../selection';
 	import type { ImageEditorPage } from '../types';
 	import { containsExternalImageDrag, externalFiles } from '../media-drag';
@@ -258,114 +262,216 @@
 			{@const gridDocument = editor.document}
 			{#each displayPages as page, index (page.id)}
 				{@const pageSize = imageEditorPageDimensions(gridDocument, page)}
-				<button
-					animate:flip={{ duration: prefersReducedMotion.current ? 0 : 200 }}
-					class:page-grabbed={keyboardDraggingID === page.id}
-					class:page-insertion={insertionPageID === page.id}
-					onblur={(event) => {
-						if (event.relatedTarget && keyboardDraggingID === page.id) cancelReorder();
-					}}
-					data-page-id={page.id}
-					aria-describedby={hintID}
-					type="button"
-					draggable={editor.canEdit}
-					class="flex h-[72px] w-24 shrink-0 flex-col overflow-hidden rounded-md border bg-card text-left {page.id ===
-					editor.activePageID
-						? 'ring-2 ring-primary'
-						: ''} {externalDropPageID === page.id ? 'bg-primary/10 ring-2 ring-primary' : ''}"
-					onclick={() => selectPage(page)}
-					ondragstart={(event) => beginPageDrag(event, page)}
-					ondragend={endPageDrag}
-					ondragover={(event) => handlePageDragOver(event, page.id)}
-					ondragleave={() => (externalDropPageID = '')}
-					ondrop={(event) => handlePageDrop(event, page.id, index)}
-					onkeydown={(event) => reorderPageFromKeyboard(event, page.id, index)}
-					data-external-drop={externalDropPageID === page.id ? 'active' : undefined}
-					aria-label={`${m.image_editor_page_label({
-						number: index + 1,
-						name: displayPageName(page.name, index)
-					})}, ${pageSize.width} × ${pageSize.height} px`}
-					aria-current={page.id === editor.activePageID ? 'page' : undefined}
-					aria-keyshortcuts="Space Enter ArrowLeft ArrowRight Alt+ArrowLeft Alt+ArrowRight Escape"
-					title={m.interaction_reorder_hint()}
-				>
-					<span class="min-h-0 flex-1 overflow-hidden">
-						<TemplatePreview
-							document={gridDocument}
-							{page}
-							compact
-							cached
-							deferUpdates={editor.colorPreviewActive}
-							dimensionKey={`${pageSize.width}:${pageSize.height}`}
-							label={displayPageName(page.name, index)}
-						/>
-					</span>
-					<span
-						class="w-full border-t px-1.5 py-0.5 text-[10px] leading-3"
-						title={`${pageSize.width} × ${pageSize.height} px`}
-					>
-						<span class="block truncate">{index + 1}. {displayPageName(page.name, index)}</span>
-						<span class="block text-muted-foreground tabular-nums"
-							>{pageSize.width}×{pageSize.height}</span
-						>
-					</span>
-				</button>
+				{@const pageTitle = displayPageName(page.name, index)}
+				<div class="shrink-0" animate:flip={{ duration: prefersReducedMotion.current ? 0 : 200 }}>
+					<ContextMenu.Root>
+						<ContextMenu.Trigger>
+							{#snippet child({ props: ctxProps })}
+								<Tip
+									label={`${index + 1}. ${pageTitle}`}
+									hint={`${pageSize.width} × ${pageSize.height} px`}
+									side="top"
+								>
+									{#snippet trigger(tipProps)}
+										<button
+											{...mergeProps(ctxProps, tipProps, {
+												onclick: () => selectPage(page),
+												oncontextmenu: () => selectPage(page),
+												onblur: (event: FocusEvent) => {
+													if (event.relatedTarget && keyboardDraggingID === page.id)
+														cancelReorder();
+												}
+											})}
+											class:page-grabbed={keyboardDraggingID === page.id}
+											class:page-insertion={insertionPageID === page.id}
+											data-page-id={page.id}
+											aria-describedby={hintID}
+											type="button"
+											draggable={editor.canEdit}
+											class="flex h-16 w-24 shrink-0 flex-col overflow-hidden rounded-md border bg-card text-start sm:h-20 sm:w-28 {page.id ===
+											editor.activePageID
+												? 'ring-2 ring-primary'
+												: ''} {externalDropPageID === page.id
+												? 'bg-primary/10 ring-2 ring-primary'
+												: ''}"
+											ondragstart={(event) => beginPageDrag(event, page)}
+											ondragend={endPageDrag}
+											ondragover={(event) => handlePageDragOver(event, page.id)}
+											ondragleave={() => (externalDropPageID = '')}
+											ondrop={(event) => handlePageDrop(event, page.id, index)}
+											onkeydown={(event) => reorderPageFromKeyboard(event, page.id, index)}
+											data-external-drop={externalDropPageID === page.id ? 'active' : undefined}
+											aria-label={`${m.image_editor_page_label({
+												number: index + 1,
+												name: pageTitle
+											})}, ${pageSize.width} × ${pageSize.height} px`}
+											aria-current={page.id === editor.activePageID ? 'page' : undefined}
+											aria-keyshortcuts="Space Enter ArrowLeft ArrowRight Alt+ArrowLeft Alt+ArrowRight Escape"
+										>
+											<span class="page-thumb min-h-0 flex-1 overflow-hidden">
+												<TemplatePreview
+													document={gridDocument}
+													{page}
+													compact
+													cached
+													retainKey={page.id}
+													deferUpdates={editor.colorPreviewActive}
+													dimensionKey={`${pageSize.width}:${pageSize.height}`}
+													label={pageTitle}
+												/>
+											</span>
+											<span
+												class="flex w-full shrink-0 items-center gap-1 border-t px-1.5 py-0.5 text-[11px] leading-3.5"
+											>
+												<span class="shrink-0 font-medium text-muted-foreground tabular-nums"
+													>{index + 1}</span
+												>
+												<span class="min-w-0 flex-1 truncate">{pageTitle}</span>
+											</span>
+										</button>
+									{/snippet}
+								</Tip>
+							{/snippet}
+						</ContextMenu.Trigger>
+						<ContextMenu.Content class="w-44">
+							<ContextMenu.Item
+								disabled={!editor.canEdit}
+								onSelect={() => {
+									selectPage(page);
+									editor.duplicatePage();
+								}}
+							>
+								{m.image_editor_duplicate_page()}
+							</ContextMenu.Item>
+							<ContextMenu.Item
+								disabled={!editor.canEdit}
+								onSelect={() => {
+									selectPage(page);
+									beginRenamePage();
+								}}
+							>
+								{m.image_editor_rename_page()}
+							</ContextMenu.Item>
+							<ContextMenu.Item
+								disabled={!editor.canEdit}
+								onSelect={() => {
+									selectPage(page);
+									resizePageOpen = true;
+								}}
+							>
+								{m.image_editor_resize_page()}
+							</ContextMenu.Item>
+							<ContextMenu.Separator />
+							<ContextMenu.Item
+								disabled={!editor.canEdit || index === 0}
+								onSelect={() => editor.reorderPage(page.id, index - 1)}
+							>
+								{m.video_editor_bento_move_earlier({ name: pageTitle })}
+							</ContextMenu.Item>
+							<ContextMenu.Item
+								disabled={!editor.canEdit || index >= displayPages.length - 1}
+								onSelect={() => editor.reorderPage(page.id, index + 1)}
+							>
+								{m.video_editor_bento_move_later({ name: pageTitle })}
+							</ContextMenu.Item>
+							<ContextMenu.Separator />
+							<ContextMenu.Item
+								variant="destructive"
+								disabled={!editor.canEdit || displayPages.length <= 1}
+								onSelect={() => {
+									selectPage(page);
+									editor.deletePage();
+								}}
+							>
+								{m.image_editor_delete_page()}
+							</ContextMenu.Item>
+						</ContextMenu.Content>
+					</ContextMenu.Root>
+				</div>
 			{/each}
 		{/if}
 	{/snippet}
 	{#snippet pageActionButtons(buttonClass: string)}
-		<Button
-			variant="ghost"
-			size="icon-xs"
-			class={buttonClass}
-			onclick={() => editor.addPage()}
-			disabled={!editor.canEdit}
-		>
-			<ThemeIcon role="add" />
-			<span class="sr-only">{m.image_editor_add_page()}</span>
-		</Button>
-		<Button
-			variant="ghost"
-			size="icon-xs"
-			class={buttonClass}
-			onclick={() => editor.duplicatePage()}
-			disabled={!editor.canEdit}
-		>
-			<ThemeIcon role="copy" />
-			<span class="sr-only">{m.image_editor_duplicate_page()}</span>
-		</Button>
-		<Button
-			variant="ghost"
-			size="icon-xs"
-			class={buttonClass}
-			onclick={() => (resizePageOpen = true)}
-			disabled={!editor.canEdit}
-		>
-			<ThemeIcon role="edit" />
-			<span class="sr-only">{m.image_editor_resize_page()}</span>
-		</Button>
-		<Button
-			variant="ghost"
-			size="icon-xs"
-			class={buttonClass}
-			onclick={() => editor.deletePage()}
-			disabled={!editor.canEdit || (editor.document?.pages.length ?? 0) <= 1}
-		>
-			<ThemeIcon role="delete" />
-			<span class="sr-only">{m.image_editor_delete_page()}</span>
-		</Button>
+		<IconTooltip label={m.image_editor_add_page()}>
+			{#snippet trigger(props)}
+				<Button
+					{...props}
+					variant="ghost"
+					size="icon-xs"
+					class={buttonClass}
+					onclick={() => editor.addPage()}
+					disabled={!editor.canEdit}
+					aria-label={m.image_editor_add_page()}
+				>
+					<ThemeIcon role="add" />
+				</Button>
+			{/snippet}
+		</IconTooltip>
+		<IconTooltip label={m.image_editor_duplicate_page()}>
+			{#snippet trigger(props)}
+				<Button
+					{...props}
+					variant="ghost"
+					size="icon-xs"
+					class={buttonClass}
+					onclick={() => editor.duplicatePage()}
+					disabled={!editor.canEdit}
+					aria-label={m.image_editor_duplicate_page()}
+				>
+					<ThemeIcon role="copy" />
+				</Button>
+			{/snippet}
+		</IconTooltip>
+		<IconTooltip label={m.image_editor_resize_page()}>
+			{#snippet trigger(props)}
+				<Button
+					{...props}
+					variant="ghost"
+					size="icon-xs"
+					class={buttonClass}
+					onclick={() => (resizePageOpen = true)}
+					disabled={!editor.canEdit}
+					aria-label={m.image_editor_resize_page()}
+				>
+					<ProtectedIcon icon="editor-crop" />
+				</Button>
+			{/snippet}
+		</IconTooltip>
+		<IconTooltip label={m.image_editor_delete_page()}>
+			{#snippet trigger(props)}
+				<Button
+					{...props}
+					variant="ghost"
+					size="icon-xs"
+					class={buttonClass}
+					onclick={() => editor.deletePage()}
+					disabled={!editor.canEdit || (editor.document?.pages.length ?? 0) <= 1}
+					aria-label={m.image_editor_delete_page()}
+				>
+					<ThemeIcon role="delete" />
+				</Button>
+			{/snippet}
+		</IconTooltip>
 	{/snippet}
 	{#if expanded}
 		<div class="flex h-8 items-center gap-1 border-b px-2 lg:h-8 [@media(pointer:coarse)]:h-11">
-			<Button
-				variant="ghost"
-				size="icon-xs"
-				class="size-8 md:size-8 lg:size-7 [@media(pointer:coarse)]:size-11"
-				onclick={() => (editor.pagesExpanded = !editor.pagesExpanded)}
-				aria-label={expanded ? m.image_editor_collapse_pages() : m.image_editor_expand_pages()}
+			<IconTooltip
+				label={expanded ? m.image_editor_collapse_pages() : m.image_editor_expand_pages()}
+				side="top"
 			>
-				<ThemeIcon role={expanded ? 'chevron-down' : 'chevron-up'} />
-			</Button>
+				{#snippet trigger(props)}
+					<Button
+						{...props}
+						variant="ghost"
+						size="icon-xs"
+						class="size-8 md:size-8 lg:size-7 [@media(pointer:coarse)]:size-11"
+						onclick={() => (editor.pagesExpanded = !editor.pagesExpanded)}
+						aria-label={expanded ? m.image_editor_collapse_pages() : m.image_editor_expand_pages()}
+					>
+						<ThemeIcon role={expanded ? 'chevron-down' : 'chevron-up'} />
+					</Button>
+				{/snippet}
+			</IconTooltip>
 			<span class="sr-only text-sm font-medium text-foreground sm:not-sr-only"
 				>{m.image_editor_pages()}</span
 			>
@@ -376,7 +482,7 @@
 				<Input
 					bind:ref={pageNameInput}
 					bind:value={pageNameDraft}
-					class="ml-1 h-7 min-w-0 flex-1 text-xs sm:max-w-52 sm:min-w-28"
+					class="ms-1 h-7 min-w-0 flex-1 text-xs sm:max-w-52 sm:min-w-28"
 					aria-label={m.image_editor_page_name()}
 					maxlength={120}
 					onblur={() => finishRenamePage(true)}
@@ -395,7 +501,7 @@
 					}}
 				/>
 			{/if}
-			<div class="ml-auto flex gap-1 sm:hidden">
+			<div class="ms-auto flex gap-1 sm:hidden">
 				<Button
 					variant="ghost"
 					size="icon-xs"
@@ -410,7 +516,7 @@
 					class="size-11"
 					aria-label={m.image_editor_resize_page()}
 					onclick={() => (resizePageOpen = true)}
-					disabled={!editor.canEdit}><ThemeIcon role="edit" /></Button
+					disabled={!editor.canEdit}><ProtectedIcon icon="editor-crop" /></Button
 				>
 				<DropdownMenu.Root>
 					<DropdownMenu.Trigger>
@@ -456,38 +562,22 @@
 					</DropdownMenu.Content>
 				</DropdownMenu.Root>
 			</div>
-			<div class="ml-auto hidden gap-1 sm:flex">
-				<Button
-					variant="ghost"
-					size="icon-xs"
-					class="size-8 lg:size-7 [@media(pointer:coarse)]:size-11"
-					aria-label={m.image_editor_rename_page()}
-					title={m.image_editor_rename_page()}
-					disabled={!editor.canEdit || activeIndex < 0 || Boolean(editingPageID)}
-					onclick={beginRenamePage}
-				>
-					<ThemeIcon role="edit" />
-				</Button>
-				<Button
-					variant="ghost"
-					size="icon-xs"
-					class="size-8 lg:size-7 [@media(pointer:coarse)]:size-11"
-					aria-label={m.interaction_reorder_previous()}
-					title={m.interaction_reorder_previous()}
-					disabled={!editor.canEdit ||
-						pages.findIndex((page) => page.id === editor.activePageID) <= 0}
-					onclick={() => moveActivePage(-1)}><ThemeIcon role="arrow-left" /></Button
-				>
-				<Button
-					variant="ghost"
-					size="icon-xs"
-					class="size-8 lg:size-7 [@media(pointer:coarse)]:size-11"
-					aria-label={m.interaction_reorder_next()}
-					title={m.interaction_reorder_next()}
-					disabled={!editor.canEdit ||
-						pages.findIndex((page) => page.id === editor.activePageID) >= pages.length - 1}
-					onclick={() => moveActivePage(1)}><ThemeIcon role="arrow-right" /></Button
-				>
+			<div class="ms-auto hidden items-center gap-1 sm:flex">
+				<IconTooltip label={m.image_editor_rename_page()}>
+					{#snippet trigger(props)}
+						<Button
+							{...props}
+							variant="ghost"
+							size="icon-xs"
+							class="size-8 lg:size-7 [@media(pointer:coarse)]:size-11"
+							aria-label={m.image_editor_rename_page()}
+							disabled={!editor.canEdit || activeIndex < 0 || Boolean(editingPageID)}
+							onclick={beginRenamePage}
+						>
+							<ThemeIcon role="edit" />
+						</Button>
+					{/snippet}
+				</IconTooltip>
 
 				{@render pageActionButtons('size-8 md:size-8 lg:size-7 [@media(pointer:coarse)]:size-11')}
 			</div>
@@ -495,7 +585,7 @@
 		{#if expanded && editor.document}
 			<div
 				bind:this={strip}
-				class="no-scrollbar flex h-24 shrink-0 items-center gap-2 overflow-x-auto px-3 py-2 lg:h-auto lg:min-h-0 lg:flex-1"
+				class="no-scrollbar flex h-20 shrink-0 items-center gap-2 overflow-x-auto px-3 py-2 lg:h-auto lg:min-h-0 lg:flex-1"
 			>
 				{@render pageGrid()}
 			</div>
@@ -505,40 +595,31 @@
 			class="flex h-[26px] items-center gap-0.5 px-1 [@media(pointer:coarse)]:h-11"
 			data-testid="page-status-row"
 		>
-			<Button
-				variant="ghost"
-				size="icon-xs"
-				class="size-[22px] [@media(pointer:coarse)]:size-11"
-				aria-label={m.interaction_reorder_previous()}
-				title={m.interaction_reorder_previous()}
-				disabled={!editor.canEdit || activeIndex <= 0}
-				onclick={() => moveActivePage(-1)}><ThemeIcon role="arrow-left" /></Button
-			>
-			<span
-				class="min-w-0 flex-1 truncate text-center font-mono text-[11px] text-muted-foreground tabular-nums"
-				role="status"
-				title={activePageLabel}>{activeIndex + 1}/{pages.length}</span
-			>
-			<Button
-				variant="ghost"
-				size="icon-xs"
-				class="size-[22px] [@media(pointer:coarse)]:size-11"
-				aria-label={m.interaction_reorder_next()}
-				title={m.interaction_reorder_next()}
-				disabled={!editor.canEdit || activeIndex >= pages.length - 1}
-				onclick={() => moveActivePage(1)}><ThemeIcon role="arrow-right" /></Button
-			>
-			<Button
-				type="button"
-				variant="ghost"
-				size="icon-xs"
-				class="size-[22px] [@media(pointer:coarse)]:size-11"
-				hidden={compact}
-				aria-label={m.image_editor_expand_pages()}
-				onclick={() => (editor.pagesExpanded = true)}
-			>
-				<ThemeIcon role="chevron-up" />
-			</Button>
+			<Tip label={activePageLabel} side="top">
+				{#snippet trigger(props)}
+					<span
+						{...props}
+						class="min-w-0 flex-1 truncate text-center font-mono text-[11px] text-muted-foreground tabular-nums"
+						role="status">{activeIndex + 1}/{pages.length}</span
+					>
+				{/snippet}
+			</Tip>
+			<IconTooltip label={m.image_editor_expand_pages()} side="top">
+				{#snippet trigger(props)}
+					<Button
+						{...props}
+						type="button"
+						variant="ghost"
+						size="icon-xs"
+						class="size-[22px] [@media(pointer:coarse)]:size-11"
+						hidden={compact}
+						aria-label={m.image_editor_expand_pages()}
+						onclick={() => (editor.pagesExpanded = true)}
+					>
+						<ThemeIcon role="chevron-up" />
+					</Button>
+				{/snippet}
+			</IconTooltip>
 		</div>
 	{/if}
 </div>

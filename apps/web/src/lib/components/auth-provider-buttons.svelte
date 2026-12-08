@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { Button } from '$lib/components/ui/button';
-	import type { OIDCProvider } from '$lib/api/client';
-	import type { PurchaseSelection } from '$lib/purchase-choice';
-	import { m } from '$lib/paraglide/messages';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import type { OIDCProvider } from '#lib/api/client.ts';
+	import type { PurchaseSelection } from '#lib/purchase-choice.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	import { telemetryDistinctID } from '@openpost/telemetry';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
 
 	let {
 		providers,
@@ -61,7 +61,7 @@
 			onclick={() => void start(provider)}
 		>
 			{#if loadingProviderID === provider.id}
-				<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+				<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
 			{:else if provider.id === 'google'}
 				<svg class="size-4" viewBox="0 0 18 18" aria-hidden="true">
 					<path

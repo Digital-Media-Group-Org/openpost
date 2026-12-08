@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/openpost/cli/internal/transport"
 )
 
 const defaultVersion = "dev"
@@ -90,6 +92,9 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	if err != nil {
 		return fmt.Errorf("invalid URL %s: %w", c.BaseURL+path, err)
 	}
+	if err := transport.ValidateURL(u); err != nil {
+		return err
+	}
 	var rdr io.Reader
 	if body != nil {
 		if r, ok := body.(io.Reader); ok {
@@ -117,7 +122,9 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	}
 	req.Header.Set("User-Agent", c.UserAgent)
 
-	resp, err := c.HTTP.Do(req)
+	client := *c.HTTP
+	client.CheckRedirect = transport.NoRedirect
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}
@@ -128,7 +135,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 		return fmt.Errorf("read response: %w", err)
 	}
 
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := &Error{StatusCode: resp.StatusCode}
 		_ = json.Unmarshal(respBody, apiErr)
 		if apiErr.Message == "" && apiErr.Detail == "" {
@@ -164,6 +171,22 @@ func (c *Client) PutJSON(ctx context.Context, path string, body, out any) error 
 
 func (c *Client) DeleteJSON(ctx context.Context, path string, out any) error {
 	return c.do(ctx, http.MethodDelete, path, nil, out)
+}
+
+func doJSON[Resp any](ctx context.Context, c *Client, method, path string, body any) (*Resp, error) {
+	var out Resp
+	if err := c.do(ctx, method, path, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func doJSONSlice[T any](ctx context.Context, c *Client, method, path string, body any) ([]T, error) {
+	var out []T
+	if err := c.do(ctx, method, path, body, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ----- typed endpoints used by the CLI -----
@@ -204,11 +227,7 @@ func (c *Client) Ready(ctx context.Context) (*Readiness, error) {
 
 // Me fetches the authenticated user profile.
 func (c *Client) Me(ctx context.Context) (*Me, error) {
-	var m Me
-	if err := c.GetJSON(ctx, "/api/v1/auth/me", &m); err != nil {
-		return nil, err
-	}
-	return &m, nil
+	return doJSON[Me](ctx, c, http.MethodGet, "/api/v1/auth/me", nil)
 }
 
 type Me struct {
@@ -219,18 +238,32 @@ type Me struct {
 
 // ----- Workspaces -----
 
+// Workspace mirrors the served WorkspaceResponse shape. The human table
+// renderers select the columns they need; --json re-emits the full
+// projection. CreatedAt stays a time.Time because the workspace table
+// formats it; the server emits RFC3339, which round-trips losslessly.
 type Workspace struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                   string    `json:"id"`
+	OrganizationID       string    `json:"organization_id"`
+	OrganizationName     string    `json:"organization_name"`
+	Name                 string    `json:"name"`
+	AvatarURL            string    `json:"avatar_url"`
+	Color                string    `json:"color"`
+	CreatedAt            time.Time `json:"created_at"`
+	Role                 string    `json:"role"`
+	CanEdit              bool      `json:"can_edit"`
+	CanConnect           bool      `json:"can_connect"`
+	CanApprove           bool      `json:"can_approve"`
+	ClientReviewsEnabled bool      `json:"client_reviews_enabled,omitempty"`
+	SSORequired          bool      `json:"sso_required"`
+	SSOAuthenticated     bool      `json:"sso_authenticated"`
+	SSOIdentityLinked    bool      `json:"sso_identity_linked"`
+	SSOProviderID        string    `json:"sso_provider_id,omitempty"`
+	SSOProviderName      string    `json:"sso_provider_name,omitempty"`
 }
 
 func (c *Client) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
-	var out []Workspace
-	if err := c.GetJSON(ctx, "/api/v1/workspaces", &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return doJSONSlice[Workspace](ctx, c, http.MethodGet, "/api/v1/workspaces", nil)
 }
 
 type CreateWorkspaceInput struct {
@@ -238,11 +271,7 @@ type CreateWorkspaceInput struct {
 }
 
 func (c *Client) CreateWorkspace(ctx context.Context, in CreateWorkspaceInput) (*Workspace, error) {
-	var out Workspace
-	if err := c.PostJSON(ctx, "/api/v1/workspaces", in, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[Workspace](ctx, c, http.MethodPost, "/api/v1/workspaces", in)
 }
 
 type WorkspaceSettings struct {
@@ -255,11 +284,7 @@ type WorkspaceSettings struct {
 }
 
 func (c *Client) GetWorkspaceSettings(ctx context.Context, workspaceID string) (*WorkspaceSettings, error) {
-	var out WorkspaceSettings
-	if err := c.GetJSON(ctx, "/api/v1/workspaces/"+workspaceID+"/settings", &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[WorkspaceSettings](ctx, c, http.MethodGet, "/api/v1/workspaces/"+workspaceID+"/settings", nil)
 }
 
 // ----- Billing -----
@@ -289,11 +314,7 @@ type BillingURL struct {
 func (c *Client) BillingStatus(ctx context.Context, workspaceID string) (*BillingStatus, error) {
 	v := url.Values{}
 	v.Set("workspace_id", workspaceID)
-	var out BillingStatus
-	if err := c.GetJSON(ctx, "/api/v1/billing/status?"+v.Encode(), &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[BillingStatus](ctx, c, http.MethodGet, "/api/v1/billing/status?"+v.Encode(), nil)
 }
 
 func (c *Client) CreateBillingCheckout(ctx context.Context, workspaceID, planID, billingPeriod string) (*BillingURL, error) {
@@ -371,27 +392,15 @@ type SuggestPostingScheduleOutput struct {
 func (c *Client) ListPostingSchedules(ctx context.Context, workspaceID string) ([]PostingSchedule, error) {
 	v := url.Values{}
 	v.Set("workspace_id", workspaceID)
-	var out []PostingSchedule
-	if err := c.GetJSON(ctx, "/api/v1/posting-schedules?"+v.Encode(), &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return doJSONSlice[PostingSchedule](ctx, c, http.MethodGet, "/api/v1/posting-schedules?"+v.Encode(), nil)
 }
 
 func (c *Client) CreatePostingSchedule(ctx context.Context, in CreatePostingScheduleInput) (*PostingSchedule, error) {
-	var out PostingSchedule
-	if err := c.PostJSON(ctx, "/api/v1/posting-schedules", in, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[PostingSchedule](ctx, c, http.MethodPost, "/api/v1/posting-schedules", in)
 }
 
 func (c *Client) UpdatePostingSchedule(ctx context.Context, scheduleID string, in UpdatePostingScheduleInput) (*PostingSchedule, error) {
-	var out PostingSchedule
-	if err := c.PatchJSON(ctx, "/api/v1/posting-schedules/"+url.PathEscape(scheduleID), in, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[PostingSchedule](ctx, c, http.MethodPatch, "/api/v1/posting-schedules/"+url.PathEscape(scheduleID), in)
 }
 
 func (c *Client) DeletePostingSchedule(ctx context.Context, scheduleID string) error {
@@ -412,24 +421,37 @@ func (c *Client) SuggestPostingSchedule(ctx context.Context, workspaceID string,
 func (c *Client) NextAvailableSlot(ctx context.Context, in NextAvailableSlotInput) (*NextAvailableSlotOutput, error) {
 	v := url.Values{}
 	v.Set("workspace_id", in.WorkspaceID)
-	var out NextAvailableSlotOutput
-	if err := c.GetJSON(ctx, "/api/v1/posting-schedules/next-slot?"+v.Encode(), &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[NextAvailableSlotOutput](ctx, c, http.MethodGet, "/api/v1/posting-schedules/next-slot?"+v.Encode(), nil)
 }
 
 // ----- Accounts -----
 
+// SocialAccount mirrors the served AccountResponse shape. The human
+// table renderers select the columns they need; --json re-emits the full
+// projection.
 type SocialAccount struct {
 	ID                     string `json:"id"`
 	Slug                   string `json:"slug"`
 	Platform               string `json:"platform"`
 	AccountID              string `json:"account_id"`
+	AccountKind            string `json:"account_kind,omitempty"`
+	Alias                  string `json:"alias,omitempty"`
 	AccountUsername        string `json:"account_username"`
+	AccountAvatarURL       string `json:"account_avatar_url"`
 	InstanceURL            string `json:"instance_url"`
 	IsActive               bool   `json:"is_active"`
 	ThreadRepliesSupported bool   `json:"thread_replies_supported"`
+	// messaging_supported and messages_enabled are deprecated
+	// compatibility shims (use GET /account-features), but the server
+	// still sends them, so --json projects them.
+	MessagingSupported     bool   `json:"messaging_supported"`
+	MessagesEnabled        bool   `json:"messages_enabled"`
+	LimitProfile           string `json:"limit_profile,omitempty"`
+	CapabilityCheckedAt    string `json:"capability_checked_at,omitempty"`
+	FediverseSoftware      string `json:"fediverse_software,omitempty"`
+	GrantDestinationCount  int    `json:"grant_destination_count"`
+	SharedGrant            bool   `json:"shared_grant"`
+	ProviderInstallationID string `json:"provider_installation_id,omitempty"`
 }
 
 type ProviderInfo struct {
@@ -537,15 +559,12 @@ type CapabilityCatalog struct {
 }
 
 type UpdateAccountInput struct {
-	Slug string `json:"slug"`
+	Alias *string `json:"alias,omitempty"`
+	Slug  string  `json:"slug"`
 }
 
 func (c *Client) ListAccountProviders(ctx context.Context) ([]ProviderInfo, error) {
-	var out []ProviderInfo
-	if err := c.GetJSON(ctx, "/api/v1/accounts/providers", &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return doJSONSlice[ProviderInfo](ctx, c, http.MethodGet, "/api/v1/accounts/providers", nil)
 }
 
 func (c *Client) GetProviderReadiness(ctx context.Context, workspaceID string) ([]ProviderReadiness, error) {
@@ -561,27 +580,15 @@ func (c *Client) GetProviderReadiness(ctx context.Context, workspaceID string) (
 }
 
 func (c *Client) ListCapabilities(ctx context.Context) (*CapabilityCatalog, error) {
-	var out CapabilityCatalog
-	if err := c.GetJSON(ctx, "/api/v1/capabilities", &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[CapabilityCatalog](ctx, c, http.MethodGet, "/api/v1/capabilities", nil)
 }
 
 func (c *Client) ListAccounts(ctx context.Context, workspaceID string) ([]SocialAccount, error) {
-	var out []SocialAccount
-	if err := c.GetJSON(ctx, "/api/v1/accounts?workspace_id="+url.QueryEscape(workspaceID), &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return doJSONSlice[SocialAccount](ctx, c, http.MethodGet, "/api/v1/accounts?workspace_id="+url.QueryEscape(workspaceID), nil)
 }
 
 func (c *Client) UpdateAccount(ctx context.Context, accountID string, in UpdateAccountInput) (*SocialAccount, error) {
-	var out SocialAccount
-	if err := c.PatchJSON(ctx, "/api/v1/accounts/"+url.PathEscape(accountID), in, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[SocialAccount](ctx, c, http.MethodPatch, "/api/v1/accounts/"+url.PathEscape(accountID), in)
 }
 
 // DisconnectAccount deactivates a connected social account.
@@ -592,6 +599,9 @@ func (c *Client) DisconnectAccount(ctx context.Context, accountID string) error 
 // ----- Media -----
 
 type Media struct {
+	ParentMediaID    string `json:"parent_media_id,omitempty"`
+	Source           string `json:"source,omitempty"`
+	ProcessingStatus string `json:"processing_status,omitempty"`
 	ID               string `json:"id"`
 	MimeType         string `json:"mime_type"`
 	URL              string `json:"url"`
@@ -708,11 +718,7 @@ func (c *Client) UploadMedia(ctx context.Context, workspaceID, filePath, altText
 	if err := c.putFile(ctx, session.Upload, f, info.Size()); err != nil {
 		return nil, err
 	}
-	var media Media
-	if err := c.PostJSON(ctx, session.CompleteURL, map[string]string{"workspace_id": workspaceID}, &media); err != nil {
-		return nil, err
-	}
-	return &media, nil
+	return doJSON[Media](ctx, c, http.MethodPost, session.CompleteURL, map[string]string{"workspace_id": workspaceID})
 }
 
 type mediaUploadSession struct {
@@ -742,6 +748,9 @@ func (c *Client) putFile(ctx context.Context, target mediaUploadSessionTarget, f
 	}
 	if !u.IsAbs() {
 		u = baseURL.ResolveReference(u)
+	}
+	if err := transport.ValidateURL(u); err != nil {
+		return err
 	}
 	method := target.Method
 	if method == "" {
@@ -802,37 +811,36 @@ func (c *Client) UpdateMedia(ctx context.Context, mediaID, altText string) error
 func (c *Client) GetMediaStorage(ctx context.Context, workspaceID string) (*MediaStorage, error) {
 	v := url.Values{}
 	v.Set("workspace_id", workspaceID)
-	var out MediaStorage
-	if err := c.GetJSON(ctx, "/api/v1/media/storage?"+v.Encode(), &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[MediaStorage](ctx, c, http.MethodGet, "/api/v1/media/storage?"+v.Encode(), nil)
 }
 
 func (c *Client) GetMediaUsage(ctx context.Context, mediaID string) (*MediaUsage, error) {
-	var out MediaUsage
-	if err := c.GetJSON(ctx, "/api/v1/media/"+url.PathEscape(mediaID)+"/usage", &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[MediaUsage](ctx, c, http.MethodGet, "/api/v1/media/"+url.PathEscape(mediaID)+"/usage", nil)
 }
 
 // ----- Publications -----
 
 type PublicationMediaInput struct {
-	MediaID string `json:"media_id"`
-	Role    string `json:"role,omitempty"`
-	AltText string `json:"alt_text,omitempty"`
+	ThumbnailTimestampMS int64          `json:"thumbnail_timestamp_ms,omitempty"`
+	Settings             map[string]any `json:"settings,omitempty"`
+	MediaID              string         `json:"media_id"`
+	Role                 string         `json:"role,omitempty"`
+	AltText              string         `json:"alt_text,omitempty"`
 }
 
 type RenditionInput struct {
-	SocialAccountID string                  `json:"social_account_id"`
-	Profile         string                  `json:"profile,omitempty"`
-	Body            string                  `json:"body,omitempty"`
-	Title           string                  `json:"title,omitempty"`
-	Description     string                  `json:"description,omitempty"`
-	Settings        map[string]interface{}  `json:"settings,omitempty"`
-	Media           []PublicationMediaInput `json:"media,omitempty"`
+	TargetKey        string                  `json:"target_key,omitempty"`
+	OutputProfile    string                  `json:"output_profile,omitempty"`
+	FormatLocked     *bool                   `json:"format_locked,omitempty"`
+	ScheduleOverride *time.Time              `json:"schedule_override,omitempty"`
+	Segments         []RenditionSegmentInput `json:"segments,omitempty"`
+	SocialAccountID  string                  `json:"social_account_id"`
+	Profile          string                  `json:"profile,omitempty"`
+	Body             string                  `json:"body,omitempty"`
+	Title            string                  `json:"title,omitempty"`
+	Description      string                  `json:"description,omitempty"`
+	Settings         map[string]interface{}  `json:"settings,omitempty"`
+	Media            []PublicationMediaInput `json:"media,omitempty"`
 }
 
 type CreatePublicationInput struct {
@@ -855,25 +863,30 @@ type CreatePublicationInput struct {
 }
 
 type UpdatePublicationInput struct {
-	ExpectedRevision   int                    `json:"expected_revision"`
-	Force              bool                   `json:"force,omitempty"`
-	Title              *string                `json:"title,omitempty"`
-	ContentProfile     *string                `json:"content_profile,omitempty"`
-	SourceText         *string                `json:"source_text,omitempty"`
-	SourceURL          *string                `json:"source_url,omitempty"`
-	Goal               *string                `json:"goal,omitempty"`
-	Audience           *string                `json:"audience,omitempty"`
-	ScheduledAt        *time.Time             `json:"scheduled_at,omitempty"`
-	ClearSchedule      bool                   `json:"clear_schedule,omitempty"`
-	RandomDelayMinutes *int                   `json:"random_delay_minutes,omitempty"`
-	Metadata           map[string]interface{} `json:"metadata,omitempty"`
-	Renditions         []RenditionInput       `json:"renditions,omitempty"`
+	Segments           []PublicationSegmentInput `json:"segments,omitempty"`
+	ExpectedRevision   int                       `json:"expected_revision"`
+	Force              bool                      `json:"force,omitempty"`
+	Title              *string                   `json:"title,omitempty"`
+	ContentProfile     *string                   `json:"content_profile,omitempty"`
+	SourceText         *string                   `json:"source_text,omitempty"`
+	SourceURL          *string                   `json:"source_url,omitempty"`
+	Goal               *string                   `json:"goal,omitempty"`
+	Audience           *string                   `json:"audience,omitempty"`
+	ScheduledAt        *time.Time                `json:"scheduled_at,omitempty"`
+	ClearSchedule      bool                      `json:"clear_schedule,omitempty"`
+	RandomDelayMinutes *int                      `json:"random_delay_minutes,omitempty"`
+	Metadata           map[string]interface{}    `json:"metadata,omitempty"`
+	Renditions         []RenditionInput          `json:"renditions,omitempty"`
 }
 
 type PublicationSegmentInput struct {
-	ID    string                  `json:"id,omitempty"`
-	Body  string                  `json:"body,omitempty"`
-	Media []PublicationMediaInput `json:"media,omitempty"`
+	Title       string                  `json:"title,omitempty"`
+	Description string                  `json:"description,omitempty"`
+	URL         string                  `json:"url,omitempty"`
+	Settings    map[string]any          `json:"settings,omitempty"`
+	ID          string                  `json:"id,omitempty"`
+	Body        string                  `json:"body,omitempty"`
+	Media       []PublicationMediaInput `json:"media,omitempty"`
 }
 
 type PublicationCreationSource string
@@ -888,52 +901,188 @@ const (
 	PublicationCreationSourceUnknown  PublicationCreationSource = "unknown"
 )
 
+// Publication mirrors the served PublicationResponse shape. The human
+// table renderers select the columns they need; --json re-emits the full
+// projection. Optional fields use omitempty so existing parsers keep
+// working; required slices stay non-omitted so a served null re-emits as
+// null rather than disappearing.
 type Publication struct {
-	ID             string                    `json:"id"`
-	WorkspaceID    string                    `json:"workspace_id"`
-	CreatedBy      string                    `json:"created_by"`
-	CreationSource PublicationCreationSource `json:"creation_source"`
-	Title          string                    `json:"title"`
-	Intent         string                    `json:"intent"`
-	ContentProfile string                    `json:"content_profile"`
-	SourceText     string                    `json:"source_text"`
-	SourceURL      string                    `json:"source_url,omitempty"`
-	Goal           string                    `json:"goal,omitempty"`
-	Audience       string                    `json:"audience,omitempty"`
-	Metadata       map[string]interface{}    `json:"metadata,omitempty"`
-	Status         string                    `json:"status"`
-	Revision       int                       `json:"revision"`
-	ScheduledAt    string                    `json:"scheduled_at,omitempty"`
-	ActualRunAt    string                    `json:"actual_run_at,omitempty"`
-	CreatedAt      string                    `json:"created_at"`
-	UpdatedAt      string                    `json:"updated_at"`
-	Renditions     []Rendition               `json:"renditions"`
-	Media          []MediaSummary            `json:"media"`
+	ID                   string                    `json:"id"`
+	WorkspaceID          string                    `json:"workspace_id"`
+	CreatedBy            string                    `json:"created_by"`
+	CreationSource       PublicationCreationSource `json:"creation_source"`
+	CreationPreset       string                    `json:"creation_preset"`
+	Title                string                    `json:"title"`
+	Intent               string                    `json:"intent"`
+	ContentProfile       string                    `json:"content_profile"`
+	SourceText           string                    `json:"source_text"`
+	SourceURL            string                    `json:"source_url,omitempty"`
+	Goal                 string                    `json:"goal,omitempty"`
+	Audience             string                    `json:"audience,omitempty"`
+	Metadata             map[string]interface{}    `json:"metadata,omitempty"`
+	Status               string                    `json:"status"`
+	Revision             int                       `json:"revision"`
+	RandomDelayMinutes   int                       `json:"random_delay_minutes"`
+	RandomDelayInherited bool                      `json:"random_delay_inherited"`
+	SocialSetID          string                    `json:"social_set_id,omitempty"`
+	ReviewState          string                    `json:"review_state,omitempty"`
+	ReviewID             string                    `json:"review_id,omitempty"`
+	ReviewEpoch          int64                     `json:"review_epoch,omitempty"`
+	RepostOverride       *RepostOverride           `json:"repost_override,omitempty"`
+	FailureDismissedAt   string                    `json:"failure_dismissed_at,omitempty"`
+	ScheduledAt          string                    `json:"scheduled_at,omitempty"`
+	ActualRunAt          string                    `json:"actual_run_at,omitempty"`
+	CreatedAt            string                    `json:"created_at"`
+	UpdatedAt            string                    `json:"updated_at"`
+	Segments             []PublicationSegment      `json:"segments"`
+	Renditions           []Rendition               `json:"renditions"`
+	Media                []MediaSummary            `json:"media"`
 }
 
+// PublicationSegment is one authored content segment of a Publication
+// (thread part). It mirrors PublicationSegmentResponse.
+type PublicationSegment struct {
+	ID          string                 `json:"id"`
+	Position    int                    `json:"position"`
+	Body        string                 `json:"body"`
+	Title       string                 `json:"title"`
+	Description string                 `json:"description"`
+	Settings    map[string]interface{} `json:"settings"`
+	URL         string                 `json:"url,omitempty"`
+	Media       []MediaSummary         `json:"media"`
+}
+
+// RepostOverride mirrors the served Override shape: the workspace rule
+// mode plus this post's custom rule, if any.
+type RepostOverride struct {
+	Mode             string         `json:"mode"`
+	Rule             map[string]any `json:"rule,omitempty"`
+	TargetAccountIDs []string       `json:"target_account_ids,omitempty"`
+}
+
+// MediaSummary mirrors the served MediaSummary shape: generated text
+// cards, analysis results and delivery URLs are part of the projection,
+// not just the media ID.
 type MediaSummary struct {
-	ID string `json:"id"`
+	ID                   string         `json:"id"`
+	MimeType             string         `json:"mime_type"`
+	Size                 int64          `json:"size"`
+	OriginalFilename     string         `json:"original_filename"`
+	Width                int            `json:"width"`
+	Height               int            `json:"height"`
+	DurationMS           int64          `json:"duration_ms"`
+	FrameRate            float64        `json:"frame_rate"`
+	AspectRatio          string         `json:"aspect_ratio"`
+	DominantType         string         `json:"dominant_type"`
+	AnalysisStatus       string         `json:"analysis_status"`
+	PublicURLReady       bool           `json:"public_url_ready"`
+	PublicURLStatus      int            `json:"public_url_status"`
+	URL                  string         `json:"url"`
+	AltText              string         `json:"alt_text,omitempty"`
+	Role                 string         `json:"role,omitempty"`
+	Settings             map[string]any `json:"settings,omitempty"`
+	DisplayOrder         int            `json:"display_order,omitempty"`
+	ThumbnailTimestampMS int64          `json:"thumbnail_timestamp_ms,omitempty"`
+	PosterThumbnailURL   string         `json:"poster_thumbnail_url,omitempty"`
+	AnalysisError        string         `json:"analysis_error,omitempty"`
+	PublicURLCheckedAt   string         `json:"public_url_checked_at,omitempty"`
+	PublicURLError       string         `json:"public_url_error,omitempty"`
+}
+
+// ProviderDelivery mirrors ProviderDeliveryResponse: the per-destination
+// delivery attempt state the server reconciles.
+type ProviderDelivery struct {
+	TargetKey               string `json:"target_key"`
+	State                   string `json:"state"`
+	CurrentAttemptID        string `json:"current_attempt_id"`
+	CurrentAttemptNumber    int    `json:"current_attempt_number"`
+	CurrentAttemptCreatedAt string `json:"current_attempt_created_at"`
+	RecoveryAction          string `json:"recovery_action"`
+	ErrorKind               string `json:"error_kind,omitempty"`
+	ErrorCode               string `json:"error_code,omitempty"`
+	ErrorHTTPStatus         int    `json:"error_http_status,omitempty"`
+	ExternalID              string `json:"external_id,omitempty"`
+	ExternalURL             string `json:"external_url,omitempty"`
+	LastReconciledAt        string `json:"last_reconciled_at,omitempty"`
+	NextReconciliationAt    string `json:"next_reconciliation_at,omitempty"`
+	TerminalReason          string `json:"terminal_reason,omitempty"`
+}
+
+// RenditionSourceOverride is one caller-authored per-source decision
+// inside a joined rendition segment. It mirrors RenditionSourceOverride.
+type RenditionSourceOverride struct {
+	Mentions             *Mentions               `json:"mentions,omitempty"`
+	PublicationSegmentID string                  `json:"publication_segment_id"`
+	BodyOverride         *string                 `json:"body_override,omitempty"`
+	MediaInherited       bool                    `json:"media_inherited"`
+	Media                []PublicationMediaInput `json:"media,omitempty"`
+}
+
+// RenditionSegment is one destination-specific segment. It mirrors
+// RenditionSegmentResponse.
+type RenditionSegment struct {
+	ID                   string                    `json:"id"`
+	PublicationSegmentID string                    `json:"publication_segment_id"`
+	Position             int                       `json:"position"`
+	Body                 string                    `json:"body"`
+	BodyOverride         *string                   `json:"body_override,omitempty"`
+	Title                string                    `json:"title"`
+	TitleOverride        *string                   `json:"title_override,omitempty"`
+	Description          string                    `json:"description"`
+	DescriptionOverride  *string                   `json:"description_override,omitempty"`
+	URL                  string                    `json:"url,omitempty"`
+	URLOverride          *string                   `json:"url_override,omitempty"`
+	MediaInherited       bool                      `json:"media_inherited"`
+	Settings             map[string]interface{}    `json:"settings"`
+	Status               string                    `json:"status"`
+	ErrorRetryable       bool                      `json:"error_retryable"`
+	ErrorMessage         string                    `json:"error_message,omitempty"`
+	ErrorKind            string                    `json:"error_kind,omitempty"`
+	ErrorCode            string                    `json:"error_code,omitempty"`
+	ErrorHTTPStatus      int                       `json:"error_http_status,omitempty"`
+	ErrorRetryAt         string                    `json:"error_retry_at,omitempty"`
+	ErrorAction          string                    `json:"error_action,omitempty"`
+	ExternalID           string                    `json:"external_id,omitempty"`
+	ExternalURL          string                    `json:"external_url,omitempty"`
+	Media                []MediaSummary            `json:"media"`
+	OutputMedia          []MediaSummary            `json:"output_media,omitempty"`
+	SourceOverrides      []RenditionSourceOverride `json:"source_overrides,omitempty"`
+}
+
+type RenditionAccountIdentity struct {
+	Platform    string `json:"platform"`
+	DisplayName string `json:"display_name"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
 }
 
 type Rendition struct {
-	ID              string                 `json:"id"`
-	SocialAccountID string                 `json:"social_account_id"`
-	Platform        string                 `json:"platform"`
-	Profile         string                 `json:"profile"`
-	Body            string                 `json:"body"`
-	Title           string                 `json:"title"`
-	Description     string                 `json:"description"`
-	Settings        map[string]interface{} `json:"settings"`
-	Status          string                 `json:"status"`
-	ExternalID      string                 `json:"external_id,omitempty"`
-	ExternalURL     string                 `json:"external_url,omitempty"`
-	ErrorMessage    string                 `json:"error_message,omitempty"`
-	ErrorKind       string                 `json:"error_kind,omitempty"`
-	ErrorCode       string                 `json:"error_code,omitempty"`
-	ErrorHTTPStatus int                    `json:"error_http_status,omitempty"`
-	ErrorRetryable  bool                   `json:"error_retryable"`
-	ErrorRetryAt    string                 `json:"error_retry_at,omitempty"`
-	ErrorAction     string                 `json:"error_action,omitempty"`
+	Account          *RenditionAccountIdentity `json:"account,omitempty"`
+	ID               string                    `json:"id"`
+	PublicationID    string                    `json:"publication_id"`
+	SocialAccountID  string                    `json:"social_account_id"`
+	TargetKey        string                    `json:"target_key"`
+	Platform         string                    `json:"platform"`
+	Profile          string                    `json:"profile"`
+	OutputProfile    string                    `json:"output_profile"`
+	FormatLocked     bool                      `json:"format_locked"`
+	Body             string                    `json:"body"`
+	Title            string                    `json:"title"`
+	Description      string                    `json:"description"`
+	Settings         map[string]interface{}    `json:"settings"`
+	Status           string                    `json:"status"`
+	ScheduleOverride string                    `json:"schedule_override,omitempty"`
+	Delivery         *ProviderDelivery         `json:"delivery,omitempty"`
+	Segments         []RenditionSegment        `json:"segments"`
+	Media            []MediaSummary            `json:"media"`
+	ExternalID       string                    `json:"external_id,omitempty"`
+	ExternalURL      string                    `json:"external_url,omitempty"`
+	ErrorMessage     string                    `json:"error_message,omitempty"`
+	ErrorKind        string                    `json:"error_kind,omitempty"`
+	ErrorCode        string                    `json:"error_code,omitempty"`
+	ErrorHTTPStatus  int                       `json:"error_http_status,omitempty"`
+	ErrorRetryable   bool                      `json:"error_retryable"`
+	ErrorRetryAt     string                    `json:"error_retry_at,omitempty"`
+	ErrorAction      string                    `json:"error_action,omitempty"`
 }
 
 type ListPublicationsInput struct {
@@ -1010,11 +1159,7 @@ type Comment struct {
 }
 
 func (c *Client) CreatePublication(ctx context.Context, in CreatePublicationInput) (*Publication, error) {
-	var out Publication
-	if err := c.PostJSON(ctx, "/api/v1/publications", in, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[Publication](ctx, c, http.MethodPost, "/api/v1/publications", in)
 }
 
 func (c *Client) ListPublications(ctx context.Context, in ListPublicationsInput) ([]Publication, error) {
@@ -1050,27 +1195,15 @@ func (c *Client) ListPublications(ctx context.Context, in ListPublicationsInput)
 	if encoded := v.Encode(); encoded != "" {
 		path += "?" + encoded
 	}
-	var out []Publication
-	if err := c.GetJSON(ctx, path, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return doJSONSlice[Publication](ctx, c, http.MethodGet, path, nil)
 }
 
 func (c *Client) GetPublication(ctx context.Context, id string) (*Publication, error) {
-	var out Publication
-	if err := c.GetJSON(ctx, "/api/v1/publications/"+url.PathEscape(id), &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[Publication](ctx, c, http.MethodGet, "/api/v1/publications/"+url.PathEscape(id), nil)
 }
 
 func (c *Client) UpdatePublication(ctx context.Context, id string, in UpdatePublicationInput) (*Publication, error) {
-	var out Publication
-	if err := c.PutJSON(ctx, "/api/v1/publications/"+url.PathEscape(id), in, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[Publication](ctx, c, http.MethodPut, "/api/v1/publications/"+url.PathEscape(id), in)
 }
 
 func (c *Client) UpsertPublicationRenditions(ctx context.Context, id string, expectedRevision int, renditions []RenditionInput) (*Publication, error) {
@@ -1085,43 +1218,23 @@ func (c *Client) UpsertPublicationRenditions(ctx context.Context, id string, exp
 }
 
 func (c *Client) ReplyToRendition(ctx context.Context, id string, in RenditionReplyInput) (*PublicationActionOutput, error) {
-	var out PublicationActionOutput
-	if err := c.PostJSON(ctx, "/api/v1/renditions/"+url.PathEscape(id)+"/reply", in, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[PublicationActionOutput](ctx, c, http.MethodPost, "/api/v1/renditions/"+url.PathEscape(id)+"/reply", in)
 }
 
 func (c *Client) ValidatePublication(ctx context.Context, id string) (*PublicationValidation, error) {
-	var out PublicationValidation
-	if err := c.PostJSON(ctx, "/api/v1/publications/"+url.PathEscape(id)+"/validate", map[string]any{}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[PublicationValidation](ctx, c, http.MethodPost, "/api/v1/publications/"+url.PathEscape(id)+"/validate", map[string]any{})
 }
 
 func (c *Client) PublishPublicationNow(ctx context.Context, id string, expectedRevision int) (*PublicationActionOutput, error) {
-	var out PublicationActionOutput
-	if err := c.PostJSON(ctx, "/api/v1/publications/"+url.PathEscape(id)+"/publish-now", map[string]any{"expected_revision": expectedRevision}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[PublicationActionOutput](ctx, c, http.MethodPost, "/api/v1/publications/"+url.PathEscape(id)+"/publish-now", map[string]any{"expected_revision": expectedRevision})
 }
 
 func (c *Client) SchedulePublication(ctx context.Context, id string, expectedRevision int) (*PublicationActionOutput, error) {
-	var out PublicationActionOutput
-	if err := c.PostJSON(ctx, "/api/v1/publications/"+url.PathEscape(id)+"/schedule", map[string]any{"expected_revision": expectedRevision}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[PublicationActionOutput](ctx, c, http.MethodPost, "/api/v1/publications/"+url.PathEscape(id)+"/schedule", map[string]any{"expected_revision": expectedRevision})
 }
 
 func (c *Client) CancelPublication(ctx context.Context, id string, expectedRevision int) (*PublicationActionOutput, error) {
-	var out PublicationActionOutput
-	if err := c.PostJSON(ctx, "/api/v1/publications/"+url.PathEscape(id)+"/cancel", map[string]any{"expected_revision": expectedRevision}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[PublicationActionOutput](ctx, c, http.MethodPost, "/api/v1/publications/"+url.PathEscape(id)+"/cancel", map[string]any{"expected_revision": expectedRevision})
 }
 
 func (c *Client) DeletePublication(ctx context.Context, id string, expectedRevision int) (*PublicationActionOutput, error) {
@@ -1129,11 +1242,7 @@ func (c *Client) DeletePublication(ctx context.Context, id string, expectedRevis
 	query := url.Values{}
 	query.Set("confirm", "true")
 	query.Set("expected_revision", strconv.Itoa(expectedRevision))
-	var out PublicationActionOutput
-	if err := c.DeleteJSON(ctx, path+"?"+query.Encode(), &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[PublicationActionOutput](ctx, c, http.MethodDelete, path+"?"+query.Encode(), nil)
 }
 
 func (c *Client) DeletePublicationRendition(ctx context.Context, id, accountID string, expectedRevision int) (*PublicationActionOutput, error) {
@@ -1141,11 +1250,7 @@ func (c *Client) DeletePublicationRendition(ctx context.Context, id, accountID s
 	query := url.Values{}
 	query.Set("confirm", "true")
 	query.Set("expected_revision", strconv.Itoa(expectedRevision))
-	var out PublicationActionOutput
-	if err := c.DeleteJSON(ctx, path+"?"+query.Encode(), &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[PublicationActionOutput](ctx, c, http.MethodDelete, path+"?"+query.Encode(), nil)
 }
 
 func (c *Client) RetryPublicationRendition(ctx context.Context, id, accountID string) (*PublicationActionOutput, error) {
@@ -1164,11 +1269,7 @@ func (c *Client) ListPublicationEvents(ctx context.Context, id string, limit int
 		v.Set("limit", strconv.Itoa(limit))
 		path += "?" + v.Encode()
 	}
-	var out []PublicationLifecycleEvent
-	if err := c.GetJSON(ctx, path, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return doJSONSlice[PublicationLifecycleEvent](ctx, c, http.MethodGet, path, nil)
 }
 
 func (c *Client) ListRenditionComments(ctx context.Context, renditionID string) ([]Comment, error) {
@@ -1182,27 +1283,15 @@ func (c *Client) ListRenditionComments(ctx context.Context, renditionID string) 
 }
 
 func (c *Client) ReplyToComment(ctx context.Context, commentID, body string) (*CommentActionOutput, error) {
-	var out CommentActionOutput
-	if err := c.PostJSON(ctx, "/api/v1/comments/"+url.PathEscape(commentID)+"/reply", map[string]string{"body": body}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[CommentActionOutput](ctx, c, http.MethodPost, "/api/v1/comments/"+url.PathEscape(commentID)+"/reply", map[string]string{"body": body})
 }
 
 func (c *Client) HideComment(ctx context.Context, commentID string) (*CommentActionOutput, error) {
-	var out CommentActionOutput
-	if err := c.PostJSON(ctx, "/api/v1/comments/"+url.PathEscape(commentID)+"/hide", map[string]any{}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[CommentActionOutput](ctx, c, http.MethodPost, "/api/v1/comments/"+url.PathEscape(commentID)+"/hide", map[string]any{})
 }
 
 func (c *Client) DeleteComment(ctx context.Context, commentID string) (*CommentActionOutput, error) {
-	var out CommentActionOutput
-	if err := c.DeleteJSON(ctx, "/api/v1/comments/"+url.PathEscape(commentID), &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[CommentActionOutput](ctx, c, http.MethodDelete, "/api/v1/comments/"+url.PathEscape(commentID), nil)
 }
 
 // ----- Auth: CLI device flow + API token management -----
@@ -1224,11 +1313,7 @@ type CLIAuthStartOutput struct {
 
 // StartCLIAuth begins a CLI device-flow session.
 func (c *Client) StartCLIAuth(ctx context.Context, in CLIAuthStartInput) (*CLIAuthStartOutput, error) {
-	var out CLIAuthStartOutput
-	if err := c.PostJSON(ctx, "/api/v1/cli/auth/start", in, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[CLIAuthStartOutput](ctx, c, http.MethodPost, "/api/v1/cli/auth/start", in)
 }
 
 type CLIAuthPollInput struct {
@@ -1244,11 +1329,7 @@ type CLIAuthPollOutput struct {
 
 // PollCLIAuth reports the current status of a pending CLI device-flow.
 func (c *Client) PollCLIAuth(ctx context.Context, deviceCode string) (*CLIAuthPollOutput, error) {
-	var out CLIAuthPollOutput
-	if err := c.PostJSON(ctx, "/api/v1/cli/auth/poll", CLIAuthPollInput{DeviceCode: deviceCode}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[CLIAuthPollOutput](ctx, c, http.MethodPost, "/api/v1/cli/auth/poll", CLIAuthPollInput{DeviceCode: deviceCode})
 }
 
 type Token struct {
@@ -1264,28 +1345,29 @@ type Token struct {
 }
 
 func (c *Client) ListAPITokens(ctx context.Context) ([]Token, error) {
-	var out []Token
-	if err := c.GetJSON(ctx, "/api/v1/api-tokens", &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return doJSONSlice[Token](ctx, c, http.MethodGet, "/api/v1/api-tokens", nil)
 }
 
 func (c *Client) RevokeAPIToken(ctx context.Context, id string) error {
-	return c.DeleteJSON(ctx, "/api/v1/api-tokens/"+id, nil)
+	return c.DeleteJSON(ctx, "/api/v1/api-tokens/"+url.PathEscape(id), nil)
 }
 
 // ----- Jobs -----
 
+// Job mirrors the served JobResponse shape. Payload was already
+// projected; created_at, publication_id and locked_at complete it.
 type Job struct {
-	ID          string `json:"id"`
-	Type        string `json:"type"`
-	Payload     string `json:"payload"`
-	Status      string `json:"status"`
-	RunAt       string `json:"run_at"`
-	Attempts    int    `json:"attempts"`
-	MaxAttempts int    `json:"max_attempts"`
-	LastError   string `json:"last_error,omitempty"`
+	ID            string `json:"id"`
+	Type          string `json:"type"`
+	Payload       string `json:"payload"`
+	Status        string `json:"status"`
+	RunAt         string `json:"run_at"`
+	Attempts      int    `json:"attempts"`
+	MaxAttempts   int    `json:"max_attempts"`
+	LastError     string `json:"last_error,omitempty"`
+	CreatedAt     string `json:"created_at"`
+	PublicationID string `json:"publication_id,omitempty"`
+	LockedAt      string `json:"locked_at,omitempty"`
 }
 
 type ListJobsInput struct {
@@ -1313,11 +1395,7 @@ func (c *Client) ListJobs(ctx context.Context, in ListJobsInput) ([]Job, error) 
 	if encoded := v.Encode(); encoded != "" {
 		path += "?" + encoded
 	}
-	var out []Job
-	if err := c.GetJSON(ctx, path, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return doJSONSlice[Job](ctx, c, http.MethodGet, path, nil)
 }
 
 // ----- helpers -----
@@ -1333,4 +1411,90 @@ func (c *Client) CheckToken() error {
 		return ErrAuthRequired
 	}
 	return nil
+}
+
+type MentionTarget struct {
+	Provider  string `json:"provider"`
+	Kind      string `json:"kind"`
+	ID        string `json:"id"`
+	Authority string `json:"authority,omitempty"`
+	Handle    string `json:"handle,omitempty"`
+}
+type MentionSpan struct {
+	Start  int           `json:"start"`
+	End    int           `json:"end"`
+	Text   string        `json:"text"`
+	Target MentionTarget `json:"target"`
+}
+type Mentions struct {
+	Version int           `json:"version"`
+	Spans   []MentionSpan `json:"spans"`
+}
+type MentionCandidate struct {
+	Label  string        `json:"label"`
+	Detail string        `json:"detail"`
+	Target MentionTarget `json:"target"`
+}
+type MentionLookup struct {
+	Candidates []MentionCandidate `json:"candidates"`
+	Mode       string             `json:"mode"`
+}
+type RenditionSegmentInput struct {
+	PublicationSegmentID string                    `json:"publication_segment_id,omitempty"`
+	Body                 string                    `json:"body,omitempty"`
+	Title                string                    `json:"title,omitempty"`
+	Description          string                    `json:"description,omitempty"`
+	URL                  string                    `json:"url,omitempty"`
+	BodyOverride         *string                   `json:"body_override,omitempty"`
+	TitleOverride        *string                   `json:"title_override,omitempty"`
+	DescriptionOverride  *string                   `json:"description_override,omitempty"`
+	URLOverride          *string                   `json:"url_override,omitempty"`
+	MediaInherited       *bool                     `json:"media_inherited,omitempty"`
+	Settings             map[string]any            `json:"settings,omitempty"`
+	SourceOverrides      []RenditionSourceOverride `json:"source_overrides,omitempty"`
+	Media                []PublicationMediaInput   `json:"media,omitempty"`
+}
+
+func (c *Client) LookupAccountMentions(ctx context.Context, accountID, query string) (*MentionLookup, error) {
+	var result MentionLookup
+	err := c.GetJSON(ctx, "/api/v1/accounts/"+url.PathEscape(accountID)+"/mentions?query="+url.QueryEscape(query), &result)
+	return &result, err
+}
+
+type PrepareMediaImageInput struct {
+	AccountID     string         `json:"account_id"`
+	OutputProfile string         `json:"output_profile"`
+	Settings      map[string]any `json:"settings,omitempty"`
+	AltText       *string        `json:"alt_text,omitempty"`
+}
+type PreparedMediaImage struct {
+	Media  MediaUploadResult `json:"media"`
+	Status string            `json:"status"`
+}
+
+func (c *Client) PrepareMediaImage(ctx context.Context, id string, input PrepareMediaImageInput) (*PreparedMediaImage, error) {
+	var result PreparedMediaImage
+	err := c.PostJSON(ctx, "/api/v1/media/"+url.PathEscape(id)+"/prepare-image", input, &result)
+	return &result, err
+}
+
+type MediaUploadResult struct {
+	ID                 string `json:"id"`
+	MimeType           string `json:"mime_type"`
+	URL                string `json:"url"`
+	Size               int64  `json:"size"`
+	Deduped            bool   `json:"deduped"`
+	AltText            string `json:"alt_text"`
+	OriginalFilename   string `json:"original_filename"`
+	Source             string `json:"source"`
+	AssetKind          string `json:"asset_kind"`
+	RetentionClass     string `json:"retention_class"`
+	ParentMediaID      string `json:"parent_media_id,omitempty"`
+	DesignDocumentID   string `json:"design_document_id,omitempty"`
+	DesignPageID       string `json:"design_page_id,omitempty"`
+	ProcessingStatus   string `json:"processing_status"`
+	ProcessingProgress int    `json:"processing_progress"`
+	AnalysisStatus     string `json:"analysis_status"`
+	AnalysisError      string `json:"analysis_error,omitempty"`
+	PosterThumbnailURL string `json:"poster_thumbnail_url,omitempty"`
 }

@@ -13,27 +13,22 @@
  *
  * As with RIFE, `freeDimensionOverrides` is load-bearing rather than an optimization: pinning the
  * input dims folds the graph to 42 nodes with zero shape-computation ops, all on the WebGPU EP.
- * Sessions are therefore per (variant, resolution) and cached across a whole bake.
+ * Sessions are therefore per resolution and cached across a whole bake.
  *
  * Worker-safe: no DOM access.
  */
 
-import { createLogger } from '../../../workspace-fs/logger';
-import { getOrt, type OrtModule, type OrtSession } from '../ort-runtime';
+import { createLogger } from '@openpost/editor-shared/workspace';
+import {
+	getOrt,
+	type OrtModule,
+	type OrtSession
+} from '@openpost/editor-shared/media/processing/ort-runtime';
 import { planarRgbLength } from '../planar-rgb';
-import animationUrl from './models/anime4k_cnn_2x_m_an.onnx?url';
-import threeDUrl from './models/anime4k_cnn_2x_m_3d.onnx?url';
-import liveActionUrl from './models/anime4k_cnn_2x_m_rl.onnx?url';
+import modelUrl from './models/anime4k_cnn_2x_m_rl.onnx?url';
 import { upscaledSize } from './upscale-size';
-import type { UpscaleVariant } from './upscale-variant';
 
 const logger = createLogger('Anime4kUpscaler');
-
-const MODEL_URLS = {
-	liveAction: liveActionUrl,
-	animation: animationUrl,
-	threeD: threeDUrl
-} satisfies Record<UpscaleVariant, string>;
 
 export type UpscaleBackend = 'webgpu' | 'wasm';
 
@@ -48,7 +43,7 @@ function disposeTensor(tensor: InstanceType<OrtModule['Tensor']>): void {
 }
 
 /**
- * Holds the model bytes for one variant plus a cache of compiled per-resolution sessions.
+ * Holds the model bytes plus a cache of compiled per-resolution sessions.
  * Construct once per worker and keep it warm across a bake; terminating the worker frees it.
  */
 export class Anime4kUpscaler {
@@ -58,8 +53,6 @@ export class Anime4kUpscaler {
 	private readonly sessions = new Map<string, OrtSession>();
 	private readyPromise: Promise<void> | null = null;
 
-	constructor(private readonly variant: UpscaleVariant) {}
-
 	// The three public members below are reached only from `upscale-worker.ts`, across a
 	// `new Worker(new URL(...))` edge that static analysis cannot follow.
 	// fallow-ignore-next-line unused-class-member
@@ -68,7 +61,6 @@ export class Anime4kUpscaler {
 	}
 
 	/** Load the bundled weights and probe for WebGPU. Idempotent and concurrency-safe. */
-	// fallow-ignore-next-line unused-class-member
 	ready(): Promise<void> {
 		if (!this.readyPromise) {
 			this.readyPromise = this.load().catch((error) => {
@@ -83,17 +75,15 @@ export class Anime4kUpscaler {
 	private async load(): Promise<void> {
 		this.ort = await getOrt();
 
-		const url = MODEL_URLS[this.variant];
-		const response = await fetch(url);
+		const response = await fetch(modelUrl);
 		if (!response.ok) {
-			throw new Error(`Failed to load upscale model ${this.variant}: HTTP ${response.status}`);
+			throw new Error(`Failed to load upscale model: HTTP ${response.status}`);
 		}
 		this.modelBytes = new Uint8Array(await response.arrayBuffer());
 
 		const hasWebGpu = Boolean(globalThis.navigator?.gpu);
 		this.backend = hasWebGpu ? 'webgpu' : 'wasm';
 		logger.info('Anime4K model loaded', {
-			variant: this.variant,
 			bytes: this.modelBytes.byteLength,
 			backend: this.backend
 		});

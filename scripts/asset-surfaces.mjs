@@ -24,6 +24,7 @@ const surfaceSourceDirectories = Object.freeze({
   docs: [path.join(repositoryRoot, "apps/docs")],
   marketing: [
     path.join(repositoryRoot, "apps/marketing", "src"),
+    path.join(repositoryRoot, "apps/marketing", "scripts"),
     path.join(repositoryRoot, "apps/marketing", "functions"),
   ],
 });
@@ -114,6 +115,9 @@ async function dynamicMarketingReferences(root = repositoryRoot) {
   );
   for (const extension of browserExtensions) {
     references.add(extension.screenshot.replace(/^\/assets\//u, ""));
+    for (const screenshot of extension.screenshots) {
+      references.add(screenshot.src.replace(/^\/assets\//u, ""));
+    }
   }
   for (const guide of marketingGuides) {
     if (guide.comparison) references.add(guide.comparison.logo.replace(/^\/assets\//u, ""));
@@ -222,7 +226,7 @@ async function sha256File(file) {
   return hash.digest("hex");
 }
 
-export async function assetSizeReport(manifest = assetSurfaceManifest, root = repositoryRoot) {
+async function assetSizeReport(manifest = assetSurfaceManifest, root = repositoryRoot) {
   const sourceDirectory = path.join(root, "assets");
   const sourceFiles = await listFiles(sourceDirectory);
   const sourceBytes = (

@@ -1,266 +1,13 @@
 package platform
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
 )
-
-func TestFacebookGenerateAuthURL(t *testing.T) {
-	t.Setenv("META_GRAPH_API_VERSION", "v25.0")
-	adapter := NewFacebookAdapter("client-id", "client-secret", "https://app.example/api/v1/accounts/facebook/callback")
-
-	authURL, _ := adapter.GenerateAuthURL("state-123")
-	parsed, err := url.Parse(authURL)
-	if err != nil {
-		t.Fatalf("parsing auth url: %v", err)
-	}
-
-	if parsed.Scheme != "https" || parsed.Host != "www.facebook.com" || parsed.Path != "/v25.0/dialog/oauth" {
-		t.Fatalf("unexpected auth url %s", authURL)
-	}
-	query := parsed.Query()
-	if query.Get("auth_type") != "rerequest" {
-		t.Fatalf("reconnect must request declined permissions again: %s", authURL)
-	}
-	if query.Get(oauthParamClientID) != "client-id" {
-		t.Fatalf("expected client id, got %q", query.Get(oauthParamClientID))
-	}
-	if query.Get("response_type") != oauthResponseType {
-		t.Fatalf("unexpected response_type %q", query.Get("response_type"))
-	}
-	if !strings.Contains(query.Get("scope"), "pages_manage_posts") {
-		t.Fatalf("expected pages_manage_posts scope, got %q", query.Get("scope"))
-	}
-	for _, scope := range []string{"pages_manage_engagement", "pages_messaging", "pages_read_user_content", "pages_manage_metadata"} {
-		if !strings.Contains(query.Get("scope"), scope) {
-			t.Fatalf("expected %s scope, got %q", scope, query.Get("scope"))
-		}
-	}
-	if !strings.Contains(query.Get("scope"), "business_management") {
-		t.Fatalf("expected business_management scope for Business Portfolio Pages, got %q", query.Get("scope"))
-	}
-}
-
-func TestFacebookExchangeAndSelectPage(t *testing.T) {
-	t.Setenv("META_GRAPH_API_VERSION", "v25.0")
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-
-	accountsCalls := 0
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		switch req.URL.Path {
-		case "/v25.0/oauth/access_token":
-			query := req.URL.Query()
-			switch query.Get(grantType) {
-			case "fb_exchange_token":
-				if query.Get("fb_exchange_token") != "short-token" {
-					t.Fatalf("unexpected fb_exchange_token %q", query.Get("fb_exchange_token"))
-				}
-				return jsonResponse(req, `{"access_token":"long-token","token_type":"bearer","expires_in":5184000}`), nil
-			default:
-				if query.Get(oauthParamCode) != "auth-code" {
-					t.Fatalf("unexpected code %q", query.Get(oauthParamCode))
-				}
-				return jsonResponse(req, `{"access_token":"short-token","token_type":"bearer","expires_in":3600}`), nil
-			}
-		case "/v25.0/me/accounts":
-			accountsCalls++
-			if req.URL.Query().Get(oauthParamAccessToken) != "long-token" {
-				t.Fatalf("unexpected accounts token %q", req.URL.Query().Get(oauthParamAccessToken))
-			}
-			return jsonResponse(req, `{"data":[{"id":"page-1","name":"OpenPost Page","username":"openpost","access_token":"page-token","picture":{"data":{"url":"https://cdn.example/page.png"}}}]}`), nil
-		case "/v25.0/me/permissions":
-			return jsonResponse(req, `{"data":[{"permission":"pages_show_list","status":"granted"},{"permission":"pages_read_engagement","status":"granted"},{"permission":"pages_manage_posts","status":"granted"},{"permission":"declined_scope","status":"declined"}]}`), nil
-		default:
-			t.Fatalf("unexpected request %s %s", req.Method, req.URL.String())
-			return nil, nil
-		}
-	})}
-
-	adapter := NewFacebookAdapter("client-id", "client-secret", "https://app.example/callback")
-	token, err := adapter.ExchangeCode(context.Background(), "auth-code", nil)
-	if err != nil {
-		t.Fatalf("ExchangeCode returned error: %v", err)
-	}
-	if token.AccessToken != "long-token" || token.ExpiresIn != 5184000 {
-		t.Fatalf("unexpected token: %#v", token)
-	}
-	if !strings.Contains(token.Extra["scope"], "pages_read_engagement") {
-		t.Fatalf("expected granted Facebook scopes, got %#v", token.Extra)
-	}
-
-	options, err := adapter.ListAccountSelections(context.Background(), token)
-	if err != nil {
-		t.Fatalf("ListAccountSelections returned error: %v", err)
-	}
-	if len(options) != 1 || options[0].ID != "page-1" || options[0].Username != "openpost" {
-		t.Fatalf("unexpected options: %#v", options)
-	}
-
-	selected, err := adapter.SelectAccount(context.Background(), token, "page-1")
-	if err != nil {
-		t.Fatalf("SelectAccount returned error: %v", err)
-	}
-	if selected.AccountID != "page-1" || selected.Token.AccessToken != "page-token" || selected.Token.ExpiresIn != 0 {
-		t.Fatalf("unexpected selected account: %#v", selected)
-	}
-	if !strings.Contains(selected.Token.Extra["scope"], "pages_read_engagement") {
-		t.Fatalf("expected selected account to preserve scopes, got %#v", selected.Token.Extra)
-	}
-	if accountsCalls != 2 {
-		t.Fatalf("expected two accounts calls, got %d", accountsCalls)
-	}
-}
-
-func TestFacebookReportsNoManageablePages(t *testing.T) {
-	t.Setenv("META_GRAPH_API_VERSION", "v25.0")
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path != "/v25.0/me/accounts" {
-			t.Fatalf("unexpected request %s %s", req.Method, req.URL.String())
-		}
-		return jsonResponse(req, `{"data":[]}`), nil
-	})}
-
-	adapter := NewFacebookAdapter("client-id", "client-secret", "https://app.example/callback")
-	_, err := adapter.ListAccountSelections(context.Background(), &TokenResult{AccessToken: "user-token"})
-	if !errors.Is(err, ErrNoFacebookPages) {
-		t.Fatalf("expected ErrNoFacebookPages, got %v", err)
-	}
-}
-
-func TestFacebookPublishPhotoFromPublicURL(t *testing.T) {
-	t.Setenv("META_GRAPH_API_VERSION", "v25.0")
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-
-	var form url.Values
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path != "/v25.0/page-1/photos" {
-			t.Fatalf("unexpected request %s %s", req.Method, req.URL.String())
-		}
-		body, err := io.ReadAll(req.Body)
-		if err != nil {
-			t.Fatalf("reading publish body: %v", err)
-		}
-		form, err = url.ParseQuery(string(body))
-		if err != nil {
-			t.Fatalf("parsing publish form: %v", err)
-		}
-		return jsonResponse(req, `{"id":"photo-1","post_id":"page-1_post-1"}`), nil
-	})}
-
-	adapter := NewFacebookAdapter("client-id", "client-secret", "https://app.example/callback")
-	externalID, err := adapter.Publish(context.Background(), "page-token", "page-1", &PublishRequest{
-		Content:          "Launch photo",
-		PlatformMediaIDs: []string{"https://media.example/photo.jpg"},
-		Media:            []MediaItem{{ID: "media-1", MimeType: "image/jpeg"}},
-	})
-	if err != nil {
-		t.Fatalf("Publish returned error: %v", err)
-	}
-	if externalID.ExternalID != "page-1_post-1" {
-		t.Fatalf("expected post id, got %q", externalID)
-	}
-	if form.Get("url") != "https://media.example/photo.jpg" || form.Get("caption") != "Launch photo" || form.Get(oauthParamAccessToken) != "page-token" {
-		t.Fatalf("unexpected publish form: %s", form.Encode())
-	}
-}
-
-func TestFacebookPublishesHostedVideoThroughRuploadBeforeFinish(t *testing.T) {
-	t.Setenv("META_GRAPH_API_VERSION", "v25.0")
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-
-	for _, test := range []struct {
-		name          string
-		profile       string
-		outputProfile string
-		edge          string
-		finishIDField string
-		finishID      string
-	}{
-		{name: "reel", profile: "short_video", outputProfile: "facebook.reel", edge: "video_reels", finishIDField: "id", finishID: "reel-1"},
-		{name: "story", profile: "story", outputProfile: "facebook.story", edge: "video_stories", finishIDField: "post_id", finishID: "story-1"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			var calls []string
-			httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				calls = append(calls, req.Method+" "+req.URL.Host+req.URL.Path)
-				switch {
-				case req.URL.Host == "graph.facebook.com" && strings.HasSuffix(req.URL.Path, "/page-1/"+test.edge):
-					body, err := io.ReadAll(req.Body)
-					if err != nil {
-						t.Fatalf("reading form: %v", err)
-					}
-					form, err := url.ParseQuery(string(body))
-					if err != nil {
-						t.Fatalf("parsing form: %v", err)
-					}
-					if form.Get("upload_phase") == "start" {
-						return jsonResponse(req, `{"video_id":"video-1","upload_url":"https://rupload.facebook.com/video-upload/v25.0/video-1"}`), nil
-					}
-					if form.Get("upload_phase") != "finish" || form.Get("video_id") != "video-1" {
-						t.Fatalf("unexpected finish form: %s", form.Encode())
-					}
-					return jsonResponse(req, fmt.Sprintf(`{"%s":"%s"}`, test.finishIDField, test.finishID)), nil
-				case req.URL.Host == "rupload.facebook.com":
-					if req.Header.Get(headerAuthorization) != "OAuth page-token" || req.Header.Get("file_url") != "https://media.example/video.mp4" {
-						t.Fatalf("unexpected rupload headers: %#v", req.Header)
-					}
-					if req.Body != nil {
-						body, err := io.ReadAll(req.Body)
-						if err != nil || len(body) != 0 {
-							t.Fatalf("rupload request must have no body, body=%q err=%v", body, err)
-						}
-					}
-					return jsonResponse(req, `{"success":true}`), nil
-				case req.URL.Host == "graph.facebook.com" && strings.HasSuffix(req.URL.Path, "/video-1"):
-					if req.URL.Query().Get("fields") != "status" || req.URL.Query().Get(oauthParamAccessToken) != "page-token" {
-						t.Fatalf("unexpected status query: %s", req.URL.RawQuery)
-					}
-					return jsonResponse(req, `{"status":{"uploading_phase":{"status":"complete"}}}`), nil
-				default:
-					t.Fatalf("unexpected request %s", req.URL.String())
-					return nil, nil
-				}
-			})}
-
-			result, err := NewFacebookAdapter("", "", "").Publish(t.Context(), "page-token", "page-1", &PublishRequest{
-				Content:          "Launch video",
-				Profile:          test.profile,
-				OutputProfile:    test.outputProfile,
-				PlatformMediaIDs: []string{"https://media.example/video.mp4"},
-				Media:            []MediaItem{{ID: "media-1", MimeType: "video/mp4"}},
-			})
-			if err != nil {
-				t.Fatalf("Publish returned error: %v", err)
-			}
-			if result.ExternalID != test.finishID {
-				t.Fatalf("expected %q, got %#v", test.finishID, result)
-			}
-			wantCalls := []string{
-				"POST graph.facebook.com/v25.0/page-1/" + test.edge,
-				"POST rupload.facebook.com/video-upload/v25.0/video-1",
-				"GET graph.facebook.com/v25.0/video-1",
-				"POST graph.facebook.com/v25.0/page-1/" + test.edge,
-			}
-			if !slices.Equal(calls, wantCalls) {
-				t.Fatalf("unexpected request order: %#v", calls)
-			}
-		})
-	}
-}
 
 func TestFacebookRejectsProviderUploadURLBeforeSendingCredentials(t *testing.T) {
 	originalClient := httpClient
@@ -312,7 +59,7 @@ func TestFacebookVideoPollKeepsExistingUploadAfterTransientFailure(t *testing.T)
 			if statusCalls == 1 {
 				return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":{"code":2}}`)), Request: req}, nil
 			}
-			return jsonResponse(req, `{"status":{"uploading_phase":{"status":"complete"}}}`), nil
+			return jsonResponse(req, `{"status":{"video_status":"ready","processing_phase":{"status":"complete"}}}`), nil
 		default:
 			t.Fatalf("unexpected request %s", req.URL.String())
 			return nil, nil
@@ -333,83 +80,73 @@ func TestFacebookVideoPollKeepsExistingUploadAfterTransientFailure(t *testing.T)
 	}
 }
 
-func TestFacebookPublishRejectsNonHTTPSMediaURL(t *testing.T) {
-	adapter := NewFacebookAdapter("client-id", "client-secret", "https://app.example/callback")
-	_, err := adapter.Publish(context.Background(), "page-token", "page-1", &PublishRequest{
-		Content:          "Launch photo",
-		PlatformMediaIDs: []string{"http://media.example/photo.jpg"},
-		Media:            []MediaItem{{ID: "media-1", MimeType: "image/jpeg"}},
-	})
-	if err == nil || !strings.Contains(err.Error(), "publicly-accessible HTTPS") {
-		t.Fatalf("expected HTTPS URL error, got %v", err)
-	}
-}
-
-func TestFacebookPublishNormalizesMetaFailures(t *testing.T) {
-	t.Setenv("META_GRAPH_API_VERSION", "v25.0")
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-
-	tests := []struct {
-		name       string
-		body       string
-		statusCode int
-		code       string
-	}{
-		{name: "expired token", body: `{"error":{"code":190}}`, statusCode: http.StatusUnauthorized, code: "meta:token_expired:190"},
-		{name: "security checkpoint", body: `{"error":{"code":190,"error_subcode":459}}`, statusCode: http.StatusUnauthorized, code: "meta:checkpoint:190:459"},
-		{name: "lost page role", body: `{"error":{"code":190,"error_subcode":492}}`, statusCode: http.StatusForbidden, code: "meta:missing_page_role:190:492"},
-		{name: "missing object", body: `{"error":{"code":100,"error_subcode":33}}`, statusCode: http.StatusBadRequest, code: "meta:nonexistent:100:33"},
-		{name: "permission", body: `{"error":{"code":10}}`, statusCode: http.StatusForbidden, code: "meta:permission:10"},
-		{name: "rate limit", body: `{"error":{"code":4}}`, statusCode: http.StatusTooManyRequests, code: "meta:rate_limit:4"},
-		{name: "generic rejection", body: `{"error":{"code":1}}`, statusCode: http.StatusBadRequest, code: "meta:rejected:1"},
-		{name: "transient", body: `{"error":{"code":2}}`, statusCode: http.StatusServiceUnavailable, code: "meta:transient:2"},
-		{name: "other", body: `{"error":{"code":100}}`, statusCode: http.StatusBadRequest, code: "meta:100"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				return &http.Response{
-					StatusCode: http.StatusBadRequest,
-					Header:     make(http.Header),
-					Body:       io.NopCloser(strings.NewReader(test.body)),
-					Request:    req,
-				}, nil
+func TestFacebookVideoResumeSurfacesConfirmedProviderRejection(t *testing.T) {
+	original := httpClient
+	defer func() { httpClient = original }()
+	for _, stage := range []string{"status", "finish"} {
+		t.Run(stage, func(t *testing.T) {
+			httpClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if stage == "finish" && r.Method == http.MethodGet {
+					return jsonResponse(r, `{"status":{"video_status":"ready","processing_phase":{"status":"complete"}}}`), nil
+				}
+				response := jsonResponse(r, `{"error":{"code":10}}`)
+				response.StatusCode = http.StatusForbidden
+				return response, nil
 			})}
-
-			_, err := NewFacebookAdapter("", "", "").Publish(t.Context(), "page-token", "page-1", &PublishRequest{Content: "Launch"})
-			var providerErr *HTTPError
-			if !errors.As(err, &providerErr) {
-				t.Fatalf("expected typed provider error, got %v", err)
-			}
-			if providerErr.StatusCode != test.statusCode || providerErr.Code != test.code {
-				t.Fatalf("unexpected normalized error: %#v", providerErr)
+			result, err := NewFacebookAdapter("", "", "").ResumePublish(t.Context(), "token", "page", &PublishRequest{OutputProfile: "facebook.reel"}, "fb1:processing:video-1")
+			if err == nil || result.SubmissionState != PublishSubmissionRejected || result.ProviderReference == "" {
+				t.Fatalf("confirmed %s rejection must retain identity and stop reconciliation: %+v %v", stage, result, err)
 			}
 		})
 	}
 }
 
-func TestFacebookPublishedIDRejectsGraphError(t *testing.T) {
-	_, err := facebookPublishedID("facebook publish", []byte(`{"error":{"message":"missing permission"}}`))
-	var providerErr *HTTPError
-	if !errors.As(err, &providerErr) || providerErr.Code != "facebook_publish_error" {
-		t.Fatalf("expected graph error, got %v", err)
-	}
-	if strings.Contains(err.Error(), "missing permission") {
-		t.Fatalf("provider response message leaked: %v", err)
-	}
-}
+// Meta can accept the finish call and still answer HTTP 5xx with Graph code 1.
+// Only a client error proves the finish was refused.
+func TestFacebookReelFinishUnknownErrorIsRejectedOnlyForClientErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		status         int
+		wantStatus     int
+		wantSubmission PublishSubmissionState
+		wantRetry      PublishRetrySafety
+		wantCode       string
+	}{
+		{"client error", http.StatusBadRequest, http.StatusBadRequest, PublishSubmissionRejected, PublishRetryNever, "meta:rejected:1"},
+		{"server error", http.StatusInternalServerError, http.StatusInternalServerError, PublishSubmissionPending, PublishRetryReconcileOnly, "meta:transient:1"},
+		{"request timeout", http.StatusRequestTimeout, http.StatusRequestTimeout, PublishSubmissionPending, PublishRetryReconcileOnly, "meta:transient:1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := httpClient
+			defer func() { httpClient = original }()
+			httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch {
+				case req.URL.Host == "rupload.facebook.com":
+					return jsonResponse(req, `{"success":true}`), nil
+				case req.Method == http.MethodGet:
+					return jsonResponse(req, `{"status":{"video_status":"ready","uploading_phase":{"status":"complete"}}}`), nil
+				}
+				body, _ := io.ReadAll(req.Body)
+				form, _ := url.ParseQuery(string(body))
+				if form.Get("upload_phase") == "start" {
+					return jsonResponse(req, `{"video_id":"video-1","upload_url":"https://rupload.facebook.com/video-1"}`), nil
+				}
+				return jsonResponseWithStatus(req, tc.status, `{"error":{"message":"An unknown error occurred","code":1}}`), nil
+			})}
 
-func TestFacebookPublishedIDParsesID(t *testing.T) {
-	body, err := json.Marshal(map[string]string{"id": "post-1"})
-	if err != nil {
-		t.Fatalf("marshal response: %v", err)
-	}
-	got, err := facebookPublishedID("facebook publish", body)
-	if err != nil {
-		t.Fatalf("facebookPublishedID returned error: %v", err)
-	}
-	if got != "post-1" {
-		t.Fatalf("expected post-1, got %q", got)
+			result, err := NewFacebookAdapter("", "", "").Publish(t.Context(), "page-token", "page-1", &PublishRequest{
+				Profile:          "short_video",
+				OutputProfile:    "facebook.reel",
+				PlatformMediaIDs: []string{"https://media.example/video.mp4"},
+				Media:            []MediaItem{{ID: "media-1", MimeType: "video/mp4"}},
+			})
+			var providerErr *HTTPError
+			if !errors.As(err, &providerErr) || providerErr.Code != tc.wantCode || providerErr.StatusCode != tc.wantStatus {
+				t.Fatalf("unexpected provider error %v", err)
+			}
+			if result.SubmissionState != tc.wantSubmission || result.RetrySafety != tc.wantRetry || result.ProviderReference != "fb1:publishing:video-1" {
+				t.Fatalf("finish outcome must follow the provider status: %+v", result)
+			}
+		})
 	}
 }

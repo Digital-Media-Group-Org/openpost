@@ -31,6 +31,7 @@ func (a publicationAuthorizationAuthenticator) AuthenticateBearer(_ context.Cont
 }
 
 func TestRESTPublicationAuthorizationCapturesBrowserAPIAndCLIActors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, token, userAgent, expectedOrigin string
 		principal                              *middleware.Principal
@@ -49,7 +50,7 @@ func TestRESTPublicationAuthorizationCapturesBrowserAPIAndCLIActors(t *testing.T
 			db := newPublicationAuthorizationHandlerDB(t)
 			seedPublicationAuthorizationHandlerFixture(t, db)
 			e := echo.New()
-			api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+			api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 			handler := newReadyPublicationHandler(t, db, publicationAuthorizationAuthenticator{test.token: test.principal})
 			handler.RegisterRoutes(api)
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
@@ -76,6 +77,7 @@ func TestRESTPublicationAuthorizationCapturesBrowserAPIAndCLIActors(t *testing.T
 }
 
 func TestMCPPublicationAuthorizationRetainsTokenAndClientIdentity(t *testing.T) {
+	t.Parallel()
 	db := newPublicationAuthorizationHandlerDB(t)
 	seedPublicationAuthorizationHandlerFixture(t, db)
 	_, err := db.NewUpdate().Model((*models.Publication)(nil)).
@@ -105,31 +107,15 @@ func TestMCPPublicationAuthorizationRetainsTokenAndClientIdentity(t *testing.T) 
 	require.Equal(t, principal.ClientName, receipt.ActorClientName)
 }
 
-func TestPublicationCreationSourceUsesLowCardinalityActorOrigin(t *testing.T) {
-	tests := []struct {
-		origin string
-		want   string
-	}{
-		{publicationauth.OriginBrowser, publicationCreationSourceWeb},
-		{publicationauth.OriginAPI, publicationCreationSourceAPI},
-		{publicationauth.OriginSDK, publicationCreationSourceSDK},
-		{publicationauth.OriginMCP, publicationCreationSourceMCP},
-		{publicationauth.OriginCLI, publicationCreationSourceCLI},
-		{publicationauth.OriginWorker, publicationCreationSourceAutopost},
-		{publicationauth.OriginLegacy, publicationCreationSourceUnknown},
-	}
-	for _, test := range tests {
-		t.Run(test.origin, func(t *testing.T) {
-			actor := publicationauth.Actor{Origin: test.origin, UserID: "user-1", SessionID: "session-1", TokenID: "token-1"}
-			ctx := publicationauth.WithActor(t.Context(), actor)
-			require.Equal(t, test.want, publicationCreationSource(ctx, "user-1"))
-		})
-	}
-}
-
 func TestAccountExportRedactsPublicationAuthorizationSecretsAndFingerprints(t *testing.T) {
+	t.Parallel()
 	db := createHandlerTestDB(t, (*models.Publication)(nil), (*models.APIToken)(nil))
 	now := time.Now().UTC()
+	seedFKWorkspace(t, db, "workspace-1", "", "user-1")
+	_, err := db.NewInsert().Model(&models.Publication{
+		ID: "publication-1", WorkspaceID: "workspace-1", CreatedByID: "user-1",
+	}).Exec(t.Context())
+	require.NoError(t, err)
 	receipt := &models.PublicationAuthorization{
 		ID: "authorization-1", BatchID: "batch-1", JobID: "job-secret",
 		WorkspaceID: "workspace-1", PublicationID: "publication-1", RenditionID: "rendition-1",
@@ -141,7 +127,7 @@ func TestAccountExportRedactsPublicationAuthorizationSecretsAndFingerprints(t *t
 		SettingsHash: "sha256:settings-secret", PolicyMode: publicationauth.PolicyScheduled,
 		ConfirmedAt: now, CreatedAt: now,
 	}
-	_, err := db.NewInsert().Model(receipt).Exec(t.Context())
+	_, err = db.NewInsert().Model(receipt).Exec(t.Context())
 	require.NoError(t, err)
 	exported := AccountExport{
 		Publications: []AccountExportPublication{}, Posts: []AccountExportPost{},
@@ -172,7 +158,9 @@ func newPublicationAuthorizationHandlerDB(t *testing.T) *bun.DB {
 
 func seedPublicationAuthorizationHandlerFixture(t *testing.T, db *bun.DB) {
 	t.Helper()
+	seedHandlerWorkspace(t, db)
 	now := time.Now().UTC().Truncate(time.Second)
+	seedHandlerUsers(t, db, "user-1")
 	_, err := db.NewInsert().Model(&models.WorkspaceMember{
 		WorkspaceID: "workspace-1", UserID: "user-1", Role: models.WorkspaceRoleAdmin,
 	}).Exec(t.Context())

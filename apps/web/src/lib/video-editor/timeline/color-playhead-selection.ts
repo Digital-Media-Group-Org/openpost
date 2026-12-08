@@ -1,4 +1,4 @@
-import type { TimelineItem, TimelineTrack } from '$lib/video-editor/project/types';
+import type { TimelineItem, TimelineTrack } from '#lib/video-editor/project/types.ts';
 import { isColorTimelineItem } from './color-mini-timeline';
 
 // Match FreeCut's Color-page target order: grade source footage before overlays
@@ -17,7 +17,7 @@ const GRADE_TYPE_PRIORITY = {
 	audio: Number.POSITIVE_INFINITY
 } satisfies Record<TimelineItem['type'], number>;
 
-export function colorItemSpansFrame(item: TimelineItem, frame: number): boolean {
+function colorItemSpansFrame(item: TimelineItem, frame: number): boolean {
 	return frame >= item.from && frame < item.from + item.durationInFrames;
 }
 

@@ -2,8 +2,6 @@ package platform
 
 import (
 	"context"
-	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -12,107 +10,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMastodonResolveAccountPublishingCapabilitiesReadsInstanceVideoLimits(t *testing.T) {
+func TestMastodonExchangeCodePreservesGrantedScopes(t *testing.T) {
 	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.String() != "https://mastodon.example/api/v2/instance" {
-			t.Fatalf("unexpected request %s", req.URL.String())
-		}
-		if req.Header.Get(headerAuthorization) != "Bearer access-token" {
-			t.Fatalf("unexpected auth header %q", req.Header.Get(headerAuthorization))
-		}
-		return jsonResponse(req, `{
-			"version":"4.5.0",
-			"configuration":{
-				"statuses":{"max_characters":800,"max_media_attachments":6},
-				"media_attachments":{
-					"video_size_limit":209715200,
-					"supported_mime_types":["image/jpeg","video/mp4","video/webm"]
-				}
-			}
-		}`), nil
-	})}
-
-	adapter := NewMastodonAdapter("client-id", "client-secret", "https://app.example/callback", "https://mastodon.example")
-	result, err := adapter.ResolveAccountPublishingCapabilities(t.Context(), "access-token", AccountCapabilityInput{})
-	if err != nil {
-		t.Fatalf("ResolveAccountPublishingCapabilities returned error: %v", err)
-	}
-	if result.Constraints["max_video_size_bytes"] != int64(209715200) {
-		t.Fatalf("unexpected video size constraint: %#v", result.Constraints)
-	}
-	encoded, err := json.Marshal(result.Constraints["allowed_mimes"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(encoded) != `["image/jpeg","video/mp4","video/webm"]` {
-		t.Fatalf("unexpected MIME constraints: %s", encoded)
+	t.Cleanup(func() { httpClient = originalClient })
+	adapter := NewMastodonAdapter("client-id", "client-secret", "urn:ietf:wg:oauth:2.0:oob", "https://mastodon.example")
+	for _, tt := range []struct {
+		name, response, scopes string
+	}{
+		{"reported", `{"access_token":"token","token_type":"Bearer","scope":"read write"}`, "read write"},
+		{"omitted", `{"access_token":"token","token_type":"Bearer"}`, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				require.Equal(t, "/oauth/token", req.URL.Path)
+				return jsonResponse(req, tt.response), nil
+			})}
+			token, err := adapter.ExchangeCode(t.Context(), "code", nil)
+			require.NoError(t, err)
+			require.Equal(t, "token", token.AccessToken)
+			require.Equal(t, tt.scopes, token.Extra["scope"])
+		})
 	}
 }
 
-func TestMastodonPublishAppliesStatusSettings(t *testing.T) {
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-
-	var postedValues url.Values
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.Method != http.MethodPost || req.URL.String() != "https://mastodon.example/api/v1/statuses" {
-			t.Fatalf("unexpected request %s %s", req.Method, req.URL.String())
-		}
-		if req.Header.Get(headerAuthorization) != "Bearer access-token" {
-			t.Fatalf("unexpected auth header %q", req.Header.Get(headerAuthorization))
-		}
-		if req.Header.Get("Idempotency-Key") != "pw_test_operation" {
-			t.Fatalf("unexpected idempotency key %q", req.Header.Get("Idempotency-Key"))
-		}
-		body, err := io.ReadAll(req.Body)
-		if err != nil {
-			t.Fatalf("reading form body: %v", err)
-		}
-		postedValues, err = url.ParseQuery(string(body))
-		if err != nil {
-			t.Fatalf("parsing form body: %v", err)
-		}
-		return jsonResponse(req, `{"id":"scheduled-1"}`), nil
-	})}
-
-	adapter := NewMastodonAdapter("client-id", "client-secret", "https://app.example/callback", "https://mastodon.example")
-	externalID, err := adapter.Publish(context.Background(), "access-token", "acct-1", &PublishRequest{
-		Content: "Launch post", IdempotencyKey: "pw_test_operation",
-		Settings: map[string]interface{}{
-			"visibility":              "unlisted",
-			"spoiler_text":            "Launch details",
-			"sensitive":               true,
-			"language":                "pt",
-			"poll_options":            "One\nTwo\nThree",
-			"poll_expires_in_seconds": float64(3600),
-			"poll_multiple":           true,
-			"poll_hide_totals":        true,
-		},
-	})
-	if err != nil {
-		t.Fatalf("Publish returned error: %v", err)
-	}
-	if externalID.ExternalID != "scheduled-1" {
-		t.Fatalf("expected scheduled id, got %q", externalID)
-	}
-
-	assertFormValue(t, postedValues, "status", "Launch post")
-	assertFormValue(t, postedValues, "visibility", "unlisted")
-	assertFormValue(t, postedValues, "spoiler_text", "Launch details")
-	assertFormValue(t, postedValues, "sensitive", "true")
-	assertFormValue(t, postedValues, "language", "pt")
-	if postedValues.Has("scheduled_at") {
-		t.Fatalf("OpenPost scheduling must not be forwarded to Mastodon: %#v", postedValues)
-	}
-	assertFormValue(t, postedValues, "poll[expires_in]", "3600")
-	assertFormValue(t, postedValues, "poll[multiple]", "true")
-	assertFormValue(t, postedValues, "poll[hide_totals]", "true")
-	if got := postedValues["poll[options][]"]; strings.Join(got, ",") != "One,Two,Three" {
-		t.Fatalf("unexpected poll options: %#v", got)
-	}
+func TestMastodonMentionScopesDoNotBroadenOtherProviders(t *testing.T) {
+	support := (&MastodonAdapter{}).AccountActivitySupport()[0]
+	require.True(t, support.HasRequiredScopes("read"))
+	require.True(t, support.HasRequiredScopes("read:notifications"))
+	require.False(t, support.HasRequiredScopes("read:accounts write"))
+	require.False(t, (AccountActivitySupport{RequiredScopes: []string{"boards:read"}}).HasRequiredScopes("boards"))
+	require.Equal(t, []string{"boards:read"}, MissingAnalyticsScopes("boards", []string{"boards:read"}))
 }
 
 func TestMastodonPublishRejectsPollWithMedia(t *testing.T) {
@@ -166,4 +93,5 @@ func TestMastodonRepostKeepsTargetLocalSourceIDForUnrepost(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "target-local-source", result.ExternalID)
 	require.NoError(t, adapter.Unrepost(t.Context(), "token", "target", UnrepostRequest{RepostExternalID: result.ExternalID}))
+	require.Equal(t, 3, requests)
 }

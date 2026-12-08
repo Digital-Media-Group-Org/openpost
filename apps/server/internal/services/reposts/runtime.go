@@ -16,6 +16,7 @@ import (
 	"github.com/openpost/backend/internal/services/lifecycle"
 	"github.com/openpost/backend/internal/services/organizationguard"
 	"github.com/openpost/backend/internal/services/providerwrite"
+	"github.com/openpost/backend/internal/services/publicationauth"
 	"github.com/openpost/backend/internal/services/publisher"
 	"github.com/uptrace/bun"
 )
@@ -175,8 +176,8 @@ func (s *Service) handleSweep(ctx context.Context) error {
 		Join("JOIN publications AS publication ON publication.id = rendition.publication_id").
 		Where("rendition.status = ?", models.RenditionStatusPublished).
 		Where("COALESCE(publication.actual_run_at, rendition.updated_at) >= ?", cutoff).
-		Where("publication.repost_override_json NOT LIKE ?", `%"mode":"off"%`).
-		Where("publication.repost_override_json LIKE ? OR EXISTS (SELECT 1 FROM repost_policies AS policy WHERE policy.workspace_id = publication.workspace_id AND policy.enabled = ?)", `%"mode":"custom"%`, true).
+		Where("COALESCE(publication.repost_override_json ->> 'mode', '') <> 'off'").
+		Where("publication.repost_override_json ->> 'mode' = 'custom' OR EXISTS (SELECT 1 FROM repost_policies AS policy WHERE policy.workspace_id = publication.workspace_id AND policy.enabled = ?)", true).
 		Scan(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("list repost sweep renditions: %w", err)
 	}
@@ -512,10 +513,16 @@ func (s *Service) executeRepostWrite(
 	jobExecution, _ := providerwrite.JobExecutionFromContext(ctx)
 	return providerwrite.New(s.db).Execute(ctx, providerwrite.Input{
 		OperationID: fmt.Sprintf("repost:%s:stage:%d", execution.ID, execution.CurrentStage),
-		JobID:       jobExecution.ID, WorkspaceID: execution.WorkspaceID,
+		// A repost is not a Publication delivery: provider_write_attempts
+		// binds authorization, Publication and rendition together or not at
+		// all, so the attempt carries none of them, like unrepost.
+		JobID: jobExecution.ID, WorkspaceID: execution.WorkspaceID,
 		SocialAccountID: target.ID, TargetKey: repostProviderKey(target),
 		Provider: target.Platform, Operation: "repost", PayloadFingerprint: fingerprint,
 	}, func(sendCtx context.Context, control *providerwrite.Control) (platform.PublishResult, error) {
+		if err := publicationauth.RequireUnreviewedRepost(sendCtx, s.db, execution.PublicationID); err != nil {
+			return platform.PublishResult{}, err
+		}
 		allowed, reason, quotaErr := s.checkProviderWriteQuota(sendCtx, execution.WorkspaceID)
 		if quotaErr != nil {
 			return platform.PublishResult{}, quotaErr
@@ -673,6 +680,7 @@ func repostSourceURL(source models.SocialAccount, rendition models.Rendition) st
 		source.AccountUsername,
 		source.InstanceURL,
 		rendition.ExternalID,
+		rendition.OutputProfile,
 	)
 }
 
@@ -826,10 +834,6 @@ func (s *Service) enqueueExecution(ctx context.Context, executionID, jobType str
 	if err != nil {
 		return err
 	}
-	job, err := jobregistry.NewJob(jobType, string(payload), runAt)
-	if err != nil {
-		return err
-	}
 	return s.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
 		var workspaceID string
 		if err := tx.NewSelect().Model((*models.RepostExecution)(nil)).Column("workspace_id").Where("id = ?", executionID).Scan(txCtx, &workspaceID); err != nil {
@@ -838,9 +842,10 @@ func (s *Service) enqueueExecution(ctx context.Context, executionID, jobType str
 		if err := organizationguard.LockWorkspace(txCtx, tx, workspaceID); err != nil {
 			return err
 		}
-		job.ScopeID = executionID
-		job.DedupeKey = jobType
-		_, err := tx.NewInsert().Model(job).On("CONFLICT DO NOTHING").Exec(txCtx)
+		_, _, err := jobregistry.Enqueue(txCtx, tx, jobregistry.Spec{
+			Type: jobType, Payload: string(payload), RunAt: runAt,
+			Identity: jobregistry.Identity{ScopeID: executionID, DedupeKey: jobType}, Coalesce: true,
+		})
 		return err
 	})
 }
@@ -852,14 +857,8 @@ func (s *Service) enqueue(ctx context.Context, jobType, payload string, runAt ti
 	if err != nil || exists {
 		return err
 	}
-	job, err := jobregistry.NewJob(jobType, payload, runAt)
-	if err != nil {
-		return err
-	}
-	if _, err := s.db.NewInsert().Model(job).On("CONFLICT DO NOTHING").Exec(ctx); err != nil {
-		return fmt.Errorf("enqueue %s: %w", jobType, err)
-	}
-	return nil
+	_, _, err = jobregistry.Enqueue(ctx, s.db, jobregistry.Spec{Type: jobType, Payload: payload, RunAt: runAt, Coalesce: true})
+	return err
 }
 
 func (s *Service) recordEvent(ctx context.Context, execution models.RepostExecution, status, message string, metadata map[string]any) {

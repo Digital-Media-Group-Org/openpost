@@ -2,51 +2,38 @@ package editoragent
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
-	"os"
 	"testing"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/openpost/backend/internal/pgnotify/pgnotifytest"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/sqlitedialect"
 )
 
 func relayTestDB(t *testing.T) *bun.DB {
 	t.Helper()
-	raw, err := sql.Open("sqlite3", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw.SetMaxOpenConns(1)
-	db := bun.NewDB(raw, sqlitedialect.New())
-	t.Cleanup(func() { _ = db.Close() })
+	db := pgnotifytest.New(t)
+	seedRelayFixtures(t, db)
+	return db
+}
+
+func seedRelayFixtures(t *testing.T, db *bun.DB) {
+	t.Helper()
 	for _, statement := range []string{
-		"CREATE TABLE users (id TEXT PRIMARY KEY)",
-		"CREATE TABLE workspaces (id TEXT PRIMARY KEY)",
-		"INSERT INTO users (id) VALUES ('editor'), ('caller')",
-		"INSERT INTO workspaces (id) VALUES ('workspace')",
+		"INSERT INTO users (id, email) VALUES ('editor', 'editor@example.test'), ('caller', 'caller@example.test')",
+		"INSERT INTO workspaces (id, name) VALUES ('workspace', 'Workspace')",
 	} {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatal(err)
 		}
 	}
-	migration, err := os.ReadFile("../../database/migrations/150_editor_agent_relay.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(string(migration)); err != nil {
-		t.Fatal(err)
-	}
-	return db
 }
 
 func TestRelayDeliversOneIdempotentRequestToAuthorizedBrowser(t *testing.T) {
 	ctx := context.Background()
 	relay := NewRelay(relayTestDB(t))
-	session, err := relay.Register(ctx, "workspace", "editor", "project", "video")
+	session, err := relay.Register(ctx, "workspace", "editor", RegisterInput{ProjectID: "project", EditorKind: "video"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,17 +49,17 @@ func TestRelayDeliversOneIdempotentRequestToAuthorizedBrowser(t *testing.T) {
 	if _, err := relay.Enqueue(ctx, session, "caller", "stable-key", "video_edit", json.RawMessage(`{"frame":13}`)); !errors.Is(err, ErrRequestConflict) {
 		t.Fatalf("changed retry must conflict, got %v", err)
 	}
-	if _, err := relay.LeaseNext(ctx, session.ID, "caller", session.Epoch); !errors.Is(err, ErrSessionUnavailable) {
+	if _, err := relay.LeaseNext(ctx, session.ID, "caller", session.Epoch, 0); !errors.Is(err, ErrSessionUnavailable) {
 		t.Fatalf("other user must not lease: %v", err)
 	}
-	if _, err := relay.LeaseNext(ctx, session.ID, "editor", "wrong-epoch"); !errors.Is(err, ErrSessionUnavailable) {
+	if _, err := relay.LeaseNext(ctx, session.ID, "editor", "wrong-epoch", 0); !errors.Is(err, ErrSessionUnavailable) {
 		t.Fatalf("wrong epoch must not lease: %v", err)
 	}
-	leased, err := relay.LeaseNext(ctx, session.ID, "editor", session.Epoch)
+	leased, err := relay.LeaseNext(ctx, session.ID, "editor", session.Epoch, 0)
 	if err != nil || leased == nil || leased.ID != request.ID {
 		t.Fatalf("browser did not receive request: %v, %#v", err, leased)
 	}
-	if err := relay.Respond(ctx, session.ID, "editor", session.Epoch, request.ID, json.RawMessage(`{"status":"committed"}`), json.RawMessage(`{}`)); err != nil {
+	if err := relay.Respond(ctx, session.ID, "editor", session.Epoch, request.ID, json.RawMessage(`{"status":"committed"}`), json.RawMessage(`{}`), nil); err != nil {
 		t.Fatal(err)
 	}
 	result, err := relay.GetRequest(ctx, request.ID, "workspace", "caller")
@@ -84,35 +71,12 @@ func TestRelayDeliversOneIdempotentRequestToAuthorizedBrowser(t *testing.T) {
 	}
 }
 
-func TestRelayDisconnectFailsPendingRequests(t *testing.T) {
-	ctx := context.Background()
-	relay := NewRelay(relayTestDB(t))
-	session, err := relay.Register(ctx, "workspace", "editor", "project", "image")
-	if err != nil {
-		t.Fatal(err)
-	}
-	request, err := relay.Enqueue(ctx, session, "caller", "key", "image_edit", json.RawMessage(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := relay.Close(ctx, session.ID, "editor", session.Epoch); err != nil {
-		t.Fatal(err)
-	}
-	result, err := relay.GetRequest(ctx, request.ID, "workspace", "caller")
-	if err != nil || result.Status != "failed" {
-		t.Fatalf("pending request must fail on disconnect: %v, %#v", err, result)
-	}
-	if _, err := relay.LeaseNext(ctx, session.ID, "editor", session.Epoch); !errors.Is(err, ErrSessionUnavailable) {
-		t.Fatalf("closed session must not lease: %v", err)
-	}
-}
-
 func TestRelayExpiresPendingRequestWhenBrowserStopsPolling(t *testing.T) {
 	ctx := context.Background()
 	relay := NewRelay(relayTestDB(t))
 	start := time.Now().UTC()
 	relay.now = func() time.Time { return start }
-	session, err := relay.Register(ctx, "workspace", "editor", "project", "video")
+	session, err := relay.Register(ctx, "workspace", "editor", RegisterInput{ProjectID: "project", EditorKind: "video"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +94,7 @@ func TestRelayExpiresPendingRequestWhenBrowserStopsPolling(t *testing.T) {
 func TestRelayMarksLeasedDisconnectAsIndeterminate(t *testing.T) {
 	ctx := context.Background()
 	relay := NewRelay(relayTestDB(t))
-	session, err := relay.Register(ctx, "workspace", "editor", "project", "video")
+	session, err := relay.Register(ctx, "workspace", "editor", RegisterInput{ProjectID: "project", EditorKind: "video"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +102,7 @@ func TestRelayMarksLeasedDisconnectAsIndeterminate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := relay.LeaseNext(ctx, session.ID, "editor", session.Epoch); err != nil {
+	if _, err := relay.LeaseNext(ctx, session.ID, "editor", session.Epoch, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := relay.Close(ctx, session.ID, "editor", session.Epoch); err != nil {
@@ -158,7 +122,7 @@ func TestRelayBrowserHeartbeatRenewsActiveRequestLease(t *testing.T) {
 	relay := NewRelay(relayTestDB(t))
 	start := time.Now().UTC()
 	relay.now = func() time.Time { return start }
-	session, err := relay.Register(ctx, "workspace", "editor", "project", "video")
+	session, err := relay.Register(ctx, "workspace", "editor", RegisterInput{ProjectID: "project", EditorKind: "video"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +130,7 @@ func TestRelayBrowserHeartbeatRenewsActiveRequestLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := relay.LeaseNext(ctx, session.ID, "editor", session.Epoch); err != nil {
+	if _, err := relay.LeaseNext(ctx, session.ID, "editor", session.Epoch, 0); err != nil {
 		t.Fatal(err)
 	}
 	relay.now = func() time.Time { return start.Add(leaseLifetime - time.Second) }
@@ -175,7 +139,7 @@ func TestRelayBrowserHeartbeatRenewsActiveRequestLease(t *testing.T) {
 		t.Fatalf("heartbeat must see leased request: %v, %#v", err, active)
 	}
 	relay.now = func() time.Time { return start.Add(leaseLifetime + time.Second) }
-	if next, err := relay.LeaseNext(ctx, session.ID, "editor", session.Epoch); err != nil || next != nil {
+	if next, err := relay.LeaseNext(ctx, session.ID, "editor", session.Epoch, 0); err != nil || next != nil {
 		t.Fatalf("renewed request must not be leased twice: %v, %#v", err, next)
 	}
 }

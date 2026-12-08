@@ -6,31 +6,31 @@
 		workspaceSocialSetsQueryOptions,
 		type SocialAccount
 	} from '@openpost/query-catalog';
-	import { queryAPI } from '$lib/query/api';
-	import SocialSetControl from '$lib/components/social-set-control.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import { Button } from '$lib/components/ui/button';
+	import { queryAPI } from '#lib/query/api.ts';
+	import SocialSetControl from '#lib/components/social-set-control.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
 	import type { Value } from './api';
-	import { builderDestinationIssue } from './validation';
-	import { m } from '$lib/paraglide/messages';
+	import { draftDestinationIssue } from './validation';
+	import { m } from '#lib/paraglide/messages.js';
 
 	let {
 		workspaceID,
 		accounts,
 		inputs,
 		readonly = false,
-		required = false,
 		onchange
 	}: {
 		workspaceID: string;
 		accounts: SocialAccount[];
 		inputs: Record<string, Value>;
 		readonly?: boolean;
-		required?: boolean;
 		onchange: (inputs: Record<string, Value>) => void;
 	} = $props();
 	const uid = $props.id();
-	const issue = $derived(required ? builderDestinationIssue(inputs) : '');
+	const issue = $derived(draftDestinationIssue(inputs));
+	// A new step starts empty; say what is needed, and show it as an error once the author has chosen.
+	let touched = $state(false);
 	const sets = createQuery(() => workspaceSocialSetsQueryOptions(queryAPI, workspaceID));
 	const capabilities = createQuery(() => capabilityCatalogQueryOptions(queryAPI));
 	// Subscribe to both reads before short-circuiting their combined state.
@@ -54,17 +54,22 @@
 	);
 
 	function selectAccounts(ids: string[]) {
+		touched = true;
 		onchange({ social_set_id: { literal: '' }, account_ids: { literal: ids } });
 	}
 </script>
 
 <fieldset class="min-w-0 space-y-3" aria-describedby={issue ? `${uid}-error` : undefined}>
 	<legend class="mb-2 text-sm font-medium"
-		>{m.workflows_destinations()}{#if required}<span aria-hidden="true" class="text-destructive">
-				*</span
-			>{/if}</legend
+		>{m.workflows_destinations()} <span aria-hidden="true" class="text-destructive">*</span></legend
 	>
-	{#if issue}<p id={`${uid}-error`} role="status" class="text-xs text-destructive">{issue}</p>{/if}
+	{#if issue}<p
+			id={`${uid}-error`}
+			role="status"
+			class="text-xs {touched ? 'text-destructive' : 'text-muted-foreground'}"
+		>
+			{issue}
+		</p>{/if}
 	{#if reads.capabilities.data && reads.sets.data}<SocialSetControl
 			workspaceId={workspaceID}
 			{accounts}
@@ -72,8 +77,10 @@
 			selectedAccountIds={selectedAccounts}
 			selectedSetId={setID}
 			disabled={readonly}
-			onApply={(set) =>
-				onchange({ social_set_id: { literal: set?.id ?? '' }, account_ids: { literal: [] } })}
+			onApply={(set) => {
+				touched = true;
+				onchange({ social_set_id: { literal: set?.id ?? '' }, account_ids: { literal: [] } });
+			}}
 			onToggle={(account) =>
 				selectAccounts(
 					selectedAccounts.includes(account.id)
@@ -85,8 +92,6 @@
 		/>{/if}
 	{#if setID && !reads.sets.pending && !reads.sets.error && !selectedSet}
 		<InlineNotice tone="error" message={m.workflows_set_missing()} />
-	{:else if setID}
-		<p class="text-xs leading-5 text-muted-foreground">{m.workflows_set_help()}</p>
 	{/if}
 	{#if reads.capabilities.pending || reads.sets.pending}<p
 			role="status"

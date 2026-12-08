@@ -21,6 +21,7 @@ import (
 	"github.com/openpost/backend/internal/services/entitlements"
 	"github.com/openpost/backend/internal/services/identity"
 	"github.com/openpost/backend/internal/services/usage"
+	"github.com/openpost/backend/internal/services/workspaceaccess"
 	"github.com/openpost/backend/internal/telemetry"
 	"github.com/uptrace/bun"
 )
@@ -85,7 +86,7 @@ func (h *BillingHandler) RegisterAPIRoutes(api huma.API) {
 		Summary:     "Create or validate a hosted plan purchase choice",
 		Description: "Returns canonical plan, price, trial, payment, and expiry facts in an integrity-protected continuation token.",
 		Tags:        []string{"Billing"},
-		Errors:      []int{400, 503},
+		Errors:      []int{400, 501},
 	}, h.createPurchaseChoice)
 
 	huma.Register(api, huma.Operation{
@@ -96,7 +97,7 @@ func (h *BillingHandler) RegisterAPIRoutes(api huma.API) {
 		Description: "Creates the signed-in Owner's first Workspace and one checkout attempt bound to the confirmed purchase choice. Exact retries resume the same attempt.",
 		Tags:        []string{"Billing"},
 		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
-		Errors:      []int{400, 403, 409, 503},
+		Errors:      []int{400, 403, 409, 501},
 	}, h.confirmFirstWorkspacePurchase)
 
 	huma.Register(api, huma.Operation{
@@ -116,7 +117,7 @@ func (h *BillingHandler) RegisterAPIRoutes(api huma.API) {
 		Summary:     "Create billing checkout",
 		Tags:        []string{"Billing"},
 		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
-		Errors:      []int{400, 403, 503},
+		Errors:      []int{400, 403, 501},
 	}, h.createCheckout)
 
 	huma.Register(api, huma.Operation{
@@ -126,7 +127,7 @@ func (h *BillingHandler) RegisterAPIRoutes(api huma.API) {
 		Summary:     "Get public Paddle checkout configuration",
 		Description: "Returns only the browser-safe Paddle.js token and environment needed by Paddle transaction payment links.",
 		Tags:        []string{"Billing"},
-		Errors:      []int{503},
+		Errors:      []int{501},
 	}, h.getCheckoutConfig)
 
 	huma.Register(api, huma.Operation{
@@ -137,7 +138,7 @@ func (h *BillingHandler) RegisterAPIRoutes(api huma.API) {
 		Description: "Returns the browser-safe checkout configuration only when the attempt belongs to the signed-in user.",
 		Tags:        []string{"Billing"},
 		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
-		Errors:      []int{404, 503},
+		Errors:      []int{404, 501},
 	}, h.resumeCheckout)
 
 	huma.Register(api, huma.Operation{
@@ -157,7 +158,7 @@ func (h *BillingHandler) RegisterAPIRoutes(api huma.API) {
 		Summary:     "Create billing portal session",
 		Tags:        []string{"Billing"},
 		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
-		Errors:      []int{400, 403, 503},
+		Errors:      []int{400, 403, 501},
 	}, h.createPortalSession)
 
 	huma.Register(api, huma.Operation{
@@ -177,7 +178,7 @@ func (h *BillingHandler) RegisterAPIRoutes(api huma.API) {
 		Summary:     "Create organization billing checkout",
 		Tags:        []string{"Billing"},
 		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
-		Errors:      []int{400, 403, 503},
+		Errors:      []int{400, 403, 501},
 	}, h.createOrganizationCheckout)
 
 	huma.Register(api, huma.Operation{
@@ -187,7 +188,7 @@ func (h *BillingHandler) RegisterAPIRoutes(api huma.API) {
 		Summary:     "Create organization billing portal session",
 		Tags:        []string{"Billing"},
 		Middlewares: huma.Middlewares{middleware.AuthMiddleware(api, h.auth)},
-		Errors:      []int{400, 403, 503},
+		Errors:      []int{400, 403, 501},
 	}, h.createOrganizationPortalSession)
 }
 
@@ -238,7 +239,7 @@ func (h *BillingHandler) confirmFirstWorkspacePurchase(ctx context.Context, inpu
 	userID := middleware.GetUserID(ctx)
 	workspaceName := strings.TrimSpace(input.Body.WorkspaceName)
 	if workspaceName == "" {
-		return nil, huma.Error400BadRequest("workspace name is required")
+		return nil, huma.Error400BadRequest("Enter a name for the workspace.")
 	}
 	choice, err := h.billing.ResolvePurchaseChoice(input.Body.PurchaseChoiceToken, input.Body.PlanID, input.Body.BillingPeriod)
 	if err != nil {
@@ -301,7 +302,7 @@ type PurchaseChoiceOutput struct {
 
 func (h *BillingHandler) createPurchaseChoice(_ context.Context, input *CreatePurchaseChoiceInput) (*PurchaseChoiceOutput, error) {
 	if h.billing == nil {
-		return nil, huma.Error503ServiceUnavailable("purchase choices are not configured for this instance")
+		return nil, huma.NewError(http.StatusNotImplemented, billingNotConfiguredDetail)
 	}
 	var (
 		choice billing.PurchaseChoice
@@ -332,12 +333,10 @@ func purchaseChoiceAPIError(err error) error {
 	case errors.Is(err, billing.ErrPurchaseChoiceMismatch):
 		problemType = purchaseChoiceMismatchProblem
 	}
-	return &huma.ErrorModel{
-		Type:   problemType,
-		Title:  "Invalid purchase choice",
-		Status: http.StatusBadRequest,
-		Detail: err.Error(),
-	}
+	problem := newProblem(http.StatusBadRequest, "purchase_choice_"+problemType[strings.LastIndex(problemType, ":")+1:], err.Error())
+	problem.Type = problemType
+	problem.Title = "Invalid purchase choice"
+	return problem
 }
 
 func purchaseChoiceResponse(choice billing.PurchaseChoice) PurchaseChoiceResponse {
@@ -396,7 +395,7 @@ type BillingStatusResponse struct {
 	Usage               map[string]int64            `json:"usage,omitempty" doc:"Current-month product usage counters for a mirrored subscription"`
 	PeriodStart         string                      `json:"period_start,omitempty" doc:"UTC month start for the usage counters"`
 	ProviderCosts       []usage.ProviderCostSummary `json:"provider_costs" doc:"Confirmed hosted provider-cost estimates and unresolved reservations, separate from the product subscription"`
-	BillingContactEmail string                      `json:"billing_contact_email,omitempty" doc:"Billing contact email from the latest Paddle customer snapshot"`
+	BillingContactEmail string                      `json:"billing_contact_email,omitempty" doc:"Billing contact email from the latest Paddle customer snapshot, only for people who can manage billing"`
 }
 
 type BillingStatusOutput struct {
@@ -495,6 +494,9 @@ func (h *BillingHandler) billingStatusForOrganization(
 		return nil, huma.Error500InternalServerError("failed to parse billing entitlements")
 	}
 	response.Limits = limits
+	if !canManageBilling {
+		return &BillingStatusOutput{Body: response}, nil
+	}
 	var billingContactEmail string
 	err = h.db.NewSelect().
 		Model((*models.BillingCustomer)(nil)).
@@ -896,9 +898,15 @@ func portalResponse(result billing.CustomerPortalResult) BillingURLResponse {
 	}
 }
 
+// billingNotConfiguredDetail is the user-safe answer when this server has no
+// billing provider; clients recognize the 501 status, not this text.
+const billingNotConfiguredDetail = "Billing isn't configured on this server."
+
 func billingAPIError(err error) error {
 	if billing.IsConfigurationError(err) {
-		return huma.NewError(http.StatusServiceUnavailable, err.Error())
+		// The missing setting names operator configuration; it stays in the log.
+		log.Printf("billing: %v", err)
+		return huma.NewError(http.StatusNotImplemented, billingNotConfiguredDetail)
 	}
 	return huma.Error400BadRequest(err.Error())
 }
@@ -906,17 +914,6 @@ func billingAPIError(err error) error {
 func (h *BillingHandler) ensureReady() error {
 	if h.billing == nil || h.db == nil || h.auth == nil || h.usage == nil {
 		return huma.Error500InternalServerError("billing API is not configured")
-	}
-	return nil
-}
-
-func (h *BillingHandler) checkWorkspaceAccess(ctx context.Context, workspaceID, userID string) error {
-	allowed, err := workspaceReadAllowed(ctx, h.db, workspaceID, userID)
-	if err != nil {
-		return huma.Error500InternalServerError("failed to check workspace access")
-	}
-	if !allowed {
-		return huma.Error403Forbidden("workspace not accessible")
 	}
 	return nil
 }
@@ -938,7 +935,7 @@ func (h *BillingHandler) resolveBillingScope(ctx context.Context, organizationID
 	if workspaceID == "" {
 		return "", "", huma.Error400BadRequest("organization_id or workspace_id is required")
 	}
-	if err := h.checkWorkspaceAccess(ctx, workspaceID, userID); err != nil {
+	if err := requireWorkspaceLevel(ctx, h.db, workspaceID, userID, workspaceaccess.LevelRead); err != nil {
 		return "", "", err
 	}
 	return h.resolveWorkspaceBillingScope(ctx, workspaceID, userID)

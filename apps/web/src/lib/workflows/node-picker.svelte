@@ -1,19 +1,22 @@
 <script lang="ts">
-	import * as Sheet from '$lib/components/ui/sheet';
+	import * as Sheet from '#lib/components/ui/sheet/index.ts';
 	import { recipes } from './recipes';
 	import { actionCatalog, actionCategory, sourceIcon, sourceLabel } from './catalog';
 	import NodeIcon from './node-icon.svelte';
 	import type { Step, Source } from './api';
-	import { Input } from '$lib/components/ui/input';
-	import { Button } from '$lib/components/ui/button';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import { m } from '$lib/paraglide/messages';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Tabs from '#lib/components/ui/tabs/index.ts';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	let {
+		sourceKind,
 		onrecipe,
 		onadd,
 		onsource,
 		onclose
 	}: {
+		sourceKind: Source['kind'];
 		onrecipe: (id: string) => void;
 		onadd: (kind: Step['kind']) => void;
 		onsource: (kind: Source['kind']) => void;
@@ -33,12 +36,40 @@
 		{ id: 'data', label: m.workflows_data_group() },
 		{ id: 'tools', label: m.workflows_tools_group() }
 	]);
+	// Founders mostly turn sources into posts, so content steps lead. Comment actions answer
+	// one incoming comment and only appear after a comment trigger.
+	const priority: Step['kind'][] = [
+		'build_draft',
+		'create_draft',
+		'approval',
+		'schedule',
+		'wait',
+		'condition',
+		'ai_text',
+		'ai_decision'
+	];
+	const rank = (kind: Step['kind']) => {
+		const index = priority.indexOf(kind);
+		return index === -1 ? priority.length : index;
+	};
+	const commentKinds = new Set<Step['kind']>([
+		'comment_reply',
+		'private_comment_reply',
+		'comment_handoff'
+	]);
 	const entries = $derived(
-		actionCatalog().filter(
-			(item) =>
-				(group === 'all' || actionCategory(item.kind) === group) &&
-				`${item.label} ${item.description}`.toLowerCase().includes(search.toLowerCase())
-		)
+		actionCatalog()
+			.filter(
+				(item) =>
+					(sourceKind === 'comment_received' || !commentKinds.has(item.kind)) &&
+					(group === 'all' || actionCategory(item.kind) === group) &&
+					`${item.label} ${item.description}`.toLowerCase().includes(search.toLowerCase())
+			)
+			.sort((a, b) =>
+				sourceKind === 'comment_received'
+					? Number(!commentKinds.has(a.kind)) - Number(!commentKinds.has(b.kind))
+					: rank(a.kind) - rank(b.kind)
+			)
 	);
 	const recipeEntries = $derived(
 		recipes().filter((item) =>
@@ -48,6 +79,7 @@
 	const sources = $derived(
 		(
 			[
+				'comment_received',
 				'manual',
 				'interval',
 				'github_release',
@@ -90,19 +122,21 @@
 					aria-label={m.workflows_search_nodes()}
 				/>
 			</div>
-			<div class="flex flex-wrap gap-1 border-b px-3 pb-3">
-				{#each groups as entry}<Button
-						size="sm"
-						variant={group === entry.id ? 'secondary' : 'ghost'}
-						onclick={() => (group = entry.id)}>{entry.label}</Button
-					>{/each}
-			</div>
+			<Tabs.Root
+				value={group}
+				onValueChange={(next) => (group = next)}
+				class="no-scrollbar overflow-x-auto border-b px-3 pb-3"
+			>
+				<Tabs.List class="w-max">
+					{#each groups as entry}<Tabs.Trigger value={entry.id}>{entry.label}</Tabs.Trigger>{/each}
+				</Tabs.List>
+			</Tabs.Root>
 			<div class="min-h-0 flex-1 overflow-y-auto p-2">
 				{#if group === 'recipes'}
 					{#each recipeEntries as entry}
 						<button
 							type="button"
-							class="flex w-full items-start gap-3 rounded-lg px-3 py-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+							class="flex w-full items-start gap-3 rounded-lg px-3 py-3 text-start hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
 							onclick={() => onrecipe(entry.id)}
 						>
 							<ThemeIcon role="repeat" class="mt-1 size-5 shrink-0" /><span
@@ -118,7 +152,7 @@
 						</p>{/if}
 				{:else if group === 'triggers'}{#each sources as kind}<button
 							type="button"
-							class="flex min-h-14 w-full items-center gap-3 rounded-lg px-3 py-3 text-left text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+							class="flex min-h-14 w-full items-center gap-3 rounded-lg px-3 py-3 text-start text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
 							onclick={() => onsource(kind)}
 							><NodeIcon icon={sourceIcon(kind)} category="triggers" size="sm" />{sourceLabel(
 								kind
@@ -126,7 +160,7 @@
 						>{/each}
 				{:else}{#each entries as entry}<button
 							type="button"
-							class="flex w-full items-start gap-3 rounded-lg px-3 py-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+							class="flex w-full items-start gap-3 rounded-lg px-3 py-3 text-start hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
 							onclick={() => onadd(entry.kind)}
 							><NodeIcon icon={entry.icon} category={actionCategory(entry.kind)} size="sm" /><span
 								><span class="block text-sm font-medium">{entry.label}</span><span

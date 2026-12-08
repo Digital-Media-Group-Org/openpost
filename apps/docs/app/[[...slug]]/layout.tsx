@@ -4,18 +4,29 @@ import { DocsLayout } from "fumadocs-ui/layouts/docs";
 import { source } from "@/lib/source";
 import { BrandMark } from "@/components/brand-mark";
 import { SidebarKeyboard } from "@/components/sidebar-keyboard";
-import { Github } from "lucide-react";
+import { documentationSections } from "@/lib/sections";
+
+const sectionIndexes = new Set<string>(documentationSections.map(({ href }) => href));
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   const tree = source.getPageTree();
-  const home = tree.children.find((node) => node.type === "page" && node.url === "/");
+  // The home page is a hub above the sections; the sidebar lists sections only.
+  // Each section's index is listed first as "Overview" so the sidebar does not
+  // repeat the section name the header already shows.
   const docsTree = {
     ...tree,
     children: tree.children
-      .filter((node) => node !== home)
+      .filter((node) => !(node.type === "page" && node.url === "/"))
       .map((node) =>
-        node.type === "folder" && node.name === "Guides" && home?.type === "page"
-          ? { ...node, index: home, children: [{ ...home, name: "Overview" }, ...node.children] }
+        node.type === "folder" && node.root
+          ? {
+              ...node,
+              children: node.children.map((child) =>
+                child.type === "page" && sectionIndexes.has(child.url)
+                  ? { ...child, name: "Overview" }
+                  : child,
+              ),
+            }
           : node,
       ),
   };
@@ -24,6 +35,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       <SectionNav />
       <DocsLayout
         tree={docsTree}
+        // Sections switch from the header strip on every screen size.
         tabs={false}
         nav={{
           title: (
@@ -38,16 +50,6 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           defaultOpenLevel: 0,
           footer: <AnalyticsChoices key="analytics-choices" />,
         }}
-        links={[
-          {
-            type: "icon",
-            url: "https://github.com/getopenpost/openpost",
-            text: "GitHub",
-            label: "GitHub",
-            icon: <Github aria-hidden="true" />,
-            external: true,
-          },
-        ]}
       >
         <SidebarKeyboard />
         {children}

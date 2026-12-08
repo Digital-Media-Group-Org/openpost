@@ -74,7 +74,7 @@ func TestRequiredSSOWorkspaceEnumerationUsesCredentialAccess(t *testing.T) {
 		},
 	}
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	publicationHandler := NewPublicationHandler(db, authenticator, nil)
 	publicationHandler.RegisterRoutes(api)
 	requestPublications := func(token, path string) *httptest.ResponseRecorder {
@@ -134,6 +134,12 @@ func seedWorkspaceSSOEnumerationFixture(t *testing.T, db *bun.DB) {
 			APITokenMode:            models.OrganizationSSOTokensScoped,
 			MaxTokenLifetimeSeconds: int((30 * 24 * time.Hour).Seconds()),
 		},
+		&models.Workspace{ID: inactiveEnumerationWorkspaceID, Name: "Inactive", CreatedAt: now.Add(3 * time.Hour)},
+		&models.Workspace{ID: protectedEnumerationWorkspaceID, Name: "Protected", OrganizationID: "organization-sso", CreatedAt: now.Add(2 * time.Hour)},
+		&models.Workspace{ID: publicEnumerationWorkspaceID, Name: "Public", CreatedAt: now.Add(time.Hour)},
+		&models.WorkspaceMember{WorkspaceID: protectedEnumerationWorkspaceID, UserID: "user-1", Role: models.WorkspaceRoleAdmin, Status: models.WorkspaceMemberStatusActive},
+		&models.WorkspaceMember{WorkspaceID: publicEnumerationWorkspaceID, UserID: "user-1", Role: models.WorkspaceRoleEditor, Status: models.WorkspaceMemberStatusActive},
+		&models.WorkspaceMember{WorkspaceID: inactiveEnumerationWorkspaceID, UserID: "user-1", Role: models.WorkspaceRoleAdmin, Status: models.WorkspaceMemberStatusInactive},
 		&models.APIToken{
 			ID: unboundEnumerationTokenID, UserID: "user-1", Name: "Unbound",
 			TokenHash: "enumeration-unbound-hash", TokenPrefix: "unbound", Scope: apitokens.ScopeCLI,
@@ -149,20 +155,6 @@ func seedWorkspaceSSOEnumerationFixture(t *testing.T, db *bun.DB) {
 		_, err := db.NewInsert().Model(model).Exec(ctx)
 		require.NoError(t, err)
 	}
-	workspaces := []models.Workspace{
-		{ID: inactiveEnumerationWorkspaceID, Name: "Inactive", CreatedAt: now.Add(3 * time.Hour)},
-		{ID: protectedEnumerationWorkspaceID, Name: "Protected", OrganizationID: "organization-sso", CreatedAt: now.Add(2 * time.Hour)},
-		{ID: publicEnumerationWorkspaceID, Name: "Public", CreatedAt: now.Add(time.Hour)},
-	}
-	_, err := db.NewInsert().Model(&workspaces).Exec(ctx)
-	require.NoError(t, err)
-	members := []models.WorkspaceMember{
-		{WorkspaceID: protectedEnumerationWorkspaceID, UserID: "user-1", Role: models.WorkspaceRoleAdmin, Status: models.WorkspaceMemberStatusActive},
-		{WorkspaceID: publicEnumerationWorkspaceID, UserID: "user-1", Role: models.WorkspaceRoleEditor, Status: models.WorkspaceMemberStatusActive},
-		{WorkspaceID: inactiveEnumerationWorkspaceID, UserID: "user-1", Role: models.WorkspaceRoleAdmin, Status: models.WorkspaceMemberStatusInactive},
-	}
-	_, err = db.NewInsert().Model(&members).Exec(ctx)
-	require.NoError(t, err)
 }
 
 func workspaceEnumerationContext(tokenID, workspaceID string) context.Context {

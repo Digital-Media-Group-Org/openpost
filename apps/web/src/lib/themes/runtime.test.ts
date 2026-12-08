@@ -1,12 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { resolveBuiltInTheme } from '@openpost/ui/themes/builtins.js';
-import type { ThemeAsset, ThemeFontFace, WebResolvedTheme } from '@openpost/ui/themes/contracts.js';
-import type { ThemeFontPlanEntry } from '@openpost/ui/themes/font-stage.js';
+import type { ThemeAsset, WebResolvedTheme } from '@openpost/ui/themes/contracts.js';
 import {
 	WebThemeRuntime,
 	isOpaqueThemeResourceUrl,
 	isSameOriginThemeResourceUrl,
-	themeSchemeToCssVariables,
 	type ThemeRuntimeLoaders,
 	type ThemeScope
 } from '@openpost/ui/themes/runtime.js';
@@ -48,7 +46,7 @@ function loaders(overrides: Partial<ThemeRuntimeLoaders> = {}): ThemeRuntimeLoad
 	};
 }
 
-function organizationTheme(family: 'studio' | 'notebook' = 'studio'): WebResolvedTheme {
+function organizationTheme(family: 'flat-blue' | 'soft-green' = 'flat-blue'): WebResolvedTheme {
 	const theme: WebResolvedTheme = resolveBuiltInTheme(family, 'light');
 	theme.id = 'theme-id';
 	theme.revision = '2';
@@ -77,7 +75,11 @@ describe('WebThemeRuntime', () => {
 
 	it('accepts only the exact immutable workspace revision query shape', () => {
 		const assetPath = '/api/v1/theme-assets/opaque-id/content';
-		const resourceScope = { kind: 'published', themeId: 'theme-id', revision: '2' } as const;
+		const resourceScope = {
+			kind: 'published',
+			themeId: 'theme-id',
+			revision: '2'
+		} as const;
 		expect(
 			isOpaqueThemeResourceUrl(
 				`${assetPath}?workspace_id=workspace-id&theme_id=theme-id&revision=2`,
@@ -123,9 +125,11 @@ describe('WebThemeRuntime', () => {
 				revision: '2'
 			})
 		).toBe(false);
-		expect(isOpaqueThemeResourceUrl(`${editorUrl}&revision=2`, { kind: 'editor-preview' })).toBe(
-			false
-		);
+		expect(
+			isOpaqueThemeResourceUrl(`${editorUrl}&revision=2`, {
+				kind: 'editor-preview'
+			})
+		).toBe(false);
 	});
 
 	it('stages organization-scoped resources only in marked editor previews', async () => {
@@ -135,7 +139,7 @@ describe('WebThemeRuntime', () => {
 			sourceUrl: '/api/v1/theme-assets/draft-paper/content?organization_id=organization-id',
 			mimeType: 'image/png'
 		} satisfies ThemeAsset;
-		const editorPreview = organizationTheme('notebook');
+		const editorPreview = organizationTheme('soft-green');
 		editorPreview.revision = 'draft-3';
 		editorPreview.webResourceScope = 'editor-preview';
 		editorPreview.assets = [resource];
@@ -149,7 +153,10 @@ describe('WebThemeRuntime', () => {
 		expect(await runtime.apply(editorPreview, applicationScope)).toBe(true);
 		expect(applicationScope.getAttribute('data-theme-fallback')).toBe('unsafe-resource');
 
-		const unmarkedPreview = { ...editorPreview, webResourceScope: 'published' as const };
+		const unmarkedPreview = {
+			...editorPreview,
+			webResourceScope: 'published' as const
+		};
 		const unmarkedScope = fakeScope();
 		expect(await runtime.applyScoped(unmarkedPreview, unmarkedScope)).toBe(true);
 		expect(unmarkedScope.getAttribute('data-theme-fallback')).toBe('unsafe-resource');
@@ -159,7 +166,7 @@ describe('WebThemeRuntime', () => {
 		const scope = fakeScope();
 		const runtimeLoaders = loaders();
 		const runtime = new WebThemeRuntime(runtimeLoaders);
-		const selected = organizationTheme('notebook');
+		const selected = organizationTheme('soft-green');
 		selected.assets.push({
 			id: 'remote-paper',
 			slot: 'background-texture',
@@ -169,175 +176,43 @@ describe('WebThemeRuntime', () => {
 
 		expect(await runtime.apply(selected, scope)).toBe(true);
 		expect(scope.getAttribute('data-theme-fallback')).toBe('unsafe-resource');
-		expect(scope.getAttribute('data-theme-id')).toBe('workshop');
+		expect(scope.getAttribute('data-theme-id')).toBe('dither-orange');
 		expect(runtimeLoaders.loadAssets).toHaveBeenCalledWith([]);
 	});
 
-	it('accepts only scoped opaque raster asset routes for previews', async () => {
+	it('rejects unsafe raster MIME and paths independently of resource scope', async () => {
 		const runtime = new WebThemeRuntime(loaders());
-		const selected: WebResolvedTheme = resolveBuiltInTheme('notebook', 'light');
+		const selected = organizationTheme('soft-green');
 		selected.assets.push({
-			id: 'unsafe-vector',
+			id: 'preview-paper',
 			slot: 'header-decoration',
-			sourceUrl: '/api/v1/theme-assets/unsafe-vector/content?organization_id=organization-id',
+			sourceUrl:
+				'/api/v1/theme-assets/preview-paper/content?workspace_id=workspace-id&theme_id=theme-id&revision=2',
 			mimeType: 'image/png'
 		});
-		Reflect.set(selected.assets[0]!, 'mimeType', 'image/svg+xml');
-		const scope = fakeScope();
-
-		expect(await runtime.apply(selected, scope)).toBe(true);
-		expect(scope.getAttribute('data-theme-fallback')).toBe('unsafe-resource');
-
-		selected.assets[0] = {
-			...selected.assets[0],
-			sourceUrl: '/uploads/unsafe-vector.png',
-			mimeType: 'image/png'
-		};
-		const secondScope = fakeScope();
-		expect(await runtime.apply(selected, secondScope)).toBe(true);
-		expect(secondScope.getAttribute('data-theme-fallback')).toBe('unsafe-resource');
-	});
-
-	it('accepts only discrete uploaded font weights from 100 through 900', async () => {
-		const scope = fakeScope();
-		const runtime = new WebThemeRuntime(loaders());
-		const selected = organizationTheme('notebook');
-		selected.fonts.push({
-			id: 'body-font',
-			family: 'Organization Sans',
-			sourceUrl:
-				'/api/v1/theme-assets/opaque-id/content?workspace_id=workspace-id&theme_id=theme-id&revision=2',
-			format: 'woff2',
-			weight: 450,
-			style: 'normal',
-			display: 'swap'
-		});
-
-		expect(await runtime.apply(selected, scope)).toBe(true);
-		expect(scope.getAttribute('data-theme-fallback')).toBe('unsafe-resource');
-	});
-
-	it('accepts the exact immutable workspace preview resource scope', async () => {
-		const runtimeLoaders = loaders();
-		const scope = fakeScope();
-		const runtime = new WebThemeRuntime(runtimeLoaders);
-		const selected = organizationTheme();
-		selected.manifest.typography.body.family = 'Organization Sans';
-		const face: ThemeFontFace = {
-			id: 'organization-sans-400',
-			family: 'Organization Sans',
-			sourceUrl:
-				'/api/v1/theme-assets/organization-sans-400/content?workspace_id=workspace-id&theme_id=theme-id&revision=2',
-			format: 'woff2',
-			weight: 400,
-			style: 'normal',
-			display: 'swap'
-		};
-		selected.fonts.push(face);
-
-		expect(await runtime.apply(selected, scope)).toBe(true);
-		expect(scope.getAttribute('data-theme-fallback')).toBeNull();
-		const uploaded = (vi.mocked(runtimeLoaders.stageFonts).mock.calls[0]?.[0].entries ?? []).filter(
-			(entry: ThemeFontPlanEntry) => entry.kind === 'uploaded'
+		const valid = fakeScope();
+		expect(await runtime.apply(selected, valid)).toBe(true);
+		expect(valid.getAttribute('data-theme-fallback'), 'valid scoped PNG control').toBeNull();
+		const vector = structuredClone(selected);
+		Reflect.set(vector.assets[0]!, 'mimeType', 'image/svg+xml');
+		const vectorScope = fakeScope();
+		expect(await runtime.apply(vector, vectorScope)).toBe(true);
+		expect(vectorScope.getAttribute('data-theme-fallback'), 'SVG MIME rejection').toBe(
+			'unsafe-resource'
 		);
-		expect(uploaded).toEqual([
-			expect.objectContaining({
-				sourceFamily: face.family,
-				sourceUrl: face.sourceUrl,
-				weight: face.weight
-			})
-		]);
-
-		selected.fonts[0] = {
-			...face,
-			sourceUrl: `${face.sourceUrl}&extra=unbounded`
-		};
-		const unsafeScope = fakeScope();
-		expect(await runtime.apply(selected, unsafeScope)).toBe(true);
-		expect(unsafeScope.getAttribute('data-theme-fallback')).toBe('unsafe-resource');
-	});
-
-	it('rejects unapproved primary families without an uploaded face', async () => {
-		const scope = fakeScope();
-		const runtime = new WebThemeRuntime(loaders());
-		const selected: WebResolvedTheme = resolveBuiltInTheme('studio', 'light');
-		selected.manifest.typography.body.family = 'Remote CSS Font';
-
-		expect(await runtime.apply(selected, scope)).toBe(true);
-		expect(scope.getAttribute('data-theme-fallback')).toBe('unsafe-resource');
-	});
-
-	it('rejects duplicate single-value asset slots', async () => {
-		const scope = fakeScope();
-		const runtime = new WebThemeRuntime(loaders());
-		const selected = organizationTheme('notebook');
-		selected.assets.push(
-			{
-				id: 'paper-a',
-				slot: 'background-texture',
-				sourceUrl:
-					'/api/v1/theme-assets/paper-a/content?workspace_id=workspace-id&theme_id=theme-id&revision=2',
-				mimeType: 'image/png'
-			},
-			{
-				id: 'paper-b',
-				slot: 'background-texture',
-				sourceUrl:
-					'/api/v1/theme-assets/paper-b/content?workspace_id=workspace-id&theme_id=theme-id&revision=2',
-				mimeType: 'image/png'
-			}
+		const unscoped = structuredClone(selected);
+		unscoped.assets[0]!.sourceUrl = '/uploads/preview-paper.png';
+		const pathScope = fakeScope();
+		expect(await runtime.apply(unscoped, pathScope)).toBe(true);
+		expect(pathScope.getAttribute('data-theme-fallback'), 'nonopaque path rejection').toBe(
+			'unsafe-resource'
 		);
-
-		expect(await runtime.apply(selected, scope)).toBe(true);
-		expect(scope.getAttribute('data-theme-fallback')).toBe('unsafe-resource');
-	});
-
-	it('loads only uploaded faces used by the active typography roles', async () => {
-		const runtimeLoaders = loaders();
-		const scope = fakeScope();
-		const runtime = new WebThemeRuntime(runtimeLoaders);
-		const selected = organizationTheme();
-		selected.manifest.typography.body.family = 'Organization Sans';
-		const organizationFace: ThemeFontFace = {
-			id: 'organization-sans-400',
-			family: 'Organization Sans',
-			sourceUrl:
-				'/api/v1/theme-assets/organization-sans-400/content?workspace_id=workspace-id&theme_id=theme-id&revision=2',
-			format: 'woff2',
-			weight: 400,
-			style: 'normal',
-			display: 'swap'
-		};
-		selected.fonts.push(organizationFace, {
-			...organizationFace,
-			id: 'unused-serif-400',
-			family: 'Unused Serif',
-			sourceUrl:
-				'/api/v1/theme-assets/unused-serif-400/content?workspace_id=workspace-id&theme_id=theme-id&revision=2'
-		});
-
-		expect(await runtime.apply(selected, scope)).toBe(true);
-		const uploaded = (vi.mocked(runtimeLoaders.stageFonts).mock.calls[0]?.[0].entries ?? []).filter(
-			(entry: ThemeFontPlanEntry) => entry.kind === 'uploaded'
-		);
-		expect(uploaded).toEqual([
-			expect.objectContaining({
-				sourceFamily: organizationFace.family,
-				sourceUrl: organizationFace.sourceUrl,
-				weight: organizationFace.weight
-			})
-		]);
-		expect(scope.properties.get('--theme-font-sans')).toContain(
-			'OpenPost Theme organization:theme-id:2'
-		);
-		expect(scope.properties.get('--theme-font-brand')).toContain('Manrope Variable');
-		expect(scope.properties.get('--theme-font-brand')).not.toContain('Organization Sans');
 	});
 
 	it('keeps the current scope intact until all theme resources are ready', async () => {
 		const fonts = deferred();
 		const scope = fakeScope();
-		scope.setAttribute('data-theme-id', 'workshop');
+		scope.setAttribute('data-theme-id', 'dither-orange');
 		scope.style.setProperty('--background', 'old-canvas');
 		const runtime = new WebThemeRuntime(
 			loaders({
@@ -347,33 +222,17 @@ describe('WebThemeRuntime', () => {
 				}
 			})
 		);
-		const pending = runtime.apply(resolveBuiltInTheme('studio', 'light'), scope);
+		const pending = runtime.apply(resolveBuiltInTheme('flat-blue', 'light'), scope);
 
-		expect(scope.getAttribute('data-theme-id')).toBe('workshop');
+		expect(scope.getAttribute('data-theme-id')).toBe('dither-orange');
 		expect(scope.properties.get('--background')).toBe('old-canvas');
 
 		fonts.resolve();
 		expect(await pending).toBe(true);
-		expect(scope.getAttribute('data-theme-id')).toBe('studio');
-		expect(scope.properties.get('--background')).toBe('oklch(0.99 0.004 250)');
-	});
-
-	it('prevents a stale preparation from replacing the latest workspace theme', async () => {
-		const firstPack = deferred();
-		const scope = fakeScope();
-		const runtime = new WebThemeRuntime(
-			loaders({
-				loadIconPack: (pack) => (pack === 'lucide' ? firstPack.promise : Promise.resolve())
-			})
+		expect(scope.getAttribute('data-theme-id')).toBe('flat-blue');
+		expect(scope.properties.get('--background')).toBe(
+			resolveBuiltInTheme('flat-blue', 'light').manifest.colors.canvas
 		);
-
-		const first = runtime.apply(resolveBuiltInTheme('workshop', 'light'), scope);
-		const second = runtime.apply(resolveBuiltInTheme('notebook', 'light'), scope);
-
-		expect(await second).toBe(true);
-		firstPack.resolve();
-		expect(await first).toBe(false);
-		expect(scope.getAttribute('data-theme-id')).toBe('notebook');
 	});
 
 	it('releases staged fonts after stale preparation, replacement, and clear', async () => {
@@ -388,96 +247,33 @@ describe('WebThemeRuntime', () => {
 		const runtime = new WebThemeRuntime(
 			loaders({
 				stageFonts,
-				loadIconPack: (pack) => (pack === 'lucide' ? firstPack.promise : Promise.resolve())
+				loadIconPack: (pack) => (pack === 'tabler' ? firstPack.promise : Promise.resolve())
 			})
 		);
 
-		const stale = runtime.apply(resolveBuiltInTheme('workshop', 'light'), scope);
-		expect(await runtime.apply(resolveBuiltInTheme('notebook', 'light'), scope)).toBe(true);
+		// Built-ins share Lucide, so the stale request uses an organization icon pack.
+		const stale = runtime.apply(
+			{ ...resolveBuiltInTheme('dither-orange', 'light'), iconPack: 'tabler' },
+			scope
+		);
+		expect(await runtime.apply(resolveBuiltInTheme('soft-green', 'light'), scope)).toBe(true);
 		firstPack.resolve();
 		expect(await stale).toBe(false);
+		expect(
+			scope.getAttribute('data-theme-id'),
+			'stale preparation must preserve the latest theme'
+		).toBe('soft-green');
 		expect(releases[0]).toHaveBeenCalledOnce();
 		expect(releases[1]).not.toHaveBeenCalled();
 
-		expect(await runtime.apply(resolveBuiltInTheme('playroom', 'light'), scope)).toBe(true);
+		expect(await runtime.apply(resolveBuiltInTheme('sharp-violet', 'light'), scope)).toBe(true);
 		expect(releases[1]).toHaveBeenCalledOnce();
 		expect(releases[2]).not.toHaveBeenCalled();
 		runtime.clear(scope);
 		expect(releases[2]).toHaveBeenCalledOnce();
 	});
 
-	it('uses the same isolated runtime for editor previews without changing browser chrome', async () => {
-		const runtimeLoaders = loaders();
-		const scope = fakeScope();
-		const runtime = new WebThemeRuntime(runtimeLoaders);
-
-		expect(await runtime.applyScoped(resolveBuiltInTheme('playroom', 'light'), scope)).toBe(true);
-		expect(scope.getAttribute('data-theme-scope')).toBe('preview');
-		expect(scope.getAttribute('data-theme-icon-pack')).toBe('phosphor');
-		expect(scope.getAttribute('data-theme-tabs')).toBe('pill');
-		expect(scope.getAttribute('data-theme-empty-state')).toBe('illustrated');
-		expect(scope.getAttribute('data-theme-editor-chrome')).toBe('neutral');
-		expect(runtimeLoaders.setBrowserSurface).not.toHaveBeenCalled();
-	});
-
-	it('uses the browser chrome token for the application theme-color', async () => {
-		const runtimeLoaders = loaders();
-		const scope = fakeScope();
-		const runtime = new WebThemeRuntime(runtimeLoaders);
-		const selected = resolveBuiltInTheme('workshop', 'dark');
-
-		expect(await runtime.apply(selected, scope)).toBe(true);
-		expect(runtimeLoaders.setBrowserSurface).toHaveBeenCalledOnce();
-		expect(runtimeLoaders.setBrowserSurface).toHaveBeenCalledWith(
-			selected.manifest.colors.browserChrome
-		);
-		expect(selected.manifest.colors.browserChrome).not.toBe(
-			selected.manifest.colors.browserSurface
-		);
-	});
-
-	it('restores browser chrome when an application scope is replaced or cleared', async () => {
-		const firstRestore = vi.fn();
-		const secondRestore = vi.fn();
-		const setBrowserSurface = vi
-			.fn()
-			.mockReturnValueOnce(firstRestore)
-			.mockReturnValueOnce(secondRestore);
-		const scope = fakeScope();
-		const runtime = new WebThemeRuntime(loaders({ setBrowserSurface }));
-
-		await runtime.apply(resolveBuiltInTheme('workshop', 'light'), scope);
-		expect(firstRestore).not.toHaveBeenCalled();
-
-		await runtime.apply(resolveBuiltInTheme('midnight', 'dark'), scope);
-		expect(firstRestore).toHaveBeenCalledOnce();
-		expect(secondRestore).not.toHaveBeenCalled();
-
-		runtime.clear(scope);
-		expect(secondRestore).toHaveBeenCalledOnce();
-	});
-
-	it('maps a resolved scheme to all browser and protected editor variables', () => {
-		const variables = themeSchemeToCssVariables(resolveBuiltInTheme('workshop', 'dark'));
-
-		expect(variables['--background']).toBe('oklch(0.145 0.008 55)');
-		expect(variables['--selection']).toBe('oklch(0.32 0.065 45)');
-		expect(variables['--browser-surface']).toBe('oklch(0.145 0.008 55)');
-		expect(variables['--action-focal']).toBe('oklch(0.66 0.14 45)');
-		expect(variables['--brand']).toBe('oklch(0.66 0.14 45)');
-		expect(variables['--theme-type-display-size']).toBe('clamp(2rem, 4vw, 3.5rem)');
-		expect(variables['--theme-type-code-family']).toContain('Geist Mono Variable');
-		expect(variables['--theme-motion-page-transition-duration']).toBe('240ms');
-		expect(variables['--theme-border-style']).toBe('solid');
-		expect(variables['--theme-asset-sidebar-decoration']).toBe('none');
-		expect(variables['--theme-asset-header-decoration']).toBe('none');
-		expect(variables['--theme-asset-loading-illustration']).toBe('none');
-		expect(variables['--editor-canvas']).toBe('oklch(0.12 0.006 55)');
-		expect(variables['--timeline-playhead']).toBe('oklch(0.72 0.16 45)');
-		expect(variables['--canvas-selection']).toBe('oklch(0.72 0.16 45)');
-	});
-
-	it('commits the embedded Workshop fallback when a selected resource cannot load', async () => {
+	it('commits the embedded default fallback when a selected resource cannot load', async () => {
 		const scope = fakeScope();
 		const runtime = new WebThemeRuntime(
 			loaders({
@@ -488,10 +284,15 @@ describe('WebThemeRuntime', () => {
 			})
 		);
 
-		expect(await runtime.apply(resolveBuiltInTheme('studio', 'light'), scope)).toBe(true);
-		expect(scope.getAttribute('data-theme-id')).toBe('workshop');
+		expect(
+			await runtime.apply(
+				{ ...resolveBuiltInTheme('flat-blue', 'light'), iconPack: 'heroicons-outline' },
+				scope
+			)
+		).toBe(true);
+		expect(scope.getAttribute('data-theme-id')).toBe('dither-orange');
 		expect(scope.getAttribute('data-theme-fallback')).toBe('resource-failed');
-		expect(scope.properties.get('--action-focal')).toBe('oklch(0.55 0.155 45)');
+		expect(scope.properties.get('--action-focal')).toBe('oklch(0.5 0.165 45)');
 	});
 
 	it('never blocks product access when fallback resource staging also fails', async () => {
@@ -504,39 +305,52 @@ describe('WebThemeRuntime', () => {
 			})
 		);
 
-		await expect(runtime.apply(resolveBuiltInTheme('studio', 'light'), scope)).resolves.toBe(true);
-		expect(scope.getAttribute('data-theme-id')).toBe('workshop');
+		await expect(runtime.apply(resolveBuiltInTheme('flat-blue', 'light'), scope)).resolves.toBe(
+			true
+		);
+		expect(scope.getAttribute('data-theme-id')).toBe('dither-orange');
 		expect(scope.getAttribute('data-theme-fallback')).toBe('resource-failed');
-		expect(scope.properties.get('--action-focal')).toBe('oklch(0.55 0.155 45)');
+		expect(scope.properties.get('--action-focal')).toBe('oklch(0.5 0.165 45)');
 	});
 
 	it('rejects protected editor token drift as one invalid manifest', async () => {
 		const scope = fakeScope();
 		const runtime = new WebThemeRuntime(loaders());
-		const selected = resolveBuiltInTheme('notebook', 'light');
+		const selected = resolveBuiltInTheme('soft-green', 'light');
 		selected.manifest.protectedEditor.timelineWaveform = 'transparent';
 
 		expect(await runtime.apply(selected, scope)).toBe(true);
-		expect(scope.getAttribute('data-theme-id')).toBe('workshop');
+		expect(scope.getAttribute('data-theme-id')).toBe('dither-orange');
 		expect(scope.getAttribute('data-theme-fallback')).toBe('invalid-manifest');
 		expect(scope.properties.get('--timeline-waveform')).toBe('oklch(0.3 0.05 245)');
 	});
 
+	it('validates an altered copy of the default theme instead of trusting its id', async () => {
+		const scope = fakeScope();
+		const runtime = new WebThemeRuntime(loaders());
+		const altered = resolveBuiltInTheme('dither-orange', 'light');
+		altered.manifest.colors.ink = altered.manifest.colors.canvas;
+
+		expect(await runtime.apply(altered, scope)).toBe(true);
+		expect(scope.getAttribute('data-theme-fallback')).toBe('invalid-manifest');
+		expect(scope.properties.get('--background')).toBe('oklch(0.985 0.003 70)');
+	});
+
 	it('rejects remote CSS and negative or unbounded render values before committing', async () => {
 		const unsafeThemes = [
-			(selected = resolveBuiltInTheme('studio', 'light')) => {
+			(selected = resolveBuiltInTheme('flat-blue', 'light')) => {
 				selected.manifest.colors.canvas = 'url(https://example.com/track.png)';
 				return selected;
 			},
-			(selected = resolveBuiltInTheme('studio', 'light')) => {
+			(selected = resolveBuiltInTheme('flat-blue', 'light')) => {
 				selected.manifest.spacing.pageGutter = '-1rem';
 				return selected;
 			},
-			(selected = resolveBuiltInTheme('studio', 'light')) => {
+			(selected = resolveBuiltInTheme('flat-blue', 'light')) => {
 				selected.manifest.shell.sidebarWidth = '99999px';
 				return selected;
 			},
-			(selected = resolveBuiltInTheme('studio', 'light')) => {
+			(selected = resolveBuiltInTheme('flat-blue', 'light')) => {
 				selected.manifest.motion.pageTransition.duration = '3s';
 				return selected;
 			}
@@ -548,24 +362,9 @@ describe('WebThemeRuntime', () => {
 			const runtime = new WebThemeRuntime(loaders());
 
 			expect(await runtime.apply(unsafeTheme(), scope)).toBe(true);
-			expect(scope.getAttribute('data-theme-id')).toBe('workshop');
+			expect(scope.getAttribute('data-theme-id')).toBe('dither-orange');
 			expect(scope.getAttribute('data-theme-fallback')).toBe('invalid-manifest');
-			expect(scope.properties.get('--background')).toBe('oklch(0.985 0.002 80)');
+			expect(scope.properties.get('--background')).toBe('oklch(0.985 0.003 70)');
 		}
-	});
-
-	it('rejects an incomplete component or motion recipe', async () => {
-		const runtime = new WebThemeRuntime(loaders());
-		const selected = resolveBuiltInTheme('studio', 'light');
-		// SAFETY: this test deliberately removes required wire fields to verify runtime fallback.
-		delete (selected.manifest.components as Partial<typeof selected.manifest.components>).toast;
-		// SAFETY: this test deliberately removes required wire fields to verify runtime fallback.
-		delete (selected.manifest.motion.entry as Partial<typeof selected.manifest.motion.entry>)
-			.opacity;
-		const scope = fakeScope();
-
-		expect(await runtime.apply(selected, scope)).toBe(true);
-		expect(scope.getAttribute('data-theme-id')).toBe('workshop');
-		expect(scope.getAttribute('data-theme-fallback')).toBe('invalid-manifest');
 	});
 });

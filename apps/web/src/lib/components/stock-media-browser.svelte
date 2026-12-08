@@ -1,12 +1,13 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Input } from '$lib/components/ui/input';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { stockMediaKindsForProviders } from '$lib/stock-media-kinds';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import EmptyState from '#lib/components/empty-state.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import { stockMediaKindsForProviders } from '#lib/stock-media-kinds.ts';
 	import {
 		downloadStockAsset,
 		listStockProviders,
@@ -16,14 +17,15 @@
 		type StockAsset,
 		type StockMediaSearchInput,
 		type StockProvider
-	} from '$lib/stock-media';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
+	} from '#lib/stock-media.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
 
 	interface Props {
 		accept?: 'photo' | 'video' | 'both';
 		actionLabel?: string;
 		compact?: boolean;
 		onSelect: (file: File, asset: StockAsset) => void | Promise<void>;
+		onSelectStart?: () => void;
 		onDragStart?: (event: DragEvent, asset: StockAsset) => void;
 		onDragEnd?: () => void;
 		services?: StockMediaServices;
@@ -44,6 +46,7 @@
 		actionLabel = m.stock_media_use(),
 		compact = false,
 		onSelect,
+		onSelectStart,
 		onDragStart,
 		onDragEnd,
 		services = {
@@ -275,6 +278,7 @@
 		selecting = asset.external_id;
 		error = '';
 		try {
+			onSelectStart?.();
 			const resolved = await services.resolve(asset.provider, asset.external_id);
 			const file = await downloadStockAsset(asset, resolved);
 			await onSelect(file, asset);
@@ -313,9 +317,6 @@
 			<h2 class="text-base font-semibold">
 				{m.stock_media_search()}
 			</h2>
-			<p class="mt-1 text-sm text-muted-foreground">
-				{m.stock_search_provider_truth()}
-			</p>
 		</div>
 	{/if}
 
@@ -334,7 +335,7 @@
 			role="status"
 			aria-live="polite"
 		>
-			<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+			<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
 			{m.stock_media_downloading({
 				title: selectingAsset.title || selectingAsset.kind
 			})}
@@ -343,12 +344,17 @@
 
 	{#if loading}
 		<div class="flex items-center gap-2 py-6 text-sm text-muted-foreground" role="status">
-			<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+			<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
 			{m.common_loading()}
 		</div>
 	{:else if providers.length === 0}
 		{#if !error}
-			<InlineNotice tone="info" message={m.stock_media_unavailable()} />
+			<EmptyState
+				themeIconRole="image"
+				title={m.stock_media_unavailable()}
+				description={m.video_editor_stock_not_configured()}
+				size="sm"
+			/>
 		{/if}
 	{:else}
 		<form
@@ -364,11 +370,11 @@
 				<div class="relative">
 					<ThemeIcon
 						role="search"
-						class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+						class="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
 					/>
 					<Input
 						bind:value={query}
-						class="pl-9"
+						class="ps-9"
 						placeholder={m.stock_media_query_placeholder()}
 						aria-label={m.stock_media_search()}
 					/>
@@ -390,7 +396,7 @@
 				<Button type="submit" disabled={!query.trim() || !provider || searching}>
 					{#if searching}<ProtectedIcon
 							icon="loading"
-							class="size-4 animate-spin"
+							class="size-4 animate-spin motion-reduce:animate-none"
 						/>{:else}<ThemeIcon role="search" class="size-4" />{/if}
 					{m.stock_media_search_action()}
 				</Button>
@@ -661,12 +667,12 @@
 							{/if}
 							{#if asset.kind === 'video' && previewing !== `${asset.provider}:${asset.external_id}`}
 								<span
-									class="absolute bottom-2 left-2 flex size-7 items-center justify-center rounded-full bg-black/75 text-white"
+									class="absolute start-2 bottom-2 flex size-7 items-center justify-center rounded-full bg-black/75 text-white"
 								>
 									<ProtectedIcon icon="media-video" class="size-3.5" />
 								</span>
 								<span
-									class="absolute right-2 bottom-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-xs text-white"
+									class="absolute end-2 bottom-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-xs text-white"
 								>
 									{Math.floor((asset.duration_seconds ?? 0) / 60)}:{String(
 										(asset.duration_seconds ?? 0) % 60
@@ -729,7 +735,7 @@
 							>
 								{#if selecting === asset.external_id}<ProtectedIcon
 										icon="loading"
-										class="size-4 animate-spin"
+										class="size-4 animate-spin motion-reduce:animate-none"
 									/>{/if}
 								{selecting === asset.external_id
 									? m.stock_media_downloading({
@@ -744,19 +750,30 @@
 			{#if hasMore}
 				<div class="flex justify-center pt-1">
 					<Button variant="outline" onclick={() => void search(false)} disabled={searching}>
-						{#if searching}<ProtectedIcon icon="loading" class="animate-spin" />{/if}
+						{#if searching}<ProtectedIcon
+								icon="loading"
+								class="animate-spin motion-reduce:animate-none"
+							/>{/if}
 						{m.stock_load_more()}
 					</Button>
 				</div>
 			{/if}
 		{:else if searched && !searching}
-			<div class="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
-				{m.video_editor_no_results()}
-			</div>
+			<EmptyState
+				themeIconRole="search"
+				title={m.video_editor_no_results()}
+				variant="muted"
+				size="sm"
+				headingLevel={3}
+			/>
 		{:else}
-			<div class="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
-				{emptyMessage}
-			</div>
+			<EmptyState
+				themeIconRole="search"
+				title={emptyMessage}
+				variant="muted"
+				size="sm"
+				headingLevel={3}
+			/>
 		{/if}
 	{/if}
 </div>

@@ -71,7 +71,7 @@ function defineTextStyleRecipes(recipes: TextStyleRecipeCatalog): TextStyleRecip
 	return recipes;
 }
 
-export interface TextScale {
+interface TextScale {
 	sizes: { badge: number; title: number; display: number };
 	spacing: Record<TextSpacingToken, number>;
 	radius: Record<TextRadiusToken, number>;
@@ -422,7 +422,7 @@ function spacingFromCanvas(
 	return clamp(Math.round(Math.min(canvas.width, canvas.height) * multiplier), min, max);
 }
 
-export function buildTextScale(canvas: TextCanvasSize): TextScale {
+function buildTextScale(canvas: TextCanvasSize): TextScale {
 	return {
 		sizes: {
 			badge: sizeFromCanvas(canvas, 0.048, 32, 68),
@@ -503,14 +503,6 @@ function resolvedPresetStyle(
 	};
 }
 
-export function buildTextStylePresetUpdates(
-	presetId: TextStylePresetId,
-	canvas: TextCanvasSize,
-	styleScale = 1
-): Partial<TimelineItem> {
-	return resolvedPresetStyle(presetId, canvas, styleScale);
-}
-
 function templateText(spans: TextSpan[]): string {
 	return spans.map((span) => span.text).join('\n');
 }
@@ -534,10 +526,10 @@ export function buildTextStylePresetTemplate(
 	const styles = resolvedPresetStyle(presetId, canvas, styleScale);
 	if (presetId === 'lower-third') {
 		styles.transform = {
-			x: 0,
+			x: Math.round(-canvas.width * 0.22),
 			y: Math.round(canvas.height * 0.34),
-			width: Math.round(canvas.width * 0.9),
-			height: Math.round(canvas.height * 0.22)
+			width: Math.round(canvas.width * 0.44),
+			height: Math.round(canvas.height * 0.14)
 		};
 	}
 	const baseFontSize = styles.fontSize ?? 60;

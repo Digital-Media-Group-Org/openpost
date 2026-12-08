@@ -1,9 +1,12 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, expect, it } from 'vitest';
 import { render } from 'vitest-browser-svelte';
-import type { SocialAccount } from '$lib/api/client';
-import ComposerDestinationTabs from './composer-destination-tabs.svelte';
+import { page } from 'vitest/browser';
+import '../../routes/layout.css';
+import type { SocialAccount } from '#lib/api/client.ts';
+import { composerPreferences } from '#lib/stores/composer-preferences.svelte.ts';
+import ComposerDestinationTabs from './composer-destination-tabs.fixture.svelte';
 
-function socialAccount(id: string, platform: string, account_username: string): SocialAccount {
+function account(id: string, platform: string, account_username: string): SocialAccount {
 	return {
 		id,
 		slug: id,
@@ -21,45 +24,46 @@ function socialAccount(id: string, platform: string, account_username: string): 
 	};
 }
 
-describe('Composer destination tabs', () => {
-	it('marks tabs with custom content and leaves shared tabs unmarked', async () => {
-		const onActivate = vi.fn();
-		const screen = await render(ComposerDestinationTabs, {
-			accounts: [socialAccount('acc-1', 'x', 'one'), socialAccount('acc-2', 'threads', 'one')],
-			activeAccountId: null,
-			onActivate,
-			accountLabel: (account: SocialAccount) => `@${account.account_username}`,
-			issueCountFor: () => 0,
-			isCustomFor: (account: SocialAccount) => account.id === 'acc-1'
-		});
+const destinations = [account('threads', 'threads', 'rodrgds'), account('x', 'x', 'rodrgds')];
 
-		const customTab = screen.getByTestId('composer-destination-custom');
-		expect(customTab).toBeDefined();
-		expect(
-			screen.container.querySelectorAll('[data-testid="composer-destination-custom"]')
-		).toHaveLength(1);
-
-		const customButton = screen.getByRole('tab', { name: '@one, X, custom' });
-		expect(customButton.element().getAttribute('aria-selected')).toBe('false');
-		expect(screen.getByRole('tab', { name: '@one, Threads' })).toBeDefined();
-
-		await customButton.click();
-		expect(onActivate).toHaveBeenCalledWith('acc-1');
+function renderTabs() {
+	return render(ComposerDestinationTabs, {
+		accounts: destinations,
+		activeAccountId: null,
+		onActivate: () => {},
+		accountLabel: (destination: SocialAccount) => `@${destination.account_username}`,
+		issuesFor: () => [],
+		isCustomFor: () => false
 	});
+}
 
-	it('keeps the custom marker next to the issue count', async () => {
-		const screen = await render(ComposerDestinationTabs, {
-			accounts: [socialAccount('acc-1', 'x', 'one')],
-			activeAccountId: 'acc-1',
-			onActivate: () => {},
-			accountLabel: (account: SocialAccount) => `@${account.account_username}`,
-			issueCountFor: () => 2,
-			isCustomFor: () => true
-		});
+afterEach(() => composerPreferences.setCompactDestinationTabs(false));
 
-		expect(
-			screen.container.querySelectorAll('[data-testid="composer-destination-custom"]')
-		).toHaveLength(1);
-		expect(screen.getByText('2')).toBeDefined();
-	});
+it('shows each destination account name beside its avatar by default', async () => {
+	await page.viewport(1280, 800);
+	const screen = await renderTabs();
+
+	// Both accounts share a handle, so each name carries its network.
+	for (const name of ['@rodrgds · Threads', '@rodrgds · X']) {
+		const text = screen.getByText(name, { exact: true });
+		await expect.element(text).toBeVisible();
+		expect(text.element().getBoundingClientRect().width).toBeGreaterThan(20);
+	}
+});
+
+it('shows only pictures when compact tabs are chosen, naming the network once on hover', async () => {
+	await page.viewport(1280, 800);
+	composerPreferences.setCompactDestinationTabs(true);
+	const screen = await renderTabs();
+
+	const tab = screen.getByRole('tab', { name: '@rodrgds, Threads', exact: true });
+	await expect.element(tab).toBeVisible();
+	expect(screen.getByText('@rodrgds · Threads', { exact: true }).elements()).toHaveLength(0);
+	// The tab wraps its picture instead of collapsing beneath it.
+	const picture = tab.element().querySelector('[data-slot], span')!.getBoundingClientRect();
+	expect(tab.element().getBoundingClientRect().width).toBeGreaterThanOrEqual(picture.width);
+
+	await tab.hover();
+	// In compact mode the name appears only in the tooltip, and names its network once.
+	await expect.element(page.getByText('@rodrgds · Threads', { exact: true })).toBeVisible();
 });

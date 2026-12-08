@@ -2,23 +2,19 @@ package externalwebhooks
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/openpost/backend/internal/models"
 	servicecrypto "github.com/openpost/backend/internal/services/crypto"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/sqlitedialect"
 )
 
 func TestPublicationEventQueuesAndDeliversSignedWebhook(t *testing.T) {
@@ -31,6 +27,8 @@ func TestPublicationEventQueuesAndDeliversSignedWebhook(t *testing.T) {
 	_, err = db.NewInsert().Model(&models.Workspace{ID: "ws-1", Name: "One", CreatedAt: now}).Exec(ctx)
 	require.NoError(t, err)
 	_, err = db.NewInsert().Model(&models.WorkspaceMember{WorkspaceID: "ws-1", UserID: "user-1", Role: models.WorkspaceRoleAdmin, Status: models.WorkspaceMemberStatusActive}).Exec(ctx)
+	require.NoError(t, err)
+	_, err = db.NewInsert().Model(&models.ExternalApplication{ID: "app-1", ClientID: "client-1", Name: "App", ClientType: "confidential", AllowedScopes: "events:subscribe", CreatedAt: now, UpdatedAt: now}).Exec(ctx)
 	require.NoError(t, err)
 	_, err = db.NewInsert().Model(&models.ExternalAppInstallation{ID: "installation-1", ApplicationID: "app-1", SponsorUserID: "user-1", Scopes: "events:subscribe", TokenFamilyID: "family-1", CreatedAt: now, UpdatedAt: now}).Exec(ctx)
 	require.NoError(t, err)
@@ -52,7 +50,7 @@ func TestPublicationEventQueuesAndDeliversSignedWebhook(t *testing.T) {
 
 	service := NewService(db, servicecrypto.NewTokenEncryptor("test-webhook-key"))
 	service.SetHTTPClient(server.Client())
-	service.SetURLValidator(func(context.Context, *url.URL) error { return nil })
+	service.validateURL = func(context.Context, *url.URL) error { return nil }
 	created, err := service.Create(ctx, CreateInput{InstallationID: "installation-1", WorkspaceID: "ws-1", URL: server.URL, EventTypes: []string{"published"}})
 	require.NoError(t, err)
 	require.NotEmpty(t, created.Secret)
@@ -90,6 +88,8 @@ func TestWebhookDeliveryStopsWhenSponsorLosesWorkspaceAdmin(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.NewInsert().Model(&models.WorkspaceMember{WorkspaceID: "ws-1", UserID: "user-1", Role: models.WorkspaceRoleAdmin, Status: models.WorkspaceMemberStatusActive}).Exec(ctx)
 	require.NoError(t, err)
+	_, err = db.NewInsert().Model(&models.ExternalApplication{ID: "app-1", ClientID: "client-1", Name: "App", ClientType: "confidential", AllowedScopes: "events:subscribe", CreatedAt: now, UpdatedAt: now}).Exec(ctx)
+	require.NoError(t, err)
 	_, err = db.NewInsert().Model(&models.ExternalAppInstallation{ID: "installation-1", ApplicationID: "app-1", SponsorUserID: "user-1", Scopes: "events:subscribe", TokenFamilyID: "family-1", CreatedAt: now, UpdatedAt: now}).Exec(ctx)
 	require.NoError(t, err)
 	_, err = db.NewInsert().Model(&models.ExternalAppWorkspaceGrant{InstallationID: "installation-1", WorkspaceID: "ws-1", CreatedAt: now, UpdatedAt: now}).Exec(ctx)
@@ -125,7 +125,7 @@ func TestWebhookDeliveryStopsWhenSponsorLosesWorkspaceAdmin(t *testing.T) {
 	require.NoError(t, EnqueueEvent(ctx, db, models.PublicationLifecycleEvent{ID: "event-2", WorkspaceID: "ws-1", Type: "published", MetadataJSON: `{}`, CreatedAt: now}))
 	count, err := db.NewSelect().Model((*models.ExternalWebhookDelivery)(nil)).Count(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 1, count)
+	require.EqualValues(t, 1, count)
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -134,14 +134,6 @@ func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error)
 
 func newWebhookTestDB(t *testing.T) *bun.DB {
 	t.Helper()
-	sqldb, err := sql.Open("sqlite3", fmt.Sprintf("file:%s?mode=memory&cache=private", strings.ReplaceAll(t.Name(), "/", "_")))
-	require.NoError(t, err)
-	sqldb.SetMaxOpenConns(1)
-	db := bun.NewDB(sqldb, sqlitedialect.New())
-	for _, model := range []any{(*models.User)(nil), (*models.Workspace)(nil), (*models.WorkspaceMember)(nil), (*models.ExternalAppInstallation)(nil), (*models.ExternalAppWorkspaceGrant)(nil), (*models.ExternalWebhookSubscription)(nil), (*models.ExternalWebhookDelivery)(nil), (*models.Job)(nil)} {
-		_, err = db.NewCreateTable().Model(model).IfNotExists().Exec(context.Background())
-		require.NoError(t, err)
-	}
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	db := testdb.New(t)
 	return db
 }

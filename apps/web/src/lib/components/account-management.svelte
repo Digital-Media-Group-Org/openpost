@@ -1,44 +1,46 @@
 <script lang="ts">
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { UserFacingError, toUserMessage } from '#lib/errors.ts';
+	import YouTubeBrand from './youtube-brand.svelte';
+	import XMessagingSettings from '#lib/components/x-messaging-settings.svelte';
 	import { onDestroy } from 'svelte';
 	import { createQuery } from '@tanstack/svelte-query';
-	import { auth, type AuthIdentityToken } from '$lib/stores/auth';
-	import { client, type SocialAccount, type ProviderInfo } from '$lib/api/client';
-	import type { AccountManagementProps } from '$lib/account-management';
-	import { Badge } from '$lib/components/ui/badge';
-	import { Button } from '$lib/components/ui/button';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import * as Sheet from '$lib/components/ui/sheet';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import PageContainer from '$lib/components/page-container.svelte';
-	import SettingsNavigation from '$lib/components/settings-navigation.svelte';
-	import PageLoading from '$lib/components/page-loading.svelte';
-	import EmptyState from '$lib/components/empty-state.svelte';
-	import SectionHeader from '$lib/components/section-header.svelte';
-	import SocialAccountIdentity from '$lib/components/social-account-identity.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import BlueskyConnectDialog from '$lib/components/bluesky-connect-dialog.svelte';
-	import DiscordConnectDialog from '$lib/components/discord-connect-dialog.svelte';
-	import OAuthConfirmDialog from '$lib/components/oauth-confirm-dialog.svelte';
-	import CompatConnectDialog from '$lib/components/compat-connect-dialog.svelte';
-	import FediverseConnectDialog from '$lib/components/fediverse-connect-dialog.svelte';
-	import TelegramConnectionDialog from '$lib/components/telegram-connection-dialog.svelte';
-	import WorkspaceSetupGuide from '$lib/components/workspace-setup-guide.svelte';
-	import AppToast from '$lib/components/app-toast.svelte';
-	import DestructiveConfirmDialog from '$lib/components/destructive-confirm-dialog.svelte';
-	import type { DestructiveActionOutcome } from '$lib/destructive-action-outcome';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
+	import { auth, type AuthIdentityToken } from '#lib/stores/auth.ts';
+	import { client, type SocialAccount, type ProviderInfo } from '#lib/api/client.ts';
+	import type { AccountManagementProps } from '#lib/account-management.ts';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import * as Sheet from '#lib/components/ui/sheet/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import PageContainer from '#lib/components/page-container.svelte';
+	import SettingsNavigation from '#lib/components/settings-navigation.svelte';
+	import PageLoading from '#lib/components/page-loading.svelte';
+	import EmptyState from '#lib/components/empty-state.svelte';
+	import SectionHeader from '#lib/components/section-header.svelte';
+	import SocialAccountIdentity from '#lib/components/social-account-identity.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import CredentialConnectDialog from '#lib/components/credential-connect-dialog.svelte';
+	import OAuthConfirmDialog from '#lib/components/oauth-confirm-dialog.svelte';
+	import FediverseConnectDialog from '#lib/components/fediverse-connect-dialog.svelte';
+	import TelegramConnectionDialog from '#lib/components/telegram-connection-dialog.svelte';
+	import AppToast from '#lib/components/app-toast.svelte';
+	import DestructiveConfirmDialog from '#lib/components/destructive-confirm-dialog.svelte';
+	import Disclosure from '#lib/components/disclosure.svelte';
+	import type { DestructiveActionOutcome } from '#lib/destructive-action-outcome.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
 	import {
 		formatAccountPlatformLabel,
 		formatSocialAccountName,
 		getPlatformName,
 		getPlatformColor
-	} from '$lib/utils';
-	import PlatformIcon from '$lib/components/platform-icon.svelte';
+	} from '#lib/utils.ts';
+	import PlatformIcon from '#lib/components/platform-icon.svelte';
 	import { goto } from '$app/navigation';
-	import { resolveAppPath } from '$lib/app-path';
-	import { continuationHrefForNormalizedConnection } from '$lib/account-management-route';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import { continuationHrefForNormalizedConnection } from '#lib/account-management-route.ts';
 	import {
 		accountContextLabel,
 		accountDisplayName,
@@ -56,20 +58,20 @@
 		providerStatusLabel,
 		providerTitle
 	} from './account-presentation';
-	import { m } from '$lib/paraglide/messages';
-	import AccountFeaturePresentation from '$lib/components/account-feature-presentation.svelte';
-	import PostImportSettings from '$lib/components/post-import-settings.svelte';
-	import type { components } from '$lib/api/types';
-	import { getOptionalUnsavedChanges } from '$lib/unsaved-changes.svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import AccountFeaturePresentation from '#lib/components/account-feature-presentation.svelte';
+	import PostImportSettings from '#lib/components/post-import-settings.svelte';
+	import type { components } from '#lib/api/types.js';
+	import { getOptionalUnsavedChanges } from '#lib/unsaved-changes.svelte.ts';
 	import {
 		accountRemovalKinds,
 		grantDestinationCount,
 		type AccountRemovalKind
-	} from '$lib/account-removal';
+	} from '#lib/account-removal.ts';
 	import {
 		presentProviderReadiness,
 		type ProviderReadinessPresentation
-	} from '$lib/provider-readiness';
+	} from '#lib/provider-readiness.ts';
 	import {
 		accountFeaturesQueryOptions,
 		accountProvidersQueryOptions,
@@ -82,18 +84,19 @@
 	import {
 		accountCatalogQueryAPI,
 		invalidateAccountMutationDependencies
-	} from '$lib/query/accounts';
-	import { featureQueryAPI } from '$lib/query/features';
-	import { queryAPI } from '$lib/query/api';
-	import { queryClient } from '$lib/query/client';
+	} from '#lib/query/accounts.ts';
+	import { featureQueryAPI } from '#lib/query/features.ts';
+	import { queryAPI } from '#lib/query/api.ts';
+	import { queryClient } from '#lib/query/client.ts';
 	import {
 		registerSettingsInitialLoad,
 		SETTINGS_INITIAL_LOAD_PARTICIPANT
-	} from '$lib/settings-initial-load.svelte';
+	} from '#lib/settings-initial-load.svelte.ts';
 
 	type ProviderEntry = ProviderInfo;
 	let {
 		workspace,
+		accountId = '',
 		workspaces,
 		links,
 		loading = false,
@@ -101,7 +104,9 @@
 		feedback = null,
 		onFeedbackDismiss = () => undefined,
 		onContinue,
-		onAccountsChanged
+		onAccountsChanged,
+		connectOnly = false,
+		onConnected
 	}: AccountManagementProps = $props();
 
 	type AccountRemovalAction = {
@@ -117,6 +122,9 @@
 	let embedded = true;
 	let selectedWorkspaceId = $derived(workspace?.id ?? '');
 	let canEditWorkspace = $derived(workspace?.can_edit ?? false);
+	// Connecting an account is its own capability: a client may do it without
+	// being able to author content.
+	let canConnectWorkspace = $derived(workspace?.can_connect ?? canEditWorkspace);
 	let error = $state('');
 
 	const accountsQuery = createQuery(
@@ -142,13 +150,13 @@
 	const accountsLoading = $derived(Boolean(selectedWorkspaceId) && accountsQuery.isPending);
 	const accountsLoadError = $derived(
 		accountsMutationError ||
-			(accountsQuery.error instanceof Error ? accountsQuery.error.message : '')
+			(accountsQuery.error ? toUserMessage(accountsQuery.error, m.accounts_load_failed()) : '')
 	);
 	const providerEntries = $derived(providersDenied ? [] : (providersQuery.data ?? []));
 	const providersReady = $derived(providersQuery.data !== undefined && !providersDenied);
 	const providersLoading = $derived(providersQuery.isPending);
 	const providersLoadError = $derived(
-		providersQuery.error instanceof Error ? providersQuery.error.message : ''
+		providersQuery.error ? toUserMessage(providersQuery.error, m.accounts_load_failed()) : ''
 	);
 	const reportAccountsInitialLoad = registerSettingsInitialLoad(
 		SETTINGS_INITIAL_LOAD_PARTICIPANT.accounts
@@ -211,6 +219,11 @@
 	let blueskyAppPassword = $state('');
 	let blueskyLoading = $state(false);
 	let blueskyError = $state('');
+	let devnullModalOpen = $state(false);
+	let devnullUsername = $state('');
+	let devnullPrivateKey = $state('');
+	let devnullLoading = $state(false);
+	let devnullError = $state('');
 	let discordModalOpen = $state(false);
 	let telegramModalOpen = $state(false);
 	let discordWebhookUrl = $state('');
@@ -224,6 +237,7 @@
 	let editingWorkspaceID = '';
 	let editRequestSequence = 0;
 	let editAccountSlug = $state('');
+	let editAccountAlias = $state('');
 	let editFeatureSelections = $state<Record<string, boolean>>({});
 	let editFeatures = $state<components['schemas']['FeatureStateResponse'][]>([]);
 	let editFeaturesReady = $state(false);
@@ -235,6 +249,7 @@
 		Boolean(
 			editingAccount &&
 			(editAccountSlug !== accountSlug(editingAccount) ||
+				editAccountAlias !== (editingAccount.alias ?? '') ||
 				JSON.stringify(editFeatureSelections) !== JSON.stringify(editFeaturesInitial))
 		)
 	);
@@ -309,7 +324,8 @@
 		) {
 			return m.accounts_x_connection_start_failed();
 		}
-		return message || fallback;
+		// Thrown errors here carry a translated context; their cause holds the API problem.
+		return toUserMessage(error, message || fallback);
 	}
 
 	function showConnectError(
@@ -350,6 +366,16 @@
 		connectionProviderEntries.filter((provider) => !providerNeedsAdminSetup(provider))
 	);
 	let setupRequiredProviders = $derived(connectionProviderEntries.filter(providerNeedsAdminSetup));
+	let providerSearch = $state('');
+	let visibleProviders = $derived.by(() => {
+		const query = providerSearch.trim().toLowerCase();
+		if (!query) return directProviders;
+		return directProviders.filter(
+			(provider) =>
+				providerTitle(provider).toLowerCase().includes(query) ||
+				providerDescription(provider).toLowerCase().includes(query)
+		);
+	});
 	let discordBotConfigured = $derived(
 		providerEntries
 			.find((provider) => provider.platform === 'discord')
@@ -447,7 +473,7 @@
 				action.kind === 'disconnect-destination'
 					? m.accounts_disconnect_failed()
 					: m.accounts_remove_authorization_failed();
-			if (result.error) throw new Error(result.error.detail || fallback);
+			if (result.error) throw new Error(fallback, { cause: result.error });
 			if (!isSameActor()) return { ok: false };
 			if (action.kind === 'disconnect-destination') {
 				queryClient.setQueryData<SocialAccount[]>(
@@ -478,12 +504,12 @@
 			if (!isCurrentRequest()) return { ok: false };
 			return {
 				ok: false,
-				message:
-					e instanceof Error && e.message
-						? e.message
-						: action.kind === 'disconnect-destination'
-							? m.accounts_disconnect_failed()
-							: m.accounts_remove_authorization_failed()
+				message: toUserMessage(
+					e,
+					action.kind === 'disconnect-destination'
+						? m.accounts_disconnect_failed()
+						: m.accounts_remove_authorization_failed()
+				)
 			};
 		}
 	}
@@ -506,10 +532,20 @@
 			if (!actorIsCurrent(identity)) return;
 			queryClient.removeQueries({ queryKey, exact: true });
 			if (shouldPresent() && selectedWorkspaceId === workspaceID) {
-				accountsMutationError = cause instanceof Error ? cause.message : m.accounts_load_failed();
+				accountsMutationError = toUserMessage(cause, m.accounts_load_failed());
 			}
 		}
 	}
+
+	let openedDeepLink = '';
+	$effect(() => {
+		const scope = `${selectedWorkspaceId}:${accountId}`;
+		if (!accountId || openedDeepLink === scope || !accountsReady) return;
+		const account = accounts.find((item) => item.id === accountId);
+		if (!account) return;
+		openedDeepLink = scope;
+		void openEditAccount(account);
+	});
 
 	async function openEditAccount(account: SocialAccount) {
 		const workspaceID = selectedWorkspaceId;
@@ -518,6 +554,7 @@
 		editingAccount = account;
 		editingWorkspaceID = workspaceID;
 		editAccountSlug = account.slug ?? '';
+		editAccountAlias = account.alias ?? '';
 		editAccountError = '';
 		accountMetadataRefreshError = '';
 		editFeatures = [];
@@ -588,7 +625,7 @@
 				editFeatureSelections = {};
 				editFeaturesInitial = {};
 			}
-			editFeaturesError = e instanceof Error ? e.message : m.account_setup_error_load_failed();
+			editFeaturesError = toUserMessage(e, m.account_setup_error_load_failed());
 		} finally {
 			if (requestSequence === editRequestSequence) editFeaturesLoading = false;
 		}
@@ -615,8 +652,9 @@
 		accountMetadataRefreshing = false;
 	}
 
-	function handleEditAccountDialogOpen(nextOpen: boolean) {
-		if (!nextOpen && accountEditDirty && unsavedChanges && !unsavedChanges.confirmDiscard()) return;
+	async function handleEditAccountDialogOpen(nextOpen: boolean) {
+		if (!nextOpen && accountEditDirty && unsavedChanges && !(await unsavedChanges.confirmDiscard()))
+			return;
 		if (nextOpen) editAccountDialogOpen = true;
 		else resetAccountEditor();
 	}
@@ -648,10 +686,11 @@
 			const { error: err } = await client.PATCH('/accounts/{account_id}', {
 				params: { path: { account_id: account.id } },
 				body: {
-					slug
+					slug,
+					alias: editAccountAlias.trim()
 				}
 			});
-			if (err) throw new Error(err.detail || m.accounts_update_slug_failed());
+			if (err) throw new Error(m.accounts_update_slug_failed(), { cause: err });
 			if (!actorIsCurrent(identity)) return;
 			await queryClient.invalidateQueries({
 				queryKey: openPostQueryKeys.accounts(workspaceID),
@@ -662,7 +701,7 @@
 				const { error: featErr } = await client.POST('/account-features', {
 					body: { workspace_id: workspaceID, choices: featureChoices }
 				});
-				if (featErr) throw new Error(featErr.detail ?? m.account_setup_error_load_failed());
+				if (featErr) throw new Error(m.account_setup_error_load_failed(), { cause: featErr });
 				if (!actorIsCurrent(identity)) return;
 				await queryClient.invalidateQueries({ queryKey: featureQueryKeys.all(workspaceID) });
 				await queryClient.invalidateQueries({
@@ -675,8 +714,7 @@
 			await loadAccounts({ workspaceID });
 		} catch (e) {
 			if (!isCurrentEditor()) return;
-			editAccountError =
-				e instanceof Error && e.message ? e.message : m.accounts_update_slug_failed();
+			editAccountError = toUserMessage(e, m.accounts_update_slug_failed());
 		} finally {
 			if (requestSequence === editRequestSequence) editAccountLoading = false;
 		}
@@ -716,7 +754,7 @@
 				failureMessage = accountMetadataRefreshErrorMessage(response.status);
 				throw requestError;
 			}
-			if (!data) throw new Error(m.accounts_refresh_profile_failed());
+			if (!data) throw new UserFacingError(m.accounts_refresh_profile_failed());
 			if (!actorIsCurrent(identity)) return;
 			queryClient.removeQueries({ queryKey: publicProfileQueryKeys.all() });
 			void queryClient.invalidateQueries({
@@ -806,8 +844,8 @@
 				}
 			});
 			if (!isCurrentConnectionRequest(request)) return;
-			if (err) throw new Error(err.detail || m.accounts_x_connection_start_failed());
-			if (!data?.url) throw new Error(m.accounts_x_connection_start_failed());
+			if (err) throw new Error(m.accounts_x_connection_start_failed(), { cause: err });
+			if (!data?.url) throw new UserFacingError(m.accounts_x_connection_start_failed());
 			clearConnectionFailure();
 			onContinue({
 				kind: 'external-oauth',
@@ -836,7 +874,7 @@
 	) {
 		const request = beginConnectionRequest();
 		if (!request) {
-			throw new Error(m.accounts_create_workspace_first());
+			throw new UserFacingError(m.accounts_create_workspace_first());
 		}
 
 		const { data, error: err } = await client.GET('/accounts/{platform}/auth-url', {
@@ -850,8 +888,8 @@
 			}
 		});
 		if (!isCurrentConnectionRequest(request)) return;
-		if (err) throw new Error(err.detail || m.accounts_connect_failed());
-		if (!data?.url) throw new Error(m.accounts_connect_failed());
+		if (err) throw new Error(m.accounts_connect_failed(), { cause: err });
+		if (!data?.url) throw new UserFacingError(m.accounts_connect_failed());
 		onContinue({
 			kind: 'external-oauth',
 			url: data.url,
@@ -920,7 +958,7 @@
 						? await client.POST('/accounts/lemmy/login', { body: loginBody })
 						: await client.POST('/accounts/piefed/login', { body: loginBody });
 			const { data, error: err } = loginResult;
-			if (err) throw new Error(err.detail || m.accounts_login_failed());
+			if (err) throw new Error(m.accounts_login_failed(), { cause: err });
 			if (!isCurrentRequest()) return;
 			if (data?.selection_required && data?.connection_id) {
 				fediverseChannels = (data.options ?? []).map((option) => ({
@@ -933,6 +971,11 @@
 			await refreshAccountsAfterMutation(workspaceID, request.identity, isCurrentRequest);
 			if (!isCurrentRequest()) return;
 			fediverseModalOpen = false;
+			if (onConnected) {
+				onAccountsChanged();
+				onConnected(data?.account_ids ?? []);
+				return;
+			}
 			if (data?.open_fresh_composer) {
 				await goto(
 					resolveAppPath(
@@ -948,11 +991,8 @@
 			onAccountsChanged();
 		} catch (e) {
 			if (!isCurrentRequest()) return;
-			fediverseError = e instanceof Error && e.message ? e.message : m.accounts_login_failed();
-			showConnectError(
-				e instanceof Error ? e : new Error(m.accounts_login_failed()),
-				m.accounts_login_failed()
-			);
+			// The dialog that caused the failure is its only surface.
+			fediverseError = toUserMessage(e, m.accounts_login_failed());
 		} finally {
 			if (isCurrentRequest()) fediverseLoading = false;
 		}
@@ -977,10 +1017,15 @@
 					body: { selection_id: channelID }
 				}
 			);
-			if (err) throw new Error(err.detail || m.accounts_login_failed());
+			if (err) throw new Error(m.accounts_login_failed(), { cause: err });
 			await refreshAccountsAfterMutation(workspaceID, request.identity, isCurrentRequest);
 			if (!isCurrentRequest()) return;
 			fediverseModalOpen = false;
+			if (onConnected) {
+				onAccountsChanged();
+				onConnected(data?.account_ids ?? []);
+				return;
+			}
 			if (data?.open_fresh_composer) {
 				await goto(
 					resolveAppPath(
@@ -996,7 +1041,7 @@
 			onAccountsChanged();
 		} catch (e) {
 			if (!isCurrentRequest()) return;
-			fediverseError = e instanceof Error && e.message ? e.message : m.accounts_login_failed();
+			fediverseError = toUserMessage(e, m.accounts_login_failed());
 		} finally {
 			if (isCurrentRequest()) fediverseLoading = false;
 		}
@@ -1012,6 +1057,18 @@
 		blueskyAppPassword = '';
 		blueskyError = '';
 		blueskyModalOpen = true;
+	}
+
+	function connectDevNull() {
+		if (!selectedWorkspaceId) {
+			showToast(m.accounts_create_workspace_first());
+			return;
+		}
+		clearToast();
+		devnullUsername = '';
+		devnullPrivateKey = '';
+		devnullError = '';
+		devnullModalOpen = true;
 	}
 
 	async function submitBlueskyLogin() {
@@ -1035,10 +1092,15 @@
 					app_password: blueskyAppPassword.trim()
 				}
 			});
-			if (err) throw new Error(err.detail || m.accounts_login_failed());
+			if (err) throw new Error(m.accounts_login_failed(), { cause: err });
 			await refreshAccountsAfterMutation(workspaceID, request.identity, isCurrentRequest);
 			if (!isCurrentRequest()) return;
 			blueskyModalOpen = false;
+			if (onConnected) {
+				onAccountsChanged();
+				onConnected(data?.account_ids ?? []);
+				return;
+			}
 			if (data?.open_fresh_composer) {
 				await goto(
 					resolveAppPath(
@@ -1054,13 +1116,63 @@
 			onAccountsChanged();
 		} catch (e) {
 			if (!isCurrentRequest()) return;
-			blueskyError = e instanceof Error && e.message ? e.message : m.accounts_login_failed();
-			showConnectError(
-				e instanceof Error ? e : new Error(m.accounts_login_failed()),
-				m.accounts_login_failed()
-			);
+			// The dialog that caused the failure is its only surface.
+			blueskyError = toUserMessage(e, m.accounts_login_failed());
 		} finally {
 			if (isCurrentRequest()) blueskyLoading = false;
+		}
+	}
+
+	async function submitDevNullLogin() {
+		if (!devnullUsername.trim() || !devnullPrivateKey.trim()) {
+			devnullError = m.accounts_devnull_fields_required();
+			return;
+		}
+
+		const request = beginConnectionRequest();
+		if (!request) return;
+		const workspaceID = request.workspaceID;
+		const isCurrentRequest = () => isCurrentConnectionRequest(request);
+		devnullLoading = true;
+		devnullError = '';
+
+		try {
+			const { data, error: err } = await client.POST('/accounts/devnull/login', {
+				body: {
+					workspace_id: workspaceID,
+					username: devnullUsername.trim(),
+					private_key: devnullPrivateKey.trim()
+				}
+			});
+			if (err) throw new Error(m.accounts_login_failed(), { cause: err });
+			await refreshAccountsAfterMutation(workspaceID, request.identity, isCurrentRequest);
+			if (!isCurrentRequest()) return;
+			devnullModalOpen = false;
+			devnullPrivateKey = '';
+			if (onConnected) {
+				onAccountsChanged();
+				onConnected(data?.account_ids ?? []);
+				return;
+			}
+			if (data?.open_fresh_composer) {
+				await goto(
+					resolveAppPath(
+						continuationHrefForNormalizedConnection({
+							workspaceID: data.workspace_id,
+							accountIDs: data.account_ids ?? [],
+							openFreshComposer: data.open_fresh_composer
+						})
+					)
+				);
+				return;
+			}
+			onAccountsChanged();
+		} catch (e) {
+			if (!isCurrentRequest()) return;
+			// The dialog that caused the failure is its only surface.
+			devnullError = toUserMessage(e, m.accounts_login_failed());
+		} finally {
+			if (isCurrentRequest()) devnullLoading = false;
 		}
 	}
 
@@ -1098,10 +1210,15 @@
 					webhook_url: discordWebhookUrl.trim()
 				}
 			});
-			if (err) throw new Error(err.detail || m.accounts_connect_failed());
+			if (err) throw new Error(m.accounts_connect_failed(), { cause: err });
 			await refreshAccountsAfterMutation(workspaceID, request.identity, isCurrentRequest);
 			if (!isCurrentRequest()) return;
 			discordModalOpen = false;
+			if (onConnected) {
+				onAccountsChanged();
+				onConnected(data?.account_ids ?? []);
+				return;
+			}
 			if (data?.open_fresh_composer) {
 				await goto(
 					resolveAppPath(
@@ -1128,7 +1245,10 @@
 		}
 	}
 
-	async function connectOAuthProvider(platform: string) {
+	async function connectOAuthProvider(
+		platform: string,
+		connectionMode?: 'oauth' | 'instagram_login'
+	) {
 		const request = beginConnectionRequest();
 		if (!request) {
 			showToast(m.accounts_create_workspace_first());
@@ -1139,13 +1259,14 @@
 				params: {
 					path: { platform },
 					query: {
-						workspace_id: request.workspaceID
+						workspace_id: request.workspaceID,
+						connection_mode: connectionMode
 					}
 				}
 			});
 			if (!isCurrentConnectionRequest(request)) return;
-			if (err) throw new Error(err.detail || m.accounts_connect_failed());
-			if (!data?.url) throw new Error(m.accounts_connect_failed());
+			if (err) throw new Error(m.accounts_connect_failed(), { cause: err });
+			if (!data?.url) throw new UserFacingError(m.accounts_connect_failed());
 			clearConnectionFailure();
 			onContinue({
 				kind: 'external-oauth',
@@ -1162,13 +1283,6 @@
 			);
 		}
 	}
-
-	const connectLinkedIn = () => connectOAuthProvider('linkedin');
-	const connectThreads = () => connectOAuthProvider('threads');
-	const connectTikTok = () => connectOAuthProvider('tiktok');
-	const connectFacebook = () => connectOAuthProvider('facebook');
-	const connectInstagram = () => connectOAuthProvider('instagram');
-	const connectYouTube = () => connectOAuthProvider('youtube');
 
 	function providerKey(provider: ProviderEntry): string {
 		return provider.installation_id || provider.platform;
@@ -1315,10 +1429,10 @@
 			if (!isCurrentConnectionRequest(request)) return;
 			if (err) {
 				throw new Error(
-					err.detail ||
-						(compatModalProvider === 'pixelfed'
-							? m.accounts_pixelfed_connection_start_failed()
-							: m.accounts_mastodon_connection_start_failed())
+					compatModalProvider === 'pixelfed'
+						? m.accounts_pixelfed_connection_start_failed()
+						: m.accounts_mastodon_connection_start_failed(),
+					{ cause: err }
 				);
 			}
 			onContinue({
@@ -1339,24 +1453,19 @@
 		}
 	}
 
-	function providerUsesOAuth(provider: ProviderEntry): boolean {
-		return [
-			'x',
-			'mastodon',
-			'pixelfed',
-			'threads',
-			'linkedin',
-			'instagram',
-			'facebook',
-			'youtube',
-			'tiktok'
-		].includes(provider.platform);
+	function usesRedirectOAuth(provider: ProviderEntry): boolean {
+		return provider.auth_mode === 'oauth';
 	}
 
 	function connectProvider(provider: ProviderEntry) {
 		if (!providerCanConnect(provider)) return;
 		clearConnectionFailure();
-		if (providerUsesOAuth(provider)) {
+		if (
+			!isConnectorProvider(provider) &&
+			(usesRedirectOAuth(provider) ||
+				provider.platform === 'mastodon' ||
+				provider.platform === 'pixelfed')
+		) {
 			oauthConfirmProvider = provider;
 			oauthConfirmOpen = true;
 			return;
@@ -1364,14 +1473,17 @@
 		beginProviderConnection(provider);
 	}
 
-	function confirmOAuthConnection() {
+	function confirmOAuthConnection(connectionMode?: 'oauth' | 'instagram_login') {
 		const provider = oauthConfirmProvider;
 		if (!provider) return;
 		oauthConfirmOpen = false;
-		beginProviderConnection(provider);
+		beginProviderConnection(provider, connectionMode);
 	}
 
-	function beginProviderConnection(provider: ProviderEntry) {
+	function beginProviderConnection(
+		provider: ProviderEntry,
+		connectionMode?: 'oauth' | 'instagram_login'
+	) {
 		if (isConnectorProvider(provider)) {
 			void connectConnector(provider);
 			return;
@@ -1395,11 +1507,11 @@
 			case 'piefed':
 				openFediverseModal('piefed');
 				break;
-			case 'threads':
-				connectThreads();
-				break;
 			case 'bluesky':
 				connectBluesky();
+				break;
+			case 'devnull':
+				connectDevNull();
 				break;
 			case 'discord':
 				connectDiscord();
@@ -1407,21 +1519,10 @@
 			case 'telegram':
 				telegramModalOpen = true;
 				break;
-			case 'linkedin':
-				connectLinkedIn();
-				break;
-			case 'instagram':
-				connectInstagram();
-				break;
-			case 'facebook':
-				connectFacebook();
-				break;
-			case 'youtube':
-				connectYouTube();
-				break;
-			case 'tiktok':
-				connectTikTok();
-				break;
+			default:
+				if (usesRedirectOAuth(provider)) {
+					void connectOAuthProvider(provider.platform, connectionMode);
+				}
 		}
 	}
 
@@ -1444,7 +1545,7 @@
 					body: { workspace_id: workspaceID }
 				}
 			);
-			if (requestError) throw new Error(requestError.detail || m.accounts_connect_failed());
+			if (requestError) throw new Error(m.accounts_connect_failed(), { cause: requestError });
 			await refreshAccountsAfterMutation(workspaceID, request.identity, isCurrentRequest);
 			if (!isCurrentRequest()) return;
 			clearConnectionFailure();
@@ -1485,216 +1586,73 @@
 		<InlineNotice
 			tone={feedback.tone}
 			message={feedback.message}
+			class="[overflow-wrap:anywhere]"
 			dismissLabel={m.common_dismiss()}
 			onDismiss={onFeedbackDismiss}
 		/>
 	</div>
 {/if}
 
-<PageContainer
-	title={m.accounts_heading()}
-	description={m.accounts_description()}
-	themeIconRole="users"
-	{loading}
-	loadingLayout="sections"
-	loadingMessage={m.common_loading()}
-	{embedded}
->
-	<div class={embedded ? 'min-w-0' : 'grid min-w-0 gap-8 lg:grid-cols-[13rem_minmax(0,1fr)]'}>
-		{#if !embedded}
-			<SettingsNavigation active="accounts" showInstance={showInstanceSettings} />
-		{/if}
-		<div class:min-w-0={!embedded} class="min-w-0">
-			{#if !workspaces || workspaces.length === 0}
-				<EmptyState
-					themeIconRole="users"
-					title={m.accounts_no_workspaces_title()}
-					description={m.accounts_no_workspaces_body()}
-					actionLabel={m.accounts_create_workspace()}
-					actionHref={links.createWorkspaceHref}
-					variant="muted"
-				/>
-			{:else}
-				{#if selectedWorkspaceId && canEditWorkspace}
-					<WorkspaceSetupGuide
-						workspaceID={selectedWorkspaceId}
-						context="accounts"
-						wrapperClass="mb-6"
+{#if connectOnly}
+	{#if canConnectWorkspace}{@render connectSection()}{/if}
+{:else}
+	<PageContainer
+		title={m.accounts_heading()}
+		themeIconRole="users"
+		{loading}
+		loadingLayout="sections"
+		loadingMessage={m.common_loading()}
+		{embedded}
+	>
+		<div class={embedded ? 'min-w-0' : 'grid min-w-0 gap-8 lg:grid-cols-[13rem_minmax(0,1fr)]'}>
+			{#if !embedded}
+				<SettingsNavigation active="accounts" showInstance={showInstanceSettings} />
+			{/if}
+			<div class:min-w-0={!embedded} class="min-w-0">
+				{#if !workspaces || workspaces.length === 0}
+					<EmptyState
+						themeIconRole="users"
+						title={m.accounts_no_workspaces_title()}
+						actionLabel={m.accounts_create_workspace()}
+						actionHref={links.createWorkspaceHref}
+						variant="muted"
 					/>
-				{/if}
-				{#if error}
-					<InlineNotice
-						tone="error"
-						message={error}
-						dismissLabel={m.common_dismiss()}
-						onDismiss={() => (error = '')}
-						class="mb-6"
-					/>
-				{/if}
-
-				<!-- Connected Accounts -->
-				<div class="mb-10">
-					<SectionHeader
-						title={m.accounts_connected_channels()}
-						description={accountsLoadError && !accountsReady
-							? undefined
-							: m.accounts_connection_summary({
-									count: accounts.length,
-									workspace: selectedWorkspaceName
-								})}
-						class="mb-4"
-					>
-						{#snippet actions()}
-							{#if canEditWorkspace}
-								<Button href={links.createPublicationHref} size="sm"
-									>{m.accounts_create_post()}</Button
-								>
-							{/if}
-						{/snippet}
-					</SectionHeader>
-
-					{#if accountsLoadError}
-						<div data-testid="accounts-load-error">
-							<InlineNotice tone={accountsReady ? 'warning' : 'error'} message={accountsLoadError}>
-								{#snippet actions()}
-									<Button
-										variant="outline"
-										size="sm"
-										onclick={() => void loadAccounts()}
-										disabled={accountsLoading}
-									>
-										{m.common_retry()}
-									</Button>
-								{/snippet}
-							</InlineNotice>
-						</div>
-					{/if}
-					{#if accountsLoading && !accountsReady}
-						<PageLoading layout="grid" label={m.common_loading()} items={3} />
-					{:else if accountsReady && accounts.length === 0}
-						<EmptyState
-							themeIconRole="users"
-							title={m.accounts_empty_title()}
-							description={m.accounts_empty_body()}
-							variant="muted"
-							size="md"
-							headingLevel={3}
+				{:else}
+					{#if error}
+						<InlineNotice
+							tone="error"
+							message={error}
+							dismissLabel={m.common_dismiss()}
+							onDismiss={() => (error = '')}
+							class="mb-6"
 						/>
-					{:else if accountsReady}
-						<div
-							class="grid gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-2 xl:grid-cols-3"
-						>
-							{#each accounts as account (account.id)}
-								<article
-									data-testid={`account-card-${account.id}`}
-									class="flex min-h-28 flex-col justify-between gap-3 bg-background p-4"
-								>
-									<div class="flex items-start gap-3">
-										<div class="flex min-w-0 flex-1 flex-wrap items-start gap-x-2 gap-y-1">
-											<h3 class="min-w-0 flex-1">
-												<SocialAccountIdentity
-													name={accountDisplayName(account)}
-													platform={account.platform}
-													platformLabel={accountPlatformName(account, providerEntries)}
-													avatarUrl={account.account_avatar_url}
-													size="lg"
-												/>
-											</h3>
-											<div class="flex shrink-0 items-center gap-2 pt-0.5">
-												{#if isConnectorAccount(account)}
-													<Badge
-														class="shrink-0 rounded-full border-border bg-muted text-[11px] whitespace-nowrap text-muted-foreground shadow-none"
-													>
-														{m.accounts_custom_connector()}
-													</Badge>
-												{/if}
-												{#if !account.is_active}
-													<span
-														role="img"
-														class="size-1.5 rounded-full bg-amber-500"
-														aria-label={m.accounts_connection_paused()}
-													></span>
-												{/if}
-											</div>
-										</div>
-										{#if canEditWorkspace}<DropdownMenu.Root>
-												<DropdownMenu.Trigger>
-													{#snippet child({ props })}
-														<Button
-															{...props}
-															variant="ghost"
-															size="icon-sm"
-															class="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9"
-															aria-label={m.accounts_actions_for({
-																account: accountContextLabel(account, providerEntries)
-															})}
-														>
-															<ThemeIcon role="more-horizontal" class="size-4" />
-														</Button>
-													{/snippet}
-												</DropdownMenu.Trigger>
-												<DropdownMenu.Content align="end" class="w-64">
-													<DropdownMenu.Item onclick={() => openEditAccount(account)}
-														>{m.accounts_details()}</DropdownMenu.Item
-													>
-													<DropdownMenu.Separator />
-													{#each accountRemovalKinds(account) as kind (kind)}
-														<DropdownMenu.Item
-															variant="destructive"
-															onclick={() => requestAccountRemoval(account, kind)}
-														>
-															{accountRemovalActionLabel(account, kind)}
-														</DropdownMenu.Item>
-													{/each}
-												</DropdownMenu.Content>
-											</DropdownMenu.Root>{/if}
-									</div>
-									<div
-										class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
-									>
-										<span class="inline-flex min-w-0 items-center gap-1.5">
-											<span>{m.accounts_shortcut()}</span>
-											<code
-												class="max-w-44 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[0.6875rem] text-foreground"
-												>{accountSlug(account)}</code
-											>
-										</span>
-										{#if accountServer(account)}
-											<span class="truncate">{m.accounts_server()}: {accountServer(account)}</span>
-										{/if}
-										{#if !account.is_active}
-											<span class="text-amber-700 dark:text-amber-300"
-												>{m.accounts_connection_paused()}</span
-											>
-										{/if}
-									</div>
-								</article>
-							{/each}
-						</div>
 					{/if}
-				</div>
 
-				{#if canEditWorkspace}
-					<!-- Connect a Platform -->
-					<div>
-						<SectionHeader
-							title={m.accounts_add_channel()}
-							description={m.accounts_add_channel_body()}
-							class="mb-4"
-						/>
+					<!-- Connected Accounts -->
+					<div class={accountsReady && accounts.length === 0 ? '' : 'mb-10'}>
+						{#if !(accountsReady && accounts.length === 0)}<SectionHeader
+								title={m.accounts_connected_channels()}
+								description={accountsLoadError && !accountsReady
+									? undefined
+									: m.accounts_connection_summary({
+											count: accounts.length,
+											workspace: selectedWorkspaceName
+										})}
+								class="mb-4"
+							/>{/if}
 
-						{#if providersLoadError}
-							<div data-testid="providers-load-error" class="mb-4">
+						{#if accountsLoadError}
+							<div data-testid="accounts-load-error">
 								<InlineNotice
-									tone={providersReady ? 'warning' : 'error'}
-									message={providersLoadError}
+									tone={accountsReady ? 'warning' : 'error'}
+									message={accountsLoadError}
 								>
 									{#snippet actions()}
 										<Button
 											variant="outline"
 											size="sm"
-											onclick={() => void loadProviders()}
-											disabled={providersLoading}
+											onclick={() => void loadAccounts()}
+											disabled={accountsLoading}
 										>
 											{m.common_retry()}
 										</Button>
@@ -1702,187 +1660,336 @@
 								</InlineNotice>
 							</div>
 						{/if}
-						{#if lastFailedMessage}
-							<div data-testid="provider-connection-error" class="mb-4">
-								<InlineNotice tone="error" message={lastFailedMessage}>
-									{#snippet actions()}
-										<div class="flex gap-2">
-											{#if lastFailedProvider && providerCanConnect(lastFailedProvider)}
-												<Button size="sm" onclick={() => handleProviderAction(lastFailedProvider!)}>
-													{m.common_retry()}
-												</Button>
-											{:else}
-												<Button
-													variant="outline"
-													size="sm"
-													onclick={() => void loadProviders()}
-													disabled={providersLoading}
-												>
-													{m.common_retry()}
-												</Button>
-											{/if}
-											<Button variant="ghost" size="sm" onclick={clearConnectionFailure}>
-												{m.common_dismiss()}
-											</Button>
-										</div>
-									{/snippet}
-								</InlineNotice>
-							</div>
-						{/if}
-						{#if providersLoading && !providersReady}
-							<PageLoading layout="grid" label={m.common_loading()} items={4} />
-						{:else if providersReady && providerEntries.length > 0}
-							{#if directProviders.length > 0}
-								<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-									{#each directProviders as provider (providerKey(provider))}
-										<div
-											data-testid={`provider-card-${providerTestID(provider)}`}
-											class="group flex h-full min-h-28 flex-col rounded-lg border bg-card p-4 transition-all hover:shadow-sm {providerCanConnect(
-												provider
-											)
-												? ''
-												: 'bg-muted/20'}"
-										>
-											<div class="flex items-start gap-3">
-												<div
-													class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full {getPlatformColor(
-														provider.platform
-													)}"
-												>
-													<PlatformIcon platform={provider.platform} class="h-4 w-4 text-white" />
-												</div>
-												<div class="min-w-0 flex-1">
-													<div class="flex flex-wrap items-center gap-2">
-														<h3 class="text-sm font-medium">
-															{providerTitle(provider)}
-														</h3>
-														{#if isConnectorProvider(provider) || provider.status === 'planned' || !providerReadiness(provider).quiet}
-															<Badge
-																class="rounded-full px-2 py-0.5 text-[11px] shadow-none {providerStatusClass(
-																	provider
-																)}"
-															>
-																{providerStatusLabel(provider)}
-															</Badge>
-														{/if}
-													</div>
-													<p class="truncate text-sm text-muted-foreground">
-														{providerDescription(provider)}
-													</p>
-													{#if provider.status !== 'planned' && !providerReadiness(provider).quiet}
-														<p
-															data-testid={`provider-readiness-${providerTestID(provider)}`}
-															class="mt-1 text-xs leading-5 text-muted-foreground"
+						{#if accountsLoading && !accountsReady}
+							<PageLoading layout="grid" label={m.common_loading()} items={3} />
+						{:else if accountsReady}
+							<div
+								class="grid gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-2 xl:grid-cols-3"
+							>
+								{#each accounts as account (account.id)}
+									<article
+										data-testid={`account-card-${account.id}`}
+										class="flex flex-col gap-3 bg-background p-4"
+									>
+										<div class="flex items-start gap-3">
+											<div class="flex min-w-0 flex-1 flex-wrap items-start gap-x-2 gap-y-1">
+												<h3 class="min-w-0 flex-1">
+													<SocialAccountIdentity
+														name={accountDisplayName(account)}
+														platform={account.platform}
+														platformLabel={accountPlatformName(account, providerEntries)}
+														avatarUrl={account.account_avatar_url}
+														size="lg"
+													/>
+												</h3>
+												<div class="flex shrink-0 items-center gap-2 pt-0.5">
+													{#if isConnectorAccount(account)}
+														<Badge
+															class="shrink-0 rounded-full border-border bg-muted text-xs whitespace-nowrap text-muted-foreground shadow-none"
 														>
-															{providerReadinessMessage(provider)}
-														</p>
+															{m.accounts_custom_connector()}
+														</Badge>
+													{/if}
+													{#if !account.is_active}
+														<Tip label={m.accounts_connection_paused()}>
+															{#snippet trigger(tipProps)}
+																<span
+																	{...tipProps}
+																	tabindex="-1"
+																	role="img"
+																	class="size-1.5 rounded-full bg-amber-500"
+																	aria-label={m.accounts_connection_paused()}
+																></span>
+															{/snippet}
+														</Tip>
 													{/if}
 												</div>
 											</div>
-											<Button
-												class="mt-3 min-h-11 self-end sm:min-h-9"
-												onclick={() => handleProviderAction(provider)}
-												size="sm"
-												disabled={!providerActionEnabled(provider)}
-											>
-												{#if connectingInstallationID === provider.installation_id}
-													<ProtectedIcon
-														icon="loading"
-														class="size-4 animate-spin motion-reduce:animate-none"
-													/>
-												{/if}
-												{providerActionLabel(provider)}
-											</Button>
-										</div>
-									{/each}
-								</div>
-							{/if}
-							{#if setupRequiredProviders.length > 0}
-								<details
-									class="mt-4 rounded-lg border bg-muted/10"
-									ontoggle={(e) =>
-										(setupRequiredOpen = (e.currentTarget as HTMLDetailsElement).open)}
-								>
-									<summary
-										class="flex cursor-pointer list-none items-center justify-between px-4 py-3 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-									>
-										<span
-											>{m.accounts_provider_admin_required()} · {setupRequiredProviders.length}</span
-										>
-										<span class="text-xs text-muted-foreground"
-											>{setupRequiredOpen
-												? m.accounts_provider_admin_hide()
-												: m.accounts_provider_admin_show()}</span
-										>
-									</summary>
-									<div class="border-t px-3 py-3">
-										<p class="mb-3 text-xs text-muted-foreground">
-											{viewerIsInstanceAdmin
-												? m.accounts_provider_admin_enable_self()
-												: m.accounts_provider_admin_enable()}
-										</p>
-										<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-											{#each setupRequiredProviders as provider (providerKey(provider))}
-												<div
-													data-testid={`provider-card-${providerTestID(provider)}`}
-													class="flex h-full min-h-28 flex-col rounded-lg border bg-card p-4 opacity-75"
+											{#if canEditWorkspace || (canConnectWorkspace && account.platform === 'x')}<DropdownMenu.Root
 												>
-													<div class="flex items-start gap-3">
-														<div
-															class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full {getPlatformColor(
-																provider.platform
-															)}"
-														>
-															<PlatformIcon
-																platform={provider.platform}
-																class="h-4 w-4 text-white"
-															/>
-														</div>
-														<div class="min-w-0 flex-1">
-															<div class="flex flex-wrap items-center gap-2">
-																<h3 class="text-sm font-medium">
-																	{providerTitle(provider)}
-																</h3>
-																<span
-																	class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium {providerStatusClass(
-																		provider
-																	)}"
-																>
-																	{providerStatusLabel(provider)}
-																</span>
-															</div>
-															<p class="truncate text-sm text-muted-foreground">
-																{providerDescription(provider)}
-															</p>
-															<p
-																data-testid={`provider-readiness-${providerTestID(provider)}`}
-																class="mt-1 text-xs leading-5 text-muted-foreground"
+													<Tip label={m.common_more_actions()}>
+														{#snippet trigger(tipProps)}
+															<DropdownMenu.Trigger {...tipProps}>
+																{#snippet child({ props })}
+																	<Button
+																		{...props}
+																		variant="ghost"
+																		size="icon-sm"
+																		class="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9"
+																		aria-label={m.accounts_actions_for({
+																			account: accountContextLabel(account, providerEntries)
+																		})}
+																	>
+																		<ThemeIcon role="more-horizontal" class="size-4" />
+																	</Button>
+																{/snippet}
+															</DropdownMenu.Trigger>
+														{/snippet}
+													</Tip>
+													<DropdownMenu.Content align="end" class="w-64">
+														{#if account.platform === 'x'}
+															<DropdownMenu.Item onclick={() => openEditAccount(account)}
+																>{m.x_messaging_manage()}</DropdownMenu.Item
 															>
-																{providerReadinessMessage(provider)}
-															</p>
-														</div>
-													</div>
-													<Button
-														class="mt-3 min-h-11 self-end sm:min-h-9"
-														onclick={() => handleProviderAction(provider)}
-														size="sm"
-														disabled={!providerActionEnabled(provider)}
-													>
-														{providerActionLabel(provider)}
-													</Button>
-												</div>
-											{/each}
+														{/if}
+														<DropdownMenu.Item onclick={() => openEditAccount(account)}
+															>{m.accounts_details()}</DropdownMenu.Item
+														>
+														{#if canEditWorkspace}<DropdownMenu.Separator />
+															{#each accountRemovalKinds(account) as kind (kind)}
+																<DropdownMenu.Item
+																	variant="destructive"
+																	onclick={() => requestAccountRemoval(account, kind)}
+																>
+																	{accountRemovalActionLabel(account, kind)}
+																</DropdownMenu.Item>
+															{/each}{/if}
+													</DropdownMenu.Content>
+												</DropdownMenu.Root>{/if}
 										</div>
-									</div>
-								</details>
-							{/if}
+										{#if accountServer(account) || !account.is_active}
+											<div
+												class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
+											>
+												{#if accountServer(account)}
+													<span class="truncate"
+														>{m.accounts_server()}: {accountServer(account)}</span
+													>
+												{/if}
+												{#if !account.is_active}
+													<span class="text-amber-700 dark:text-amber-300"
+														>{m.accounts_connection_paused()}</span
+													>
+												{/if}
+											</div>
+										{/if}
+									</article>
+								{/each}
+							</div>
 						{/if}
 					</div>
+
+					{#if canConnectWorkspace}
+						{@render connectSection()}
+					{/if}
+				{/if}
+			</div>
+		</div>
+	</PageContainer>
+{/if}
+
+{#snippet connectSection()}
+	<!-- Connect a Platform -->
+	<div>
+		<SectionHeader title={m.accounts_add_channel()} class="mb-4" />
+
+		{#if providersLoadError}
+			<div data-testid="providers-load-error" class="mb-4">
+				<InlineNotice tone={providersReady ? 'warning' : 'error'} message={providersLoadError}>
+					{#snippet actions()}
+						<Button
+							variant="outline"
+							size="sm"
+							onclick={() => void loadProviders()}
+							disabled={providersLoading}
+						>
+							{m.common_retry()}
+						</Button>
+					{/snippet}
+				</InlineNotice>
+			</div>
+		{/if}
+		{#if lastFailedMessage}
+			<div data-testid="provider-connection-error" class="mb-4">
+				<InlineNotice tone="error" message={lastFailedMessage}>
+					{#snippet actions()}
+						<div class="flex gap-2">
+							{#if lastFailedProvider && providerCanConnect(lastFailedProvider)}
+								<Button size="sm" onclick={() => handleProviderAction(lastFailedProvider!)}>
+									{m.common_retry()}
+								</Button>
+							{:else}
+								<Button
+									variant="outline"
+									size="sm"
+									onclick={() => void loadProviders()}
+									disabled={providersLoading}
+								>
+									{m.common_retry()}
+								</Button>
+							{/if}
+							<Button variant="ghost" size="sm" onclick={clearConnectionFailure}>
+								{m.common_dismiss()}
+							</Button>
+						</div>
+					{/snippet}
+				</InlineNotice>
+			</div>
+		{/if}
+		{#if providersLoading && !providersReady}
+			<PageLoading layout="grid" label={m.common_loading()} items={4} />
+		{:else if providersReady && providerEntries.length > 0}
+			{#if directProviders.length > 0}
+				<div class="mb-4 sm:max-w-72">
+					<Input
+						type="search"
+						value={providerSearch}
+						oninput={(event) => (providerSearch = event.currentTarget.value)}
+						placeholder={m.accounts_search_providers()}
+						aria-label={m.accounts_search_providers()}
+						class="h-11 sm:h-9"
+						data-testid="provider-search"
+					/>
+				</div>
+				{#if visibleProviders.length === 0}
+					<p class="py-6 text-center text-sm text-muted-foreground">
+						{m.accounts_no_providers_match()}
+					</p>
+				{:else}
+					<ul
+						class="@container divide-y overflow-hidden rounded-lg border bg-card"
+						data-testid="provider-list"
+					>
+						{#each visibleProviders as provider (providerKey(provider))}
+							<li
+								data-testid={`provider-card-${providerTestID(provider)}`}
+								class="flex min-h-16 items-center gap-3 px-4 py-3 transition-colors hover:bg-navigation-hover {providerCanConnect(
+									provider
+								) || provider.platform === 'youtube'
+									? ''
+									: 'opacity-75'}"
+							>
+								<div class="flex w-14 shrink-0 items-center justify-center">
+									{#if provider.platform === 'youtube'}<YouTubeBrand />{:else}<span
+											class={`flex size-10 items-center justify-center rounded-full ${getPlatformColor(provider.platform)}`}
+											><PlatformIcon platform={provider.platform} class="size-4 text-white" /></span
+										>{/if}
+								</div>
+								<div class="min-w-0 flex-1">
+									<div class="flex flex-wrap items-center gap-2">
+										<h3 class="text-sm font-medium">
+											{providerTitle(provider)}
+										</h3>
+										{#if isConnectorProvider(provider) || provider.status === 'planned' || !providerReadiness(provider).quiet}
+											<Badge
+												class="rounded-full px-2 py-0.5 text-xs shadow-none {providerStatusClass(
+													provider
+												)}"
+											>
+												{providerStatusLabel(provider)}
+											</Badge>
+										{/if}
+									</div>
+									{#if isConnectorProvider(provider)}
+										<p class="truncate text-sm text-muted-foreground">
+											{providerDescription(provider)}
+										</p>
+									{/if}
+									{#if provider.status !== 'planned' && !providerReadiness(provider).quiet}
+										<p
+											data-testid={`provider-readiness-${providerTestID(provider)}`}
+											class="mt-0.5 text-xs leading-5 text-muted-foreground"
+										>
+											{providerReadinessMessage(provider)}
+										</p>
+									{/if}
+								</div>
+								<Button
+									variant={providerCanConnect(provider) ? 'outline' : 'ghost'}
+									class="min-h-11 shrink-0 sm:min-h-9"
+									onclick={() => handleProviderAction(provider)}
+									size="sm"
+									disabled={!providerActionEnabled(provider)}
+								>
+									{#if connectingInstallationID === provider.installation_id}
+										<ProtectedIcon
+											icon="loading"
+											class="size-4 animate-spin motion-reduce:animate-none"
+										/>
+									{/if}
+									{providerActionLabel(provider)}
+								</Button>
+							</li>
+						{/each}
+					</ul>
 				{/if}
 			{/if}
-		</div>
+			{#if setupRequiredProviders.length > 0}
+				<Disclosure
+					summary={`${m.accounts_provider_admin_required()} · ${setupRequiredProviders.length}`}
+					bind:open={setupRequiredOpen}
+					boxed
+					class="mt-4 bg-muted/10"
+				>
+					{#snippet summaryEnd()}
+						<span class="text-xs font-normal text-muted-foreground"
+							>{setupRequiredOpen
+								? m.accounts_provider_admin_hide()
+								: m.accounts_provider_admin_show()}</span
+						>
+					{/snippet}
+					<div class="border-t px-3 py-3">
+						<p class="mb-3 text-xs text-muted-foreground">
+							{viewerIsInstanceAdmin
+								? m.accounts_provider_admin_enable_self()
+								: m.accounts_provider_admin_enable()}
+						</p>
+						<div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-3">
+							{#each setupRequiredProviders as provider (providerKey(provider))}
+								<div
+									data-testid={`provider-card-${providerTestID(provider)}`}
+									class={provider.platform === 'youtube'
+										? 'flex h-full min-h-28 flex-col rounded-lg border bg-card p-4'
+										: 'flex h-full min-h-28 flex-col rounded-lg border bg-card p-4 opacity-75'}
+								>
+									<div class="flex items-start gap-3">
+										<div class="flex w-14 shrink-0 items-center justify-center">
+											{#if provider.platform === 'youtube'}<YouTubeBrand />{:else}<span
+													class={`flex size-10 items-center justify-center rounded-full ${getPlatformColor(provider.platform)}`}
+													><PlatformIcon
+														platform={provider.platform}
+														class="size-4 text-white"
+													/></span
+												>{/if}
+										</div>
+										<div class="min-w-0 flex-1">
+											<div class="flex flex-wrap items-center gap-2">
+												<h3 class="text-sm font-medium">
+													{providerTitle(provider)}
+												</h3>
+												<span
+													class="inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium {providerStatusClass(
+														provider
+													)}"
+												>
+													{providerStatusLabel(provider)}
+												</span>
+											</div>
+											<p
+												data-testid={`provider-readiness-${providerTestID(provider)}`}
+												class="mt-1 text-xs leading-5 text-muted-foreground"
+											>
+												{providerReadinessMessage(provider)}
+											</p>
+										</div>
+									</div>
+									<Button
+										class="mt-3 min-h-11 self-end sm:min-h-9"
+										onclick={() => handleProviderAction(provider)}
+										size="sm"
+										disabled={!providerActionEnabled(provider)}
+									>
+										{providerActionLabel(provider)}
+									</Button>
+								</div>
+							{/each}
+						</div>
+					</div>
+				</Disclosure>
+			{/if}
+		{/if}
 	</div>
-</PageContainer>
+{/snippet}
 
 <DestructiveConfirmDialog
 	bind:open={accountRemovalDialogOpen}
@@ -1898,20 +2005,43 @@
 	title={oauthConfirmProvider
 		? providerTitle(oauthConfirmProvider)
 		: m.accounts_callback_social_account()}
-	description={oauthConfirmProvider ? providerDescription(oauthConfirmProvider) : null}
+	description={oauthConfirmProvider && isConnectorProvider(oauthConfirmProvider)
+		? providerDescription(oauthConfirmProvider)
+		: null}
 	onConfirm={confirmOAuthConnection}
 />
 
-<CompatConnectDialog
+<CredentialConnectDialog
 	bind:open={compatModalOpen}
-	provider={compatModalProvider}
-	bind:instance={customCompatInstance}
+	title={compatModalProvider === 'pixelfed'
+		? m.accounts_connect_pixelfed()
+		: m.accounts_connect_mastodon()}
+	fields={[
+		{
+			id: `${compatModalProvider}-server`,
+			label:
+				compatModalProvider === 'pixelfed'
+					? m.accounts_pixelfed_server_address()
+					: m.accounts_mastodon_server_address(),
+			placeholder: compatModalProvider === 'pixelfed' ? 'pixelfed.social' : 'mastodon.social',
+			autocomplete: 'url',
+			get value() {
+				return customCompatInstance;
+			},
+			set value(next) {
+				customCompatInstance = next;
+			}
+		}
+	]}
 	loading={customCompatLoading}
 	error={compatError}
 	onSubmit={connectCustomCompat}
-	onCode={openCompatCode}
 	onErrorDismiss={() => (compatError = '')}
-/>
+>
+	{#snippet actions()}
+		<Button variant="outline" type="button" onclick={openCompatCode}>{m.accounts_code()}</Button>
+	{/snippet}
+</CredentialConnectDialog>
 
 <FediverseConnectDialog
 	bind:open={fediverseModalOpen}
@@ -1929,14 +2059,76 @@
 	onErrorDismiss={() => (fediverseError = '')}
 />
 
-<BlueskyConnectDialog
+<CredentialConnectDialog
 	bind:open={blueskyModalOpen}
-	bind:handle={blueskyHandle}
-	bind:appPassword={blueskyAppPassword}
+	title={m.accounts_connect_bluesky()}
+	description={m.accounts_bluesky_description()}
+	fields={[
+		{
+			id: 'bluesky-handle',
+			label: m.accounts_handle(),
+			placeholder: 'user.bsky.social',
+			autocomplete: 'username',
+			get value() {
+				return blueskyHandle;
+			},
+			set value(next) {
+				blueskyHandle = next;
+			}
+		},
+		{
+			id: 'bluesky-password',
+			label: m.accounts_app_password(),
+			kind: 'password',
+			placeholder: 'xxxx-xxxx-xxxx-xxxx',
+			get value() {
+				return blueskyAppPassword;
+			},
+			set value(next) {
+				blueskyAppPassword = next;
+			}
+		}
+	]}
 	loading={blueskyLoading}
 	error={blueskyError}
 	onSubmit={submitBlueskyLogin}
 	onErrorDismiss={() => (blueskyError = '')}
+/>
+
+<CredentialConnectDialog
+	bind:open={devnullModalOpen}
+	title={m.accounts_connect_devnull()}
+	description={m.accounts_devnull_description()}
+	fields={[
+		{
+			id: 'devnull-username',
+			label: m.accounts_devnull_username(),
+			placeholder: 'octocat',
+			autocomplete: 'username',
+			get value() {
+				return devnullUsername;
+			},
+			set value(next) {
+				devnullUsername = next;
+			}
+		},
+		{
+			id: 'devnull-private-key',
+			label: m.accounts_devnull_private_key(),
+			kind: 'textarea',
+			placeholder: m.accounts_devnull_private_key_placeholder(),
+			get value() {
+				return devnullPrivateKey;
+			},
+			set value(next) {
+				devnullPrivateKey = next;
+			}
+		}
+	]}
+	loading={devnullLoading}
+	error={devnullError}
+	onSubmit={submitDevNullLogin}
+	onErrorDismiss={() => (devnullError = '')}
 />
 
 {#if telegramModalOpen && selectedWorkspaceId}
@@ -1949,16 +2141,49 @@
 	{/key}
 {/if}
 
-<DiscordConnectDialog
+<CredentialConnectDialog
 	bind:open={discordModalOpen}
-	bind:webhookUrl={discordWebhookUrl}
-	botConfigured={discordBotConfigured}
+	wide
+	title={m.accounts_connect_discord()}
+	description={m.accounts_discord_description()}
+	fields={[
+		{
+			id: 'discord-webhook-url',
+			label: m.accounts_discord_webhook_url(),
+			kind: 'password',
+			placeholder: 'https://discord.com/api/webhooks/…',
+			help: m.accounts_discord_url_help(),
+			get value() {
+				return discordWebhookUrl;
+			},
+			set value(next) {
+				discordWebhookUrl = next;
+			}
+		}
+	]}
 	loading={discordLoading}
+	loadingLabel={m.accounts_discord_verifying()}
 	error={discordError}
 	onSubmit={() => void submitDiscordWebhook()}
-	onConnectBot={connectDiscordBot}
 	onErrorDismiss={() => (discordError = '')}
-/>
+>
+	{#snippet intro()}
+		{#if discordBotConfigured}
+			<div class="space-y-3 rounded-md border p-4">
+				<div class="space-y-1">
+					<p class="font-medium">{m.accounts_connect_discord_bot()}</p>
+					<p class="text-sm text-muted-foreground">{m.accounts_discord_bot_description()}</p>
+				</div>
+				<Button class="w-full" type="button" onclick={connectDiscordBot}>
+					{m.accounts_connect_discord_bot()}
+				</Button>
+			</div>
+			<p class="text-sm font-medium text-muted-foreground">
+				{m.accounts_discord_webhook_alternative()}
+			</p>
+		{/if}
+	{/snippet}
+</CredentialConnectDialog>
 
 <Sheet.Root open={editAccountDialogOpen} onOpenChange={handleEditAccountDialogOpen}>
 	<Sheet.Content
@@ -1966,7 +2191,7 @@
 		class="w-full! gap-0 overflow-hidden p-0 sm:max-w-lg!"
 		data-testid="account-settings-drawer"
 	>
-		<Sheet.Header class="shrink-0 border-b px-4 py-4 pr-16 text-left sm:px-5">
+		<Sheet.Header class="shrink-0 border-b px-4 py-4 pe-16 text-start sm:px-5">
 			<Sheet.Title>{m.accounts_details()}</Sheet.Title>
 			<Sheet.Description>
 				{m.accounts_details_description()}
@@ -1993,7 +2218,12 @@
 								platform={editingAccount.platform}
 								platformLabel={accountPlatformName(editingAccount, providerEntries)}
 								avatarUrl={editingAccount.account_avatar_url}
-								detail={accountKindLabel(editingAccount)}
+								detail={editingAccount.alias?.trim()
+									? formatSocialAccountName(
+											editingAccount.account_username,
+											editingAccount.platform
+										)
+									: accountKindLabel(editingAccount)}
 								size="lg"
 							/>
 							{#if accountServer(editingAccount)}
@@ -2027,6 +2257,15 @@
 							</Button>
 						{/if}
 					</div>
+					<div class="space-y-2">
+						<Label for="account-alias">{m.accounts_internal_label()}</Label>
+						<Input
+							id="account-alias"
+							class="min-h-11"
+							maxlength={100}
+							bind:value={editAccountAlias}
+						/>
+					</div>
 					{#if accountMetadataRefreshError}
 						<InlineNotice
 							tone="error"
@@ -2034,6 +2273,15 @@
 							dismissLabel={m.common_dismiss()}
 							onDismiss={() => (accountMetadataRefreshError = '')}
 						/>
+					{/if}
+					{#if editingAccount.platform === 'x'}
+						{#key `${selectedWorkspaceId}:${editingAccount.id}`}
+							<XMessagingSettings
+								workspaceId={selectedWorkspaceId}
+								accountId={editingAccount.id}
+								canConnect={canConnectWorkspace}
+							/>
+						{/key}
 					{/if}
 					{#if editFeaturesLoading && !editFeaturesReady}
 						<div class="rounded-lg border p-3 text-sm text-muted-foreground">
@@ -2058,9 +2306,6 @@
 									<h3 id="account-feature-settings-heading" class="text-sm font-semibold">
 										{m.account_features_details_heading()}
 									</h3>
-									<p class="text-xs leading-5 text-muted-foreground">
-										{m.account_features_details_description()}
-									</p>
 								</div>
 								<AccountFeaturePresentation
 									accountId={editingAccount.id}
@@ -2075,9 +2320,6 @@
 										};
 									}}
 								/>
-								<p class="text-xs leading-5 text-muted-foreground">
-									{m.account_setup_provider_auth_note()}
-								</p>
 							</section>
 						{/if}
 					{/if}
@@ -2092,16 +2334,7 @@
 						{/key}
 					{/if}
 
-					<details class="group rounded-lg border bg-muted/10">
-						<summary
-							class="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-3 py-2 text-sm font-medium marker:hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-						>
-							{m.accounts_developer_shortcut()}
-							<ThemeIcon
-								role="chevron-down"
-								class="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180 motion-reduce:transition-none"
-							/>
-						</summary>
+					<Disclosure summary={m.accounts_developer_shortcut()} boxed class="bg-muted/10">
 						<div class="space-y-3 border-t px-3 py-3">
 							<p class="text-xs leading-5 text-muted-foreground">
 								{m.accounts_shortcut_example()}
@@ -2124,7 +2357,8 @@
 								</p>
 							</div>
 						</div>
-					</details>
+					</Disclosure>
+
 					{#if editAccountError}
 						<InlineNotice
 							tone="error"

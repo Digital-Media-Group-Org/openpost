@@ -13,10 +13,11 @@ import {
 	registerLocalImageEditorMedia,
 	releaseLocalImageEditorMedia
 } from './local-media-url';
-import { m } from '$lib/paraglide/messages';
+import { m } from '#lib/paraglide/messages.js';
 import { loadImageEditorTextFont } from './fonts';
-import type { StockMediaProvenance } from '$lib/stock-media';
-import { IMAGE_COLOR_GRADE_VERSION } from '$lib/editor-color-grade/model';
+import { readImageEditorGif } from './gif-client';
+import type { StockMediaProvenance } from '#lib/stock-media.ts';
+import { IMAGE_COLOR_GRADE_VERSION } from '#lib/editor-color-grade/model.ts';
 import type {
 	ImageEditorDocument,
 	ImageEditorDocumentResponse,
@@ -178,7 +179,9 @@ export async function createGuestImageEditorDesignFromImage(
 	title: string
 ): Promise<ImageEditorDocumentResponse> {
 	assertSupportedGuestImage(file);
-	const dimensions = await imageDimensions(file);
+	const gif = file.type === 'image/gif' ? await readImageEditorGif(file, false) : undefined;
+	const dimensions = gif ?? (await imageDimensions(file));
+	const animation = gif?.animation;
 	const canvasSize = fitSourceSize(dimensions.width, dimensions.height);
 	const preset: ImageEditorPreset = {
 		key: 'custom',
@@ -202,6 +205,7 @@ export async function createGuestImageEditorDesignFromImage(
 			transform: defaultTransform(document.width_px, document.height_px),
 			image: {
 				media_id: media.id,
+				animation,
 				source_width: dimensions.width,
 				source_height: dimensions.height,
 				fit: 'stretch',
@@ -245,26 +249,50 @@ export async function saveGuestImageEditorDesign(
 }
 
 export async function listGuestImageEditorDesigns(limit = 12): Promise<LocalImageEditorDesign[]> {
+	if (limit === 0) return [];
 	const db = await openImageEditorDatabase();
-	const records = await new Promise<LocalImageEditorDesign[]>((resolve, reject) => {
-		const request: IDBRequest<LocalImageEditorDesign[]> = db
-			.transaction(GUEST_DESIGN_STORE)
-			.objectStore(GUEST_DESIGN_STORE)
-			.getAll();
-		request.onsuccess = () => resolve(request.result ?? []);
-		request.onerror = () => reject(request.error);
-	});
-	db.close();
-	const result = records
-		.sort((left, right) => right.updated_at.localeCompare(left.updated_at))
-		.slice(0, limit);
-	return result;
+	try {
+		const records = await new Promise<LocalImageEditorDesign[]>((resolve, reject) => {
+			const index = db
+				.transaction(GUEST_DESIGN_STORE)
+				.objectStore(GUEST_DESIGN_STORE)
+				.index('updated_at');
+			const read = (oldestKey?: IDBValidKey) => {
+				const request: IDBRequest<LocalImageEditorDesign[]> = index.getAll(
+					oldestKey === undefined ? undefined : IDBKeyRange.lowerBound(oldestKey)
+				);
+				request.onsuccess = () => resolve(request.result ?? []);
+				request.onerror = () => reject(request.error);
+			};
+			if (!Number.isInteger(limit) || limit < 1 || limit > 0xffffffff) {
+				read();
+				return;
+			}
+			const cursor = index.openKeyCursor(null, 'prev');
+			let advanced = false;
+			cursor.onerror = () => reject(cursor.error);
+			cursor.onsuccess = () => {
+				if (cursor.result && !advanced && limit > 1) {
+					advanced = true;
+					cursor.result.advance(limit - 1);
+					return;
+				}
+				// Include the whole boundary timestamp so tied designs retain primary-key order.
+				read(cursor.result?.key);
+			};
+		});
+		return records
+			.sort((left, right) => right.updated_at.localeCompare(left.updated_at))
+			.slice(0, limit);
+	} finally {
+		db.close();
+	}
 }
 
-export async function warmGuestImageEditorDesignMedia(
+export async function warmGuestImageEditorPreviewMedia(
 	document: ImageEditorDocument
 ): Promise<string[]> {
-	return await warmGuestImageEditorMedia(document);
+	return await warmGuestImageEditorMedia({ ...document, pages: document.pages.slice(0, 1) });
 }
 
 export async function deleteGuestImageEditorDesign(id: string): Promise<void> {
@@ -318,11 +346,13 @@ export async function storeGuestImageEditorProjectMedia(
 export async function storeGuestImageEditorMedia(
 	designID: string,
 	file: File,
-	options: { provenance?: StockMediaProvenance } = {}
+	options: { provenance?: StockMediaProvenance; signal?: AbortSignal } = {}
 ): Promise<ImageEditorMediaItem> {
 	const mediaGeneration = localImageEditorMediaGeneration(designID);
 	assertSupportedGuestImage(file);
-	const dimensions = await imageDimensions(file);
+	options.signal?.throwIfAborted();
+	const dimensions = await imageDimensions(file, options.signal);
+	options.signal?.throwIfAborted();
 	return await storeGuestAsset(designID, file, dimensions, options, mediaGeneration);
 }
 
@@ -417,7 +447,7 @@ async function storeGuestAsset(
 	return guestMediaItem(record);
 }
 
-export async function getGuestImageEditorMediaBlob(mediaID: string): Promise<Blob> {
+async function getGuestImageEditorMediaBlob(mediaID: string): Promise<Blob> {
 	const record = await getGuestMediaRecord(mediaID);
 	if (!record) throw new Error(m.image_editor_public_image_missing());
 	const mediaGeneration = localImageEditorMediaGeneration(record.design_id);
@@ -453,10 +483,19 @@ export async function guestImageEditorMigrationTarget(id: string): Promise<strin
 	return (await getGuestDesign(id))?.migrated_to ?? '';
 }
 
-export async function markGuestImageEditorDesignMigrated(
+/**
+ * Records that a local design now lives in the workspace. A local design that only staged an
+ * import (Open an image, a video frame) is removed instead, so the library lists it once.
+ */
+export async function finishGuestImageEditorMigration(
 	id: string,
-	workspaceDesignID: string
+	workspaceDesignID: string,
+	options: { discardLocal?: boolean } = {}
 ): Promise<void> {
+	if (options.discardLocal) {
+		await deleteGuestImageEditorDesign(id);
+		return;
+	}
 	const record = await getGuestDesign(id);
 	if (!record) return;
 	await putGuestDesign({ ...record, migrated_to: workspaceDesignID });
@@ -648,12 +687,16 @@ function guestMediaItem(record: LocalImageEditorMedia): ImageEditorMediaItem {
 }
 
 function assertSupportedGuestImage(file: File): void {
-	if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+	if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type)) {
 		throw new Error(m.image_editor_public_image_type());
 	}
 }
 
-async function imageDimensions(blob: Blob): Promise<PixelSize> {
+async function imageDimensions(blob: Blob, signal?: AbortSignal): Promise<PixelSize> {
+	if (blob.type === 'image/gif') {
+		const { width, height } = await readImageEditorGif(blob, false, signal);
+		return { width, height };
+	}
 	try {
 		const bitmap = await createImageBitmap(blob);
 		const dimensions = { width: bitmap.width, height: bitmap.height };

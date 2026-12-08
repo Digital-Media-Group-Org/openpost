@@ -4,46 +4,85 @@ This page is for Hosted service and self-hosted operators planning backup and re
 
 ## Hosted service boundary
 
-The Hosted service makes daily Postgres dumps and a daily synchronized copy of Cloudflare R2 media in a root-owned directory on the application host. The directory is not public or application-served. The deployment configuration restricts its directory and newly created file modes, validates database compression before an atomic rename, disables SSH password and direct root login, and grants the named operator access through authorized SSH keys and `sudo`. Application users, support requests, and the OpenPost container do not receive backup-directory access.
+The Hosted backup design streams daily Postgres dumps and media archives over Tailscale and restricted SSH directly to the NAS. It does not keep full routine database dumps or media mirrors on the application VPS. Each NAS snapshot contains the compressed data and a manifest. The receiver verifies the complete transfer, SHA-256, size, gzip integrity, and archive framing before publishing a snapshot. Failed uploads do not replace successful snapshots.
 
-OpenPost does not add a separate application-level encryption layer to each Hosted service backup artifact. Do not describe those artifacts as encrypted. There is no artifact-encryption key to rotate or recover. The application encryption key is still required to use encrypted provider credentials after a restore and is stored separately through the host's secret-management configuration. Transport to R2 uses its HTTPS endpoint; local Postgres dumps and the local media copy remain inside the host boundary. Provider-managed infrastructure controls do not change this application-level statement.
+The NAS receiver and authorized-key configuration are root-owned. Access to the backup tree is restricted to NAS administrators and the backup account through both private Unix modes and a private DSM ACL. The dedicated SSH key permits only the receiver's bounded upload, download, and OpenPost prune operations. Application users and the OpenPost container do not receive access to the backup tree. Check effective DSM permissions, including inherited and child rules; Unix modes alone do not prove that unrelated NAS services lack access.
 
-Routine database dumps and changed or deleted media versions are pruned by daily jobs after they become more than 14 days old, so removal occurs on the first daily run after that threshold. The current media mirror follows the live bucket; an object removed from the live bucket moves into a dated version directory before that version expires. Operator-created repair, migration, or incident snapshots are not routine backups. They require a stated recovery, security, or legal purpose and a separate review and deletion decision when that purpose ends; the routine filename-based job does not silently delete them.
+OpenPost does not add a separate application-level encryption layer to backup artifacts. Do not describe them as encrypted. There is no artifact-encryption key to rotate or recover. The application encryption key remains necessary to use encrypted provider credentials after a restore and is kept separately through the host's secret-management configuration. SSH protects transfer to the NAS; its transport protection does not establish encryption of stored artifacts.
 
-The database-backup, media-backup, and restore-drill units expose their last result and next timer run through systemd. A weekly drill validates the newest compressed database dump, restores it into a uniquely named temporary database, checks the schema and core row counts, checks that a non-empty database media inventory has a non-empty media snapshot, writes root-readable evidence, and drops the temporary database on exit. On 9 August 2026, the controlled host drill passed those database and media-inventory checks. This proves that the tested database and media copy were readable together; it is not proof of a separate encryption layer.
+### Routine retention and rollout
+
+The receiver keeps at most seven successful snapshots per dataset. The planned OpenPost policy also expires database and media snapshots six calendar days after their receiver-issued UTC timestamp. Uploading or copying an older snapshot does not renew its source data's retention period. An independent hourly prune removes expired OpenPost snapshots even if daily uploads fail, including the last remaining snapshot. Successful uploads also apply expiry. Other datasets retain their separate policies.
+
+The six-day age limit and hourly expiry are the reviewed policy in Home configuration commit `0482f2a`. They are not a claim that production has already activated that policy. Before enabling expiry, deploy and verify the OpenPost cleanup, create fresh database and media snapshots, and pass the existing restore drill. Then install and verify the matching NAS receiver, run its restricted OpenPost prune commands, and activate the VPS hourly prune timer. Follow `modules/shared/nas-backup/README.md` in the Home configuration checkout for the rollout and failure procedure. Installation and runtime verification remain separate steps from source and receiver-test verification.
+
+The hourly timer depends on the VPS and NAS connection. An outage can delay expiry. Monitor backup freshness and prune failures, restore connectivity promptly, and verify that overdue snapshots were removed. Expiry continues without a newer successful backup once activated, so a prolonged upload failure can leave no retained recovery snapshot. Do not extend a YouTube privacy deadline to preserve a backup. Enforcement while the VPS is offline requires a separately verified NAS-local schedule using the same restricted prune operations.
+
+### Restore verification
+
+The weekly Hosted drill downloads and verifies the NAS database snapshot, restores it in a disposable PostgreSQL container, checks schema and core row counts, and verifies the matching media archive. The container has no network, production volumes, host mounts, or production credentials. Its root filesystem is read-only, and its temporary storage and resources are bounded. The drill removes the disposable container on completion or interruption and records non-sensitive evidence at `/var/backup/openpost/restore-drill-latest.json` on the VPS. A successful transfer is not a restore test, and a database-only test does not prove media recovery.
+
+### Exceptional snapshots and YouTube deletion
+
+Repair, migration, and incident snapshots outside the receiver's managed dataset directories do not expire through its routine snapshot rules. Before creating one, identify its owner, purpose, storage locations, source-data age, and deletion deadline. Restrict access as for routine backups. Prefer sanitized evidence that omits YouTube API data when the full data is not needed.
+
+For every exceptional snapshot containing YouTube API data:
+
+1. Determine when the oldest included YouTube data was fetched or refreshed. Delete or refresh that data within 30 calendar days of that source fetch or refresh. Snapshot creation, copying, and restoration do not restart the clock. If the source date cannot be established, remove the affected data. A refresh requires a valid authorization and a fresh YouTube API response; changing a timestamp is not a refresh.
+2. On a user's deletion request, account deletion, or revocation through OpenPost, remove the affected YouTube data from primary storage, routine backups, and exceptional copies as soon as possible and within seven calendar days. Revocation through Google security settings requires deletion as soon as possible and within 30 calendar days of revocation. These deadlines override any later routine or exceptional retention date.
+3. If an artifact cannot be safely edited, create and verify a sanitized replacement, then delete the original and its other copies before the deadline. Preserve only evidence that no longer contains the affected YouTube data. Do not retain the original merely because the incident or recovery work continues.
+4. Before restoring service from a snapshot, apply current retention cleanup and outstanding deletion or revocation requests to the restored data. Do not reconnect revoked grants or expose expired fetched data. Verify the resulting database and media state before admitting traffic, and remove temporary restore files and containers.
+
+Record completion without copying the deleted content into logs or tickets. A routine snapshot's six-day age limit alone does not prove that its oldest YouTube data meets the 30-day limit. The primary-data cleanup and backup expiry must both be active and verified. Deleting OpenPost's copies does not delete content stored by YouTube.
 
 Self-hosted operators choose and must document their own storage encryption, access, retention, deletion, monitoring, key recovery, and restore process. If a deployment adds artifact encryption, its restore drill must start from the encrypted artifact and test current and rotated-key recovery before that deployment describes backups as encrypted.
 
 You need the database, media objects, and secrets for a usable backup. The exact
-commands depend on whether you run the self-hosted SQLite/local-storage default
-or a hosted Postgres/S3-compatible deployment.
+commands depend on whether you run the self-hosted default (bundled PostgreSQL
+and local media) or an external Postgres with S3-compatible storage.
 
 ## What to back up
 
-- SQLite database files or a Postgres dump
+- The bundled PostgreSQL in `/data/postgres`, or a Postgres dump
 - Local media directory or S3-compatible bucket objects
 - Your `.env` file or secret-management equivalent
 - File ownership and permissions for the runtime directories
 
-## Self-hosted SQLite and local media
+## Instance backup
 
-This is the default self-hosting path.
+Instance administrators can download a backup ZIP from **Settings → Advanced → Instance**. It contains every table, exported with `COPY`, and the local media. Restore it into a fresh v8 instance with the same `OPENPOST_ENCRYPTION_KEY`. A v7 backup ZIP restores through the SQLite importer. The server keeps running while the backup is created.
 
-Stop OpenPost first if you want the simplest backup path:
+## Self-hosted bundled PostgreSQL and local media
 
-```bash
-sudo systemctl stop openpost
-```
-
-If your deployment keeps SQLite in WAL mode, copy the database together with any `-wal` and `-shm` files that exist. Those extra files can contain committed data that has not yet been checkpointed into the main `.db` file.
-
-### Database
+This is the default self-hosting path. Never copy `/data/postgres` while the container runs: the files are only consistent when PostgreSQL is stopped. Stop the container first, or use the instance backup above.
 
 ```bash
-cp /var/lib/openpost/openpost.db openpost-backup-$(date +%Y%m%d).db
-cp /var/lib/openpost/openpost.db-wal openpost-backup-$(date +%Y%m%d).db-wal 2>/dev/null || true
-cp /var/lib/openpost/openpost.db-shm openpost-backup-$(date +%Y%m%d).db-shm 2>/dev/null || true
+docker compose stop openpost
 ```
+
+### Database and media
+
+Archive the whole `/data` folder (or the `openpost_data` volume) with your usual tool, for example:
+
+```bash
+tar -czf openpost-data-$(date +%Y%m%d).tar.gz data/
+```
+
+### Secrets
+
+```bash
+cp .env openpost-env-backup-$(date +%Y%m%d)
+```
+
+Restart when the backup finishes:
+
+```bash
+docker compose start openpost
+```
+
+## Release binary with an external Postgres and local media
+
+Back up the database with `pg_dump` as shown below, and the media directory:
 
 ### Media
 
@@ -63,9 +102,9 @@ Restart when the backup finishes:
 sudo systemctl start openpost
 ```
 
-## Postgres-backed deployments
+## External Postgres deployments
 
-For hosted or cloud-mode deployments, back up Postgres with the database tools
+For external Postgres, including hosted or cloud-mode deployments, back up Postgres with the database tools
 provided by your host. A plain `pg_dump` is portable and easy to restore:
 
 ```bash
@@ -149,24 +188,23 @@ dropped after validation. Non-sensitive machine-readable evidence is stored on t
 
 ### Example restore
 
+For a `/data` archive, stop the container, extract the archive into an empty folder or volume, put the original `.env` back, and start the container:
+
 ```bash
-sudo systemctl stop openpost
-sudo mkdir -p /var/lib/openpost/media /opt/openpost
-sudo cp openpost-backup-20260518.db /var/lib/openpost/openpost.db
-sudo cp openpost-backup-20260518.db-wal /var/lib/openpost/openpost.db-wal 2>/dev/null || true
-sudo cp openpost-backup-20260518.db-shm /var/lib/openpost/openpost.db-shm 2>/dev/null || true
-sudo tar -xzf media-backup-20260518.tar.gz -C /
-sudo cp openpost-env-backup-20260518 /opt/openpost/.env
-sudo chown -R openpost:openpost /var/lib/openpost /opt/openpost
-sudo chmod 600 /opt/openpost/.env
-sudo systemctl start openpost
+docker compose stop openpost
+tar -xzf openpost-data-20260518.tar.gz
+cp openpost-env-backup-20260518 .env
+chmod 600 .env
+docker compose up -d openpost
 ```
+
+For an external Postgres, create an empty PostgreSQL 17 database, run `pg_restore --dbname "$NEW_DATABASE_URL" openpost-postgres-20260518.dump`, restore the media directory and `.env`, then start OpenPost.
 
 ## Migrate to another server
 
 1. Install the new OpenPost binary or container deployment first.
 2. Stop OpenPost on both the old and new server.
-3. Copy the database, any `-wal` and `-shm` files or Postgres dump, the media directory or bucket data, and `.env`.
+3. Copy the stopped `/data` folder or the Postgres dump, the media directory or bucket data, and `.env`.
 4. Restore ownership and permissions on the new server.
 5. Start OpenPost on the new server.
 6. Verify provider callbacks, media URLs, and scheduled posts before switching traffic.

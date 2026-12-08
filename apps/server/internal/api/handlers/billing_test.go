@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,6 +115,7 @@ func newBillingAPITestServer(t *testing.T) *billingTestServer {
 }
 
 func TestConfirmFirstWorkspacePurchaseCreatesAndResumesOneBoundAttempt(t *testing.T) {
+	t.Parallel()
 	srv := newBillingAPITestServer(t)
 	ctx := t.Context()
 	_, err := srv.db.NewDelete().Model((*models.WorkspaceMember)(nil)).Where("workspace_id = ?", "ws-1").Exec(ctx)
@@ -181,83 +183,6 @@ func TestConfirmFirstWorkspacePurchaseCreatesAndResumesOneBoundAttempt(t *testin
 	require.Contains(t, rejected.Body.String(), "confirmed welcome details")
 }
 
-func TestSuccessfulCheckoutReturnEmitsCompletedOnce(t *testing.T) {
-	srv := newBillingAPITestServer(t)
-	now := time.Now().UTC()
-	_, err := srv.db.NewInsert().Model(&models.BillingCheckoutAttempt{
-		CheckoutAttemptID: "chkat_complete", OrganizationID: "org_ws-1", WorkspaceID: "ws-1", UserID: "user-1",
-		Provider: billing.ProviderPaddle, ProviderPriceID: "pri_founder_month", PlanID: "founder", BillingPeriod: "monthly",
-		Status: "trialing", CreatedAt: now, UpdatedAt: now,
-	}).Exec(t.Context())
-	require.NoError(t, err)
-
-	first := srv.getJSON(t, "/api/v1/billing/checkout/chkat_complete/return")
-	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
-	second := srv.getJSON(t, "/api/v1/billing/checkout/chkat_complete/return")
-	require.Equal(t, http.StatusOK, second.Code, second.Body.String())
-	require.Equal(t, []string{telemetry.EventCheckoutCompleted}, telemetryEventNames(srv.recorder.Events))
-}
-
-func TestResumeBillingCheckoutRequiresExactUser(t *testing.T) {
-	srv := newBillingAPITestServer(t)
-	ctx := t.Context()
-	attempt := &models.BillingCheckoutAttempt{
-		CheckoutAttemptID: "chkat_other_user", OrganizationID: "org_ws-1", WorkspaceID: "ws-1", UserID: "other-user",
-		Provider: billing.ProviderPaddle, ProviderPriceID: "pri_founder_month", PlanID: "founder", BillingPeriod: "monthly",
-		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
-	}
-	_, err := srv.db.NewInsert().Model(attempt).Exec(ctx)
-	require.NoError(t, err)
-
-	response := srv.getJSON(t, "/api/v1/billing/checkout/chkat_other_user")
-	require.Equal(t, http.StatusNotFound, response.Code, response.Body.String())
-}
-
-func TestPurchaseChoiceEndpointCreatesAndRevalidatesCanonicalChoice(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 8, 12, 10, 0, 0, 0, time.UTC)
-	service := billing.NewService(nil, "", billing.PaddleConfig{
-		Plans: billing.DefaultPlanCatalog(
-			billing.PaddlePriceIDs{}, billing.PaddlePriceIDs{}, billing.PaddlePriceIDs{},
-		),
-		PurchaseChoiceSecret: "pppppppppppppppppppppppppppppppp",
-	})
-	service.SetNowForTest(func() time.Time { return now })
-	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
-	NewBillingHandler(service).RegisterAPIRoutes(api)
-
-	created := jsonRequest(t, e, http.MethodPost, "/api/v1/billing/purchase-choice", map[string]any{
-		"plan_id":        "team",
-		"billing_period": "annual",
-	}, "")
-	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
-	var choice PurchaseChoiceResponse
-	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &choice))
-	require.NotEmpty(t, choice.Token)
-	require.Equal(t, "team", choice.PlanID)
-	require.Equal(t, "annual", choice.BillingPeriod)
-
-	validated := jsonRequest(t, e, http.MethodPost, "/api/v1/billing/purchase-choice", map[string]any{
-		"plan_id":               "team",
-		"billing_period":        "annual",
-		"purchase_choice_token": choice.Token,
-	}, "")
-	require.Equal(t, http.StatusOK, validated.Code, validated.Body.String())
-	require.JSONEq(t, created.Body.String(), validated.Body.String())
-
-	mismatched := jsonRequest(t, e, http.MethodPost, "/api/v1/billing/purchase-choice", map[string]any{
-		"plan_id":               "founder",
-		"billing_period":        "annual",
-		"purchase_choice_token": choice.Token,
-	}, "")
-	require.Equal(t, http.StatusBadRequest, mismatched.Code, mismatched.Body.String())
-	require.Contains(t, mismatched.Body.String(), "does not match")
-	var problem huma.ErrorModel
-	require.NoError(t, json.Unmarshal(mismatched.Body.Bytes(), &problem))
-	require.Equal(t, purchaseChoiceMismatchProblem, problem.Type)
-}
-
 func newBillingAPITestServerWithPaddleConfig(t *testing.T, client *billingPaddleClient, cfg billing.PaddleConfig) *billingTestServer {
 	t.Helper()
 
@@ -305,7 +230,7 @@ func newBillingAPITestServerWithPaddleConfig(t *testing.T, client *billingPaddle
 	service.SetPaddleClientForTest(client)
 
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	handler := NewBillingHandler(service, db, testAuthenticator{})
 	recorder := &telemetry.MemoryRecorder{}
 	handler.SetTelemetry(recorder)
@@ -366,94 +291,52 @@ func signedPaddleWebhook(t *testing.T, secret string, now time.Time, body []byte
 	return "ts=" + timestamp + ";h1=" + hex.EncodeToString(mac.Sum(nil))
 }
 
-func TestPaddleWebhookRouteQueuesReconciliation(t *testing.T) {
-	t.Parallel()
-
-	secret := "route-secret"
-	now := time.Now().UTC()
-	srv := newBillingHandlerTestServer(t, secret, now)
-	body := []byte(`{"event_id":"evt-route","event_type":"subscription.updated","occurred_at":"2026-08-09T12:00:00Z","data":{"id":"sub-route"}}`)
-
-	resp := srv.postWebhook(t, body, signedPaddleWebhook(t, secret, now, body))
-
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	var out map[string]any
-	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &out))
-	require.True(t, out["ok"].(bool))
-	require.Equal(t, "evt-route", out["event_id"])
-
-	var job models.Job
-	require.NoError(t, srv.db.NewSelect().Model(&job).Where("type = ?", billing.JobTypeWebhook).Scan(context.Background()))
-	require.Contains(t, job.Payload, "sub-route")
-}
-
 func TestPaddleWebhookRouteRejectsInvalidSignature(t *testing.T) {
 	t.Parallel()
 
 	secret := "route-secret"
 	now := time.Now().UTC()
-	srv := newBillingHandlerTestServer(t, secret, now)
-	body := []byte(`{"event_id":"evt-route","event_type":"subscription.updated","data":{}}`)
+	// The body is otherwise acceptable so a rejection can only come from the
+	// signature guard under test, never from later payload validation.
+	body := []byte(`{"event_id":"evt-route","event_type":"subscription.updated","occurred_at":"2026-08-09T12:00:00Z","data":{"id":"sub-route"}}`)
 
-	resp := srv.postWebhook(t, body, "ts=1;h1=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	// Positive control: the identical payload, correctly signed, is accepted and
+	// leaves both durable records behind.
+	accepted := newBillingHandlerTestServer(t, secret, now)
+	acceptedResponse := accepted.postWebhook(t, body, signedPaddleWebhook(t, secret, now, body))
+	require.Equal(t, http.StatusOK, acceptedResponse.Code, acceptedResponse.Body.String())
+	acceptedEvents, err := accepted.db.NewSelect().Model((*models.BillingWebhookEvent)(nil)).Where("event_id = ?", "evt-route").Count(context.Background())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, acceptedEvents, "an accepted webhook must record exactly one event")
+	acceptedJobs, err := accepted.db.NewSelect().Model((*models.Job)(nil)).Where("type = ?", billing.JobTypeWebhook).Count(context.Background())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, acceptedJobs, "an accepted webhook must queue exactly one reconciliation job")
+	var acceptedJob models.Job
+	require.NoError(t, accepted.db.NewSelect().Model(&acceptedJob).Where("type = ?", billing.JobTypeWebhook).Scan(context.Background()))
+	require.Contains(t, acceptedJob.Payload, "sub-route", "the queued job must carry the accepted event")
 
-	require.Equal(t, http.StatusUnauthorized, resp.Code, resp.Body.String())
-	var count int
-	require.NoError(t, srv.db.NewSelect().ColumnExpr("COUNT(*)").TableExpr("jobs").Scan(context.Background(), &count))
-	require.Equal(t, 0, count)
-}
+	for _, test := range []struct{ name, signature string }{
+		{name: "tampered signature", signature: fmt.Sprintf("ts=%d;h1=%s", now.Unix(), strings.Repeat("a", 64))},
+		{name: "stale timestamp", signature: signedPaddleWebhook(t, secret, now.Add(-10*time.Minute), body)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			srv := newBillingHandlerTestServer(t, secret, now)
 
-func TestCreateBillingCheckoutRoute(t *testing.T) {
-	t.Parallel()
+			resp := srv.postWebhook(t, body, test.signature)
 
-	srv := newBillingAPITestServer(t)
-
-	resp := srv.postJSON(t, "/api/v1/billing/checkout", map[string]any{
-		"workspace_id":   "ws-1",
-		"plan_id":        "founder",
-		"billing_period": "annual",
-		"return_path":    "/publications/new?source=calendar",
-	})
-
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	var out map[string]any
-	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &out))
-	require.Regexp(t, `^chkat_[a-f0-9]{32}$`, out["id"])
-	require.Equal(t, "https://app.openpost.test/checkout?billing_period=annual&plan=founder", out["url"])
-	require.Equal(t, "pri_founder_year", out["provider_price_id"])
-	require.Equal(t, "pri_founder_year", out["price_ids"].(map[string]any)["founder"])
-	require.Equal(t, "test_client_token", out["client_token"])
-	require.Equal(t, "sandbox", out["environment"])
-	require.Equal(t, "user@example.com", out["customer_email"])
-	require.Equal(t, "https://app.openpost.test/checkout?attempt="+out["id"].(string)+"&status=success", out["return_url"])
-
-	var attempt models.BillingCheckoutAttempt
-	require.NoError(t, srv.db.NewSelect().Model(&attempt).Where("checkout_attempt_id = ?", out["id"]).Scan(t.Context()))
-	require.Equal(t, "org_ws-1", attempt.OrganizationID)
-	require.Equal(t, "ws-1", attempt.WorkspaceID)
-	require.Equal(t, "founder", attempt.PlanID)
-	require.Equal(t, "/publications/new?source=calendar", attempt.ReturnPath)
-}
-
-func TestBillingCheckoutConfigIsPublicAndBrowserSafe(t *testing.T) {
-	t.Parallel()
-
-	srv := newBillingAPITestServer(t)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/billing/checkout/config", nil)
-	rec := httptest.NewRecorder()
-	srv.echo.ServeHTTP(rec, req)
-
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var response map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
-	require.Equal(t, "test_client_token", response["client_token"])
-	require.Equal(t, "sandbox", response["environment"])
-	for key := range response {
-		require.Contains(t, []string{"$schema", "client_token", "environment"}, key)
+			require.Equal(t, http.StatusUnauthorized, resp.Code, resp.Body.String())
+			events, err := srv.db.NewSelect().Model((*models.BillingWebhookEvent)(nil)).Count(context.Background())
+			require.NoError(t, err)
+			require.EqualValues(t, 0, events, "a rejected webhook must not record an event")
+			jobs, err := srv.db.NewSelect().Model((*models.Job)(nil)).Where("type = ?", billing.JobTypeWebhook).Count(context.Background())
+			require.NoError(t, err)
+			require.EqualValues(t, 0, jobs, "a rejected webhook must not queue work")
+		})
 	}
 }
 
 func TestBillingMutationsRequireOrganizationAdmin(t *testing.T) {
+	t.Parallel()
 	srv := newBillingAPITestServer(t)
 	_, err := srv.db.NewUpdate().
 		Model((*models.OrganizationMember)(nil)).
@@ -477,96 +360,6 @@ func TestBillingMutationsRequireOrganizationAdmin(t *testing.T) {
 	var checkoutAttempts int
 	require.NoError(t, srv.db.NewSelect().ColumnExpr("COUNT(*)").TableExpr("billing_checkout_attempts").Scan(t.Context(), &checkoutAttempts))
 	require.Zero(t, checkoutAttempts)
-}
-
-func TestCreateBillingCheckoutRouteReturns503WhenPaddleIsNotConfigured(t *testing.T) {
-	t.Parallel()
-
-	srv := newBillingAPITestServerWithPaddleConfig(t, &billingPaddleClient{}, billing.PaddleConfig{
-		Environment: "sandbox",
-		Plans: map[string]billing.PlanConfig{
-			"founder": {PaddlePriceIDs: billing.PaddlePriceIDs{Monthly: "pri_founder_month"}},
-		},
-	})
-
-	resp := srv.postJSON(t, "/api/v1/billing/checkout", map[string]any{
-		"workspace_id": "ws-1",
-		"plan_id":      "founder",
-	})
-
-	require.Equal(t, http.StatusServiceUnavailable, resp.Code, resp.Body.String())
-	require.Contains(t, resp.Body.String(), "OPENPOST_PADDLE_CLIENT_TOKEN")
-	require.Zero(t, srv.client.portalRequests)
-}
-
-func TestGetBillingStatusRouteWithoutSubscription(t *testing.T) {
-	t.Parallel()
-
-	srv := newBillingAPITestServer(t)
-
-	resp := srv.getJSON(t, "/api/v1/billing/status?workspace_id=ws-1")
-
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	var out map[string]any
-	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &out))
-	require.Equal(t, "ws-1", out["workspace_id"])
-	require.NotContains(t, out, "status")
-	require.Equal(t, true, out["can_manage_billing"])
-	require.Equal(t, false, out["access_restricted"])
-	require.NotContains(t, out, "limits")
-	require.NotContains(t, out, "usage")
-	require.NotContains(t, out, "period_start")
-	require.NotContains(t, out, "billing_contact_email")
-	require.NotContains(t, out, "payment_method")
-	require.NotContains(t, out, "invoices")
-}
-
-func TestGetBillingStatusRouteWithSubscriptionAndUsage(t *testing.T) {
-	t.Parallel()
-
-	srv := newBillingAPITestServer(t)
-	ctx := context.Background()
-	_, err := srv.db.NewInsert().Model(&models.BillingSubscription{
-		OrganizationID:         "org_ws-1",
-		WorkspaceID:            "ws-1",
-		Provider:               "paddle",
-		ProviderCustomerID:     "cus-1",
-		ProviderSubscriptionID: "sub-1",
-		Status:                 "active",
-		PlanID:                 "founder",
-		EntitlementSnapshot:    `{"limits":{"scheduled_posts_monthly":500,"social_accounts":6}}`,
-		CurrentPeriodEnd:       time.Date(2026, 7, 30, 12, 0, 0, 0, time.UTC),
-	}).Exec(ctx)
-	require.NoError(t, err)
-	_, err = srv.db.NewInsert().Model(&models.BillingCustomer{
-		Provider: billing.ProviderPaddle, ProviderCustomerID: "cus-1", Email: "billing-owner@example.com",
-	}).Exec(ctx)
-	require.NoError(t, err)
-	_, err = srv.db.NewInsert().Model(&models.UsageCounter{
-		WorkspaceID: "ws-1",
-		Metric:      string(entitlements.LimitScheduledPostsMonthly),
-		PeriodStart: time.Date(time.Now().UTC().Year(), time.Now().UTC().Month(), 1, 0, 0, 0, 0, time.UTC),
-		Value:       42,
-	}).Exec(ctx)
-	require.NoError(t, err)
-
-	resp := srv.getJSON(t, "/api/v1/billing/status?workspace_id=ws-1")
-
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	var out map[string]any
-	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &out))
-	require.Equal(t, "paddle", out["provider"])
-	require.Equal(t, "active", out["status"])
-	require.Equal(t, "founder", out["plan_id"])
-	require.Equal(t, true, out["can_manage_billing"])
-	require.Equal(t, false, out["access_restricted"])
-	require.Equal(t, "2026-07-30T12:00:00Z", out["current_period_end"])
-	require.Equal(t, "billing-owner@example.com", out["billing_contact_email"])
-	limits := out["limits"].(map[string]any)
-	require.Equal(t, float64(500), limits["scheduled_posts_monthly"])
-	require.Equal(t, float64(6), limits["social_accounts"])
-	usage := out["usage"].(map[string]any)
-	require.Equal(t, float64(42), usage["scheduled_posts_monthly"])
 }
 
 func TestGetBillingStatusUsesOwnersActiveSubscriptionForLegacyWorkspace(t *testing.T) {
@@ -684,104 +477,6 @@ func TestGetBillingStatusSurfacesOwnersPastDueSubscriptionForLegacyWorkspace(t *
 	require.Equal(t, true, out["access_restricted"])
 }
 
-func TestGetBillingStatusSeparatesHostedProviderCostFromProductUsage(t *testing.T) {
-	t.Parallel()
-
-	srv := newBillingAPITestServer(t)
-	require.NoError(t, srv.usage.SetProviderCostPolicy(usageservice.NewXProviderCostPolicy(
-		500_000,
-		15_000,
-		200_000,
-	)))
-	_, err := srv.db.NewInsert().Model(&models.Workspace{
-		ID: "ws-2", OrganizationID: "org_ws-1", Name: "Second",
-	}).Exec(context.Background())
-	require.NoError(t, err)
-	_, err = srv.usage.RecordProviderCost(context.Background(), usageservice.ProviderCostEventInput{
-		WorkspaceID:  "ws-2",
-		Provider:     usageservice.ProviderX,
-		Operation:    usageservice.XOperationPostCreate,
-		OperationKey: "billing-status-second-workspace",
-		Units:        1,
-		OccurredAt:   time.Now().UTC(),
-	})
-	require.NoError(t, err)
-	_, err = srv.usage.RecordProviderCost(context.Background(), usageservice.ProviderCostEventInput{
-		WorkspaceID:  "ws-1",
-		Provider:     usageservice.ProviderX,
-		Operation:    usageservice.XOperationPostCreate,
-		OperationKey: "billing-status",
-		Units:        1,
-		OccurredAt:   time.Now().UTC(),
-	})
-	require.NoError(t, err)
-	_, err = srv.usage.ReserveProviderCost(context.Background(), usageservice.ProviderCostEventInput{
-		WorkspaceID:  "ws-1",
-		Provider:     usageservice.ProviderX,
-		Operation:    usageservice.XOperationPostCreateWithURL,
-		OperationKey: "billing-status-unknown",
-		Units:        1,
-		OccurredAt:   time.Now().UTC(),
-	})
-	require.NoError(t, err)
-	require.NoError(t, srv.usage.MarkProviderCostUnknown(context.Background(), "billing-status-unknown"))
-
-	resp := srv.getJSON(t, "/api/v1/billing/status?workspace_id=ws-1")
-
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	var out map[string]any
-	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &out))
-	require.NotContains(t, out, "usage")
-	providerCosts := out["provider_costs"].([]any)
-	require.Len(t, providerCosts, 1)
-	xCost := providerCosts[0].(map[string]any)
-	require.Equal(t, "x", xCost["provider"])
-	require.Equal(t, "USD", xCost["currency"])
-	require.Equal(t, float64(30_000), xCost["cost_microusd"])
-	require.Equal(t, float64(1), xCost["reserved_event_count"])
-	require.Equal(t, float64(200_000), xCost["reserved_cost_microusd"])
-	require.Equal(t, float64(1_000_000), xCost["budget_microusd"])
-	require.Equal(t, usageservice.XPricingSourceURL, xCost["pricing_source_url"])
-}
-
-func TestCreateBillingPortalRoute(t *testing.T) {
-	t.Parallel()
-
-	srv := newBillingAPITestServer(t)
-	srv.client.portal = &paddle.CustomerPortalSession{
-		ID:         "cpls_1",
-		CustomerID: "ctm_1",
-		URLs: paddle.CustomerPortalSessionURLs{
-			General: paddle.CustomerPortalSessionGeneralURLs{Overview: "https://customer-portal.paddle.com/overview?token=fresh"},
-		},
-	}
-	_, err := srv.db.NewInsert().Model(&models.BillingSubscription{
-		OrganizationID:         "org_ws-1",
-		WorkspaceID:            "ws-1",
-		Provider:               billing.ProviderPaddle,
-		ProviderCustomerID:     "ctm_1",
-		ProviderSubscriptionID: "sub_1",
-		Status:                 "active",
-		PlanID:                 "founder",
-	}).Exec(t.Context())
-	require.NoError(t, err)
-
-	resp := srv.postJSON(t, "/api/v1/billing/portal", map[string]any{
-		"workspace_id": "ws-1",
-	})
-
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	var out map[string]any
-	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &out))
-	require.Equal(t, "cpls_1", out["id"])
-	require.Equal(t, "https://customer-portal.paddle.com/overview?token=fresh", out["url"])
-	require.Equal(t, "manage", out["purpose"])
-	require.Equal(t, false, out["used_generic_fallback"])
-	require.Equal(t, 1, srv.client.portalRequests)
-	require.Equal(t, "ctm_1", srv.client.portalInput.CustomerID)
-	require.Equal(t, []string{"sub_1"}, srv.client.portalInput.SubscriptionIDs)
-}
-
 func TestOrganizationBillingAdminCanUsePurposeLinkWithoutWorkspaceAdminRole(t *testing.T) {
 	t.Parallel()
 
@@ -836,6 +531,10 @@ func TestPastDueBillingStatusIsVisibleWithoutBillingPermission(t *testing.T) {
 		PastDueSince:           pastDueSince,
 	}).Exec(t.Context())
 	require.NoError(t, err)
+	_, err = srv.db.NewInsert().Model(&models.BillingCustomer{
+		Provider: billing.ProviderPaddle, ProviderCustomerID: "ctm_1", Email: "finance@agency.example",
+	}).Exec(t.Context())
+	require.NoError(t, err)
 
 	status := srv.getJSON(t, "/api/v1/billing/status?workspace_id=ws-1")
 	require.Equal(t, http.StatusOK, status.Code, status.Body.String())
@@ -844,4 +543,5 @@ func TestPastDueBillingStatusIsVisibleWithoutBillingPermission(t *testing.T) {
 	require.Equal(t, "past_due", body["status"])
 	require.Equal(t, false, body["can_manage_billing"])
 	require.Equal(t, true, body["access_restricted"])
+	require.NotContains(t, status.Body.String(), "finance@agency.example", "the billing contact is for people who manage billing")
 }

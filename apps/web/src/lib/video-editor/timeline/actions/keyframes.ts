@@ -16,24 +16,38 @@ import type {
 	EasingConfig,
 	EasingType,
 	ItemKeyframes,
+	ItemVectorKeyframes,
 	KeyframeProperty,
 	KeyframeTrack,
 	SpatialBezierTangents,
 	TimelineItem,
 	VectorKeyframe,
 	VectorKeyframeProperty
-} from '$lib/video-editor/project/types';
+} from '#lib/video-editor/project/types.ts';
 import { cloneBackground } from '../../backgrounds/types';
 import { sequenceStore } from '../../sequences/sequence-store.svelte';
 import { timelineStore } from '../stores/timeline-store.svelte';
 import { keyframeSelectionStore } from '../stores/keyframe-selection-store.svelte';
-import { commandHistory, execute } from '../commands/command-store.svelte';
+import { commandHistory, execute, executeAtomicBoolean } from '../commands/command-store.svelte';
+import { getAnimatablePropertiesForItem } from '../animated-properties';
+import { updateItemProperties } from './items';
 import { captureSnapshot, restoreSnapshot } from '../commands/snapshot.svelte';
 import type { TimelineSnapshot } from '../commands/types';
 import { isFrameInTransitionRegion } from '../edit-constraints';
 import { transitionsStore } from './transitions-store.svelte';
-import { legacyKeyframeId, trackEntryAt, type KeyframeRef } from '../keyframe-editor';
+import {
+	editorKeyframes,
+	keyframeIdentity,
+	legacyKeyframeId,
+	trackEntryAt,
+	type EditorKeyframe,
+	type KeyframeRef
+} from '../keyframe-editor';
+import { buildDopesheetRetimePreview, type BlockedFrameRange } from '../keyframe-dopesheet';
+import { buildScaleRetimePreview } from '../keyframe-scale-retime';
+import { calculateTransitionPortions } from '../transition-planner';
 import { keyframeValueAt } from '../keyframe-value';
+import { easingConfigFor } from '../easing';
 import {
 	activeVectorKeyframes,
 	activePositionKeyframes,
@@ -53,20 +67,20 @@ import {
 	vectorKeyframesPatch
 } from '../vector-keyframes';
 import { autoKeyframeStore } from '../stores/auto-keyframe-store.svelte';
-import { isColorGradeTargetEditable } from '$lib/video-editor/effects/color-targets';
+import { isColorGradeTargetEditable } from '#lib/video-editor/effects/color-targets.ts';
 import {
 	buildEffectKeyframeProperty,
 	effectKeyframeValue,
 	effectPropertyPatch,
 	isEffectKeyframeProperty
-} from '$lib/video-editor/effects/effect-keyframes';
-import { getGpuEffect } from '$lib/video-editor/effects/gpu/registry';
+} from '#lib/video-editor/effects/effect-keyframes.ts';
+import { getGpuEffect } from '#lib/video-editor/effects/gpu/registry.ts';
 import {
 	defaultGpuParams,
 	normalizeGpuParam,
 	type GpuParamValue
-} from '$lib/video-editor/effects/gpu/types';
-import type { GpuEffect } from '$lib/video-editor/effects/types';
+} from '#lib/video-editor/effects/gpu/types.ts';
+import type { GpuEffect } from '#lib/video-editor/effects/types.ts';
 import {
 	clonePathVertices,
 	isPathVertexKeyframeProperty,
@@ -76,8 +90,8 @@ import {
 	cropSourceDimensions,
 	cropWithPropertyPixels,
 	type CropKeyframeProperty
-} from '$lib/video-editor/media/crop-properties';
-export { activeValueAt, interpolateAt } from '../keyframe-interpolation';
+} from '#lib/video-editor/media/crop-properties.ts';
+export { interpolateAt } from '../keyframe-interpolation';
 
 export interface KeyframeEdit {
 	ref: KeyframeRef;
@@ -117,6 +131,13 @@ export interface AnimationKeyframeApplication {
 	keyframeCount: number;
 	propertyCount: number;
 	firstFrame: number;
+	lastFrame: number;
+	/** Outgoing easing of the application's first segment; `mixed` when segments differ. */
+	easing: EasingType;
+	easingConfig: EasingConfig | null;
+	mixedEasing: boolean;
+	/** Segments between two keys of this application on the same property. */
+	segmentCount: number;
 }
 
 export interface ManualKeyframeSummary {
@@ -206,19 +227,8 @@ export function setAnimatedProperty(
 		const track = item.keyframes?.[property];
 		const vector = vectorProxyForItem(item, property);
 		const hasVector = vector ? Boolean(activeVectorKeyframes(item, vector.property)) : false;
-		// FreeCut parity (`getVectorAutoKeyframeOperation` + VECTOR_AUTO_KEY_ALIASES):
-		// auto-key on either scalar axis starts the coupled lane, so enabling auto-key
-		// on `y` and editing `x` promotes the position lane instead of writing a base value.
-		// SAFETY: VECTOR_COMPONENTS pairs are scalar track names, all members of KeyframeProperty.
-		const siblingAliasEnabled = vector
-			? autoKeyframeStore.isEnabled(
-					itemId,
-					(vector.axis === 'x'
-						? VECTOR_COMPONENTS[vector.property][1]
-						: VECTOR_COMPONENTS[vector.property][0]) as KeyframeProperty
-				)
-			: false;
-		if (vector && (hasVector || track || autoKeyEnabled || siblingAliasEnabled)) {
+		// Record mode on either scalar axis starts the coupled vector lane.
+		if (vector && (hasVector || track || autoKeyEnabled || autoKeyframeStore.recording)) {
 			if (!frameIsInsideItem) return false;
 			if (!canWriteKeyframe(item, relativeFrame)) return false;
 			item = vectorItemWithDimensions(item, vector.property);
@@ -265,6 +275,42 @@ export function setAnimatedProperties(
 	return execute('SET_ANIMATED_PROPERTIES', () =>
 		writeAnimatedProperties(itemId, absoluteFrame, values, isAutoKeyEnabled)
 	);
+}
+
+/**
+ * Commit an inspector or agent patch as one edit. Animatable top-level fields go
+ * through the keyframe writer at `absoluteFrame`, so a keyed property receives a
+ * key instead of a static value its animation would hide.
+ */
+export function setItemProperties(
+	itemId: string,
+	patch: Partial<TimelineItem>,
+	absoluteFrame: number,
+	isAutoKeyEnabled: (property: KeyframeProperty) => boolean,
+	commandType = 'UPDATE_ITEM'
+): boolean {
+	const item = timelineStore.itemById.get(itemId);
+	if (!item) return false;
+	const values: Partial<Record<KeyframeProperty, number>> = {};
+	const staticPatch = { ...patch };
+	for (const property of getAnimatablePropertiesForItem(item)) {
+		if (!(property in patch)) continue;
+		// SAFETY: the membership check excludes nested animation paths; every
+		// KeyframeProperty that is also a top-level TimelineItem field is numeric.
+		const field = property as Extract<KeyframeProperty, keyof TimelineItem>;
+		const value = patch[field];
+		if (value === undefined || !Number.isFinite(value)) continue;
+		values[property] = value;
+		delete staticPatch[field];
+	}
+	return executeAtomicBoolean(commandType, () => {
+		if (Object.keys(staticPatch).length && !updateItemProperties(itemId, staticPatch, commandType))
+			return false;
+		return (
+			Object.keys(values).length === 0 ||
+			setAnimatedProperties(itemId, absoluteFrame, values, isAutoKeyEnabled)
+		);
+	});
 }
 
 /**
@@ -561,52 +607,6 @@ export function setPositionSpatialTangents(
 	});
 }
 
-/** Change the outgoing interpolation for the segment that starts at `frame`. */
-export function setKeyframeEasing(
-	itemId: string,
-	property: KeyframeProperty,
-	frame: number,
-	easing: EasingType,
-	easingConfig?: EasingConfig
-): boolean {
-	return execute('SET_KEYFRAME_EASING', () => {
-		const item = editableKeyframeItem(itemId);
-		const vector = item ? activeVectorProxy(item, property) : null;
-		if (item && vector) {
-			const keyframes = vector.keyframes.map(cloneVectorKeyframe);
-			const index = keyframes.findIndex((keyframe) => keyframe.frame === frame);
-			const keyframe = keyframes[index];
-			if (!keyframe) return false;
-			const nextKeyframe = { ...keyframe, easing };
-			if (easingConfig) nextKeyframe.easingConfig = cloneEasingConfig(easingConfig) ?? undefined;
-			else delete nextKeyframe.easingConfig;
-			keyframes[index] = nextKeyframe;
-			timelineStore._updateItems([
-				{
-					id: itemId,
-					patch: vectorPropertyKeyframesPatch(item, vector.property, keyframes)
-				}
-			]);
-			return true;
-		}
-		const track = item?.keyframes?.[property];
-		if (!item || !track) return false;
-		const index = track.frames.indexOf(frame);
-		if (index === -1) return false;
-
-		const nextTrack = withCompleteMetadata(track, property);
-		nextTrack.easings[index] = easing;
-		nextTrack.easingConfigs[index] = easingConfig ?? null;
-		timelineStore._updateItems([
-			{
-				id: itemId,
-				patch: { keyframes: { ...item.keyframes, [property]: nextTrack } }
-			}
-		]);
-		return true;
-	});
-}
-
 /** Change several outgoing interpolations atomically - keeps parallel metadata aligned and records one undo step. */
 export function setKeyframeEasings(
 	itemId: string,
@@ -645,7 +645,7 @@ export function setKeyframeEasings(
 				if (index < 0) return false;
 				const keyframe = next[index];
 				if (!keyframe) return false;
-				const clonedConfig = update.easingConfig ? cloneEasingConfig(update.easingConfig) : null;
+				const clonedConfig = easingConfigFor(update.easing, update.easingConfig) ?? null;
 				const updated: VectorKeyframe = { ...keyframe, easing: update.easing };
 				if (clonedConfig) updated.easingConfig = clonedConfig;
 				else delete updated.easingConfig;
@@ -672,7 +672,8 @@ export function setKeyframeEasings(
 				if (index === -1) return false;
 				const nextTrack = withCompleteMetadata(track, update.property);
 				nextTrack.easings[index] = update.easing;
-				nextTrack.easingConfigs[index] = update.easingConfig ?? null;
+				nextTrack.easingConfigs[index] =
+					easingConfigFor(update.easing, update.easingConfig) ?? null;
 				scalarKeyframes[update.property] = nextTrack;
 			}
 			vectorPatches.keyframes = scalarKeyframes;
@@ -800,6 +801,102 @@ export function updateKeyframes(itemId: string, edits: readonly KeyframeEdit[]):
 		timelineStore._updateItems([{ id: itemId, patch }]);
 		return true;
 	});
+}
+
+/** Item-relative frame ranges covered by transitions, where keys cannot be written. */
+export function keyframeBlockedRanges(item: TimelineItem): BlockedFrameRange[] {
+	return transitionsStore.list.flatMap((transition) => {
+		const { leftPortion, rightPortion } = calculateTransitionPortions(
+			transition.durationInFrames,
+			transition.alignment
+		);
+		if (transition.fromItemId === item.id && leftPortion > 0) {
+			return [{ start: item.durationInFrames - leftPortion, end: item.durationInFrames }];
+		}
+		if (transition.toItemId === item.id && rightPortion > 0) {
+			return [{ start: 0, end: rightPortion }];
+		}
+		return [];
+	});
+}
+
+/** Every key of every animatable property on the item, in property order. */
+export function itemEditorKeyframes(item: TimelineItem): EditorKeyframe[] {
+	return getAnimatablePropertiesForItem(item).flatMap((property) =>
+		editorKeyframes(item, property)
+	);
+}
+
+export interface KeyframeRetimeOptions {
+	/** Properties whose keys stay put. */
+	lockedProperties?: ReadonlySet<KeyframeProperty>;
+}
+
+function commitRetime(
+	itemId: string,
+	keyframes: readonly EditorKeyframe[],
+	frames: ReadonlyMap<string, number>
+): boolean {
+	const edits = keyframes.flatMap((keyframe) => {
+		const frame = frames.get(keyframeIdentity(keyframe));
+		return frame === undefined || frame === keyframe.frame
+			? []
+			: [{ ref: keyframe, frame, value: keyframe.value }];
+	});
+	return edits.length > 0 && updateKeyframes(itemId, edits);
+}
+
+/**
+ * Move the selected keys by one shared frame delta, stopping at neighbouring
+ * keys, the clip edges and transitions. Returns the applied delta, or null
+ * when nothing moved.
+ */
+export function moveKeyframes(
+	itemId: string,
+	ids: ReadonlySet<string>,
+	deltaFrames: number,
+	options: KeyframeRetimeOptions = {}
+): number | null {
+	const item = editableKeyframeItem(itemId);
+	if (!item) return null;
+	const keyframes = itemEditorKeyframes(item);
+	const preview = buildDopesheetRetimePreview({
+		keyframes,
+		selectionIds: ids,
+		lockedProperties: options.lockedProperties ?? new Set(),
+		requestedDeltaFrames: deltaFrames,
+		totalFrames: item.durationInFrames,
+		blockedRanges: keyframeBlockedRanges(item)
+	});
+	if (preview.appliedDeltaFrames === 0) return null;
+	return commitRetime(itemId, keyframes, preview.frames) ? preview.appliedDeltaFrames : null;
+}
+
+/**
+ * Stretch or compress the timing of the selected keys around `anchorFrame`
+ * (item-relative). Values and easing are kept. Returns the applied scale, or
+ * null when nothing moved.
+ */
+export function scaleKeyframes(
+	itemId: string,
+	ids: ReadonlySet<string>,
+	anchorFrame: number,
+	scale: number,
+	options: KeyframeRetimeOptions = {}
+): number | null {
+	const item = editableKeyframeItem(itemId);
+	if (!item) return null;
+	const keyframes = itemEditorKeyframes(item);
+	const preview = buildScaleRetimePreview({
+		keyframes,
+		selectionIds: ids,
+		lockedProperties: options.lockedProperties ?? new Set(),
+		anchorFrame,
+		requestedScale: scale,
+		totalFrames: item.durationInFrames,
+		blockedRanges: keyframeBlockedRanges(item)
+	});
+	return commitRetime(itemId, keyframes, preview.frames) ? preview.appliedScale : null;
 }
 
 /** Duplicate keyframes to explicit graph targets, preserving their easing. */
@@ -1060,10 +1157,7 @@ export function keyframeClearOptions(item: TimelineItem): KeyframeClearOption[] 
 }
 
 /** Count stored keys, counting a coupled vector point once rather than once per axis. */
-export function keyframeCountForClear(
-	item: TimelineItem,
-	property?: KeyframeClearProperty
-): number {
+function keyframeCountForClear(item: TimelineItem, property?: KeyframeClearProperty): number {
 	const options = keyframeClearOptions(item);
 	return options
 		.filter((option) => property === undefined || option.property === property)
@@ -1074,48 +1168,105 @@ export function keyframeCountForClear(
 export function animationKeyframeApplications(
 	items: readonly TimelineItem[]
 ): AnimationKeyframeApplication[] {
-	type WorkingApplication = Omit<AnimationKeyframeApplication, 'propertyCount'> & {
+	type WorkingApplication = Omit<
+		AnimationKeyframeApplication,
+		'propertyCount' | 'easing' | 'easingConfig' | 'mixedEasing'
+	> & {
 		properties: Set<string>;
+		easings: Array<{
+			frame: number;
+			property: string;
+			easing: EasingType;
+			config: EasingConfig | null;
+		}>;
 	};
 	const applications = new Map<string, WorkingApplication>();
 	const add = (
 		item: TimelineItem,
 		property: string,
-		frame: number,
-		source: AnimationKeyframeSource | null | undefined
+		keys: ReadonlyArray<{
+			frame: number;
+			source: AnimationKeyframeSource | null | undefined;
+			easing: EasingType;
+			config: EasingConfig | null;
+		}>
 	): void => {
-		if (!source) return;
-		const existing = applications.get(source.applicationId);
-		if (existing) {
-			existing.keyframeCount += 1;
-			existing.firstFrame = Math.min(existing.firstFrame, frame);
-			existing.properties.add(property);
-			if (!existing.itemIds.includes(item.id)) existing.itemIds.push(item.id);
-			return;
-		}
-		applications.set(source.applicationId, {
-			...source,
-			itemIds: [item.id],
-			keyframeCount: 1,
-			firstFrame: frame,
-			properties: new Set([property])
+		keys.forEach((key, index) => {
+			const source = key.source;
+			if (!source) return;
+			const nextKey = keys[index + 1];
+			// A segment belongs to the application when both of its keys do.
+			const segment = nextKey?.source?.applicationId === source.applicationId;
+			const existing = applications.get(source.applicationId);
+			const entry =
+				existing ??
+				({
+					...source,
+					itemIds: [],
+					keyframeCount: 0,
+					firstFrame: key.frame,
+					lastFrame: key.frame,
+					segmentCount: 0,
+					properties: new Set<string>(),
+					easings: []
+				} satisfies WorkingApplication);
+			entry.keyframeCount += 1;
+			entry.firstFrame = Math.min(entry.firstFrame, key.frame);
+			entry.lastFrame = Math.max(entry.lastFrame, key.frame);
+			entry.properties.add(property);
+			if (!entry.itemIds.includes(item.id)) entry.itemIds.push(item.id);
+			if (segment) {
+				entry.segmentCount += 1;
+				entry.easings.push({ frame: key.frame, property, easing: key.easing, config: key.config });
+			}
+			if (!existing) applications.set(source.applicationId, entry);
 		});
 	};
 	for (const item of items) {
 		for (const [property, track] of Object.entries(item.keyframes ?? {})) {
-			track?.frames.forEach((frame, index) => add(item, property, frame, track.sources?.[index]));
+			if (!track) continue;
+			add(
+				item,
+				property,
+				track.frames.map((frame, index) => ({
+					frame,
+					source: track.sources?.[index],
+					easing: track.easings?.[index] ?? 'linear',
+					config: track.easingConfigs?.[index] ?? null
+				}))
+			);
 		}
 		for (const property of ['position', 'scale', 'anchor'] as const) {
-			for (const keyframe of item.vectorKeyframes?.[property] ?? []) {
-				add(item, property, keyframe.frame, keyframe.source);
-			}
+			add(
+				item,
+				property,
+				(item.vectorKeyframes?.[property] ?? []).map((keyframe) => ({
+					frame: keyframe.frame,
+					source: keyframe.source,
+					easing: keyframe.easing,
+					config: keyframe.easingConfig ?? null
+				}))
+			);
 		}
 	}
 	return [...applications.values()]
-		.map(({ properties, ...application }) => ({
-			...application,
-			propertyCount: properties.size
-		}))
+		.map(({ properties, easings, ...application }) => {
+			const sorted = easings.toSorted((left, right) => left.frame - right.frame);
+			// Presets fade opacity on a gentler curve than the motion it accompanies; the
+			// motion's curve is the one people pick and see, so opacity only counts alone.
+			const motion = sorted.filter((entry) => entry.property !== 'opacity');
+			const basis = motion.length > 0 ? motion : sorted;
+			const first = basis[0];
+			const key = (entry: (typeof sorted)[number]) =>
+				`${entry.easing}:${JSON.stringify(entry.config)}`;
+			return {
+				...application,
+				propertyCount: properties.size,
+				easing: first?.easing ?? 'linear',
+				easingConfig: first?.config ?? null,
+				mixedEasing: basis.some((entry) => key(entry) !== key(first!))
+			};
+		})
 		.toSorted(
 			(left, right) =>
 				left.firstFrame - right.firstFrame || left.presetName.localeCompare(right.presetName)
@@ -1162,6 +1313,112 @@ export function removeAnimationKeyframeApplication(
 		(source) => source?.applicationId === applicationId,
 		'REMOVE_ANIMATION_PRESET_APPLICATION'
 	);
+}
+
+export interface RetimeAnimationApplication {
+	/** New easing for every segment the application created. */
+	easing?: { type: EasingType; config?: EasingConfig | null };
+	/** New span from first to last key, in frames. */
+	durationFrames?: number;
+}
+
+/**
+ * Change the easing or length of one applied preset on every item that carries it, as one
+ * undoable edit. Length scales the keys around the end that touches the clip edge, so an
+ * entrance keeps starting at the in point and an exit keeps ending at the out point.
+ */
+export function retimeAnimationApplication(
+	itemIds: readonly string[],
+	applicationId: string,
+	change: RetimeAnimationApplication
+): boolean {
+	return execute('RETIME_ANIMATION_PRESET_APPLICATION', () => {
+		const updates: Array<{ id: string; patch: Partial<TimelineItem> }> = [];
+		const belongs = (source: AnimationKeyframeSource | null | undefined) =>
+			source?.applicationId === applicationId;
+		for (const itemId of new Set(itemIds)) {
+			const item = timelineStore.itemById.get(itemId);
+			if (!item || !isColorGradeTargetEditable(item, timelineStore.tracks)) continue;
+			const frames: number[] = [];
+			for (const track of Object.values(item.keyframes ?? {}))
+				track?.frames.forEach((frame, index) => {
+					if (belongs(track.sources?.[index])) frames.push(frame);
+				});
+			for (const property of ['position', 'scale', 'anchor'] as const)
+				for (const keyframe of item.vectorKeyframes?.[property] ?? [])
+					if (belongs(keyframe.source)) frames.push(keyframe.frame);
+			if (frames.length === 0) continue;
+			const first = Math.min(...frames);
+			const last = Math.max(...frames);
+			// Exit presets end at the clip's last frame; scale those toward the out point.
+			const anchor = last >= item.durationInFrames - 2 && first > 0 ? last : first;
+			const span = last - first;
+			const scale =
+				change.durationFrames !== undefined && span > 0
+					? Math.max(1, Math.round(change.durationFrames)) / span
+					: 1;
+			const retime = (frame: number) =>
+				Math.max(
+					0,
+					Math.min(item.durationInFrames - 1, Math.round(anchor + (frame - anchor) * scale))
+				);
+			const keyframes: ItemKeyframes = {};
+			let collided = false;
+			for (const [rawProperty, sourceTrack] of Object.entries(item.keyframes ?? {})) {
+				if (!sourceTrack) continue;
+				// SAFETY: item.keyframes is keyed by the closed KeyframeProperty union.
+				const property = rawProperty as KeyframeProperty;
+				const track = withCompleteMetadata(sourceTrack, property);
+				const nextFrames = track.frames.map((frame, index) =>
+					belongs(track.sources[index]) ? retime(frame) : frame
+				);
+				if (new Set(nextFrames).size !== nextFrames.length) collided = true;
+				const easings = track.easings.map((easing, index) =>
+					change.easing && belongs(track.sources[index]) ? change.easing.type : easing
+				);
+				const easingConfigs = track.easingConfigs.map((config, index) =>
+					change.easing && belongs(track.sources[index]) ? (change.easing.config ?? null) : config
+				);
+				const order = nextFrames
+					.map((_, index) => index)
+					.toSorted((left, right) => nextFrames[left]! - nextFrames[right]!);
+				keyframes[property] = trackAtIndexes(
+					{ ...track, frames: nextFrames, easings, easingConfigs },
+					order
+				);
+			}
+			const vectorKeyframes: ItemVectorKeyframes = { ...item.vectorKeyframes };
+			for (const property of ['position', 'scale', 'anchor'] as const) {
+				const source = item.vectorKeyframes?.[property];
+				if (!source) continue;
+				const next = source
+					.map((keyframe) => {
+						if (!belongs(keyframe.source)) return keyframe;
+						const retimed: VectorKeyframe = { ...keyframe, frame: retime(keyframe.frame) };
+						if (change.easing) {
+							retimed.easing = change.easing.type;
+							if (change.easing.config) retimed.easingConfig = change.easing.config;
+							else delete retimed.easingConfig;
+						}
+						return retimed;
+					})
+					.toSorted((left, right) => left.frame - right.frame);
+				if (new Set(next.map((keyframe) => keyframe.frame)).size !== next.length) collided = true;
+				vectorKeyframes[property] = next;
+			}
+			// Squeezing keys onto one frame would lose poses; leave this item as it was.
+			if (collided) continue;
+			updates.push({
+				id: itemId,
+				patch: {
+					keyframes: Object.keys(keyframes).length > 0 ? keyframes : undefined,
+					vectorKeyframes: Object.keys(vectorKeyframes).length > 0 ? vectorKeyframes : undefined
+				}
+			});
+		}
+		if (updates.length > 0) timelineStore._updateItems(updates);
+		return updates.length > 0;
+	});
 }
 
 /** Clear only directly authored keys while preserving generated preset applications. */

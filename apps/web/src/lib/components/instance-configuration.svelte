@@ -1,25 +1,27 @@
 <script lang="ts">
+	import { toUserMessage } from '#lib/errors.ts';
 	import { onDestroy } from 'svelte';
-	import { auth, type AuthIdentityToken } from '$lib/stores/auth';
-	import type { components } from '$lib/api/types';
-	import { client } from '$lib/api/client';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import DestructiveConfirmDialog from '$lib/components/destructive-confirm-dialog.svelte';
-	import type { DestructiveActionOutcome } from '$lib/destructive-action-outcome';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import PageLoading from '$lib/components/page-loading.svelte';
-	import SectionHeader from '$lib/components/section-header.svelte';
-	import SettingsFormFooter from '$lib/components/settings-form-footer.svelte';
-	import { Badge } from '$lib/components/ui/badge';
-	import { Button } from '$lib/components/ui/button';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { instanceSettingCopy, instanceSettingOptionLabel } from '$lib/instance-setting-copy';
-	import { m } from '$lib/paraglide/messages';
-	import { showToast } from '$lib/toast';
-	import { getOptionalUnsavedChanges } from '$lib/unsaved-changes.svelte';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
+	import { auth, type AuthIdentityToken } from '#lib/stores/auth.ts';
+	import type { components } from '#lib/api/types.js';
+	import { client } from '#lib/api/client.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import DestructiveConfirmDialog from '#lib/components/destructive-confirm-dialog.svelte';
+	import type { DestructiveActionOutcome } from '#lib/destructive-action-outcome.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import PageLoading from '#lib/components/page-loading.svelte';
+	import SectionHeader from '#lib/components/section-header.svelte';
+	import SettingsSaveBar from '#lib/components/settings-save-bar.svelte';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Tabs from '#lib/components/ui/tabs/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { instanceSettingCopy, instanceSettingOptionLabel } from '#lib/instance-setting-copy.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { showToast } from '#lib/toast.ts';
+	import { getOptionalUnsavedChanges } from '#lib/unsaved-changes.svelte.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
 	import {
 		adminQueryKeys,
 		instanceSettingsQueryOptions,
@@ -27,12 +29,12 @@
 		OpenPostQueryError,
 		providerAppsQueryOptions
 	} from '@openpost/query-catalog';
-	import { adminQueryAPI } from '$lib/query/admin';
-	import { queryClient } from '$lib/query/client';
+	import { adminQueryAPI } from '#lib/query/admin.ts';
+	import { queryClient } from '#lib/query/client.ts';
 	import {
 		registerSettingsInitialLoad,
 		SETTINGS_INITIAL_LOAD_PARTICIPANT
-	} from '$lib/settings-initial-load.svelte';
+	} from '#lib/settings-initial-load.svelte.ts';
 
 	type Setting = components['schemas']['InstanceSettingResponse'];
 	type SettingUpdate = components['schemas']['InstanceSettingUpdateInput'];
@@ -51,16 +53,17 @@
 		active: boolean;
 	}
 
-	const providerDefinitions = [
+	const providerDefinitions = $derived([
 		{ value: 'x', label: 'X' },
 		{ value: 'linkedin', label: 'LinkedIn' },
 		{ value: 'threads', label: 'Threads' },
 		{ value: 'facebook', label: 'Facebook Pages' },
 		{ value: 'instagram', label: 'Instagram' },
+		{ value: 'instagram:instagram_login', label: m.accounts_instagram_direct_app() },
 		{ value: 'youtube', label: 'YouTube' },
 		{ value: 'tiktok', label: 'TikTok' },
 		{ value: 'mastodon', label: 'Mastodon' }
-	];
+	]);
 
 	let { active }: Props = $props();
 	const unsavedChanges = getOptionalUnsavedChanges();
@@ -134,7 +137,7 @@
 			disabled:
 				definition.value !== 'mastodon' &&
 				providerApps.some(
-					(app) => app.provider === definition.value && app.id !== editingProviderID
+					(app) => providerDefinitionValue(app) === definition.value && app.id !== editingProviderID
 				)
 		}))
 	);
@@ -191,7 +194,7 @@
 				unsets = {};
 				loaded = false;
 			}
-			error = cause instanceof Error ? cause.message : m.settings_configuration_load_failed();
+			error = toUserMessage(cause, m.settings_configuration_load_failed());
 		} finally {
 			if (!destroyed && sequence === loadRequestSequence) loading = false;
 		}
@@ -265,7 +268,7 @@
 				body: { settings: updates }
 			});
 			if (saveError || !data) {
-				throw new Error(saveError?.detail ?? m.settings_configuration_save_failed());
+				throw new Error(m.settings_configuration_save_failed(), { cause: saveError });
 			}
 			if (!actorIsCurrent(identity)) return;
 			queryClient.setQueryData(adminQueryKeys.instanceSettings(), data);
@@ -279,7 +282,7 @@
 			showToast(m.settings_configuration_saved(), 'success');
 		} catch (cause) {
 			if (operationIsCurrent(generation, identity)) {
-				error = cause instanceof Error ? cause.message : m.settings_configuration_save_failed();
+				error = toUserMessage(cause, m.settings_configuration_save_failed());
 			}
 		} finally {
 			if (operationIsCurrent(generation, identity)) saving = false;
@@ -288,6 +291,12 @@
 
 	function providerLabel(value: string) {
 		return providerDefinitions.find((definition) => definition.value === value)?.label ?? value;
+	}
+
+	function providerDefinitionValue(app: ProviderApp) {
+		return app.provider === 'instagram' && app.connection_mode === 'instagram_login'
+			? 'instagram:instagram_login'
+			: app.provider;
 	}
 
 	function providerFormSnapshot() {
@@ -308,7 +317,7 @@
 			providerDefinitions.find(
 				(definition) =>
 					definition.value === 'mastodon' ||
-					!providerApps.some((app) => app.provider === definition.value)
+					!providerApps.some((app) => providerDefinitionValue(app) === definition.value)
 			)?.value ?? 'mastodon';
 		providerName = '';
 		providerClientID = '';
@@ -323,7 +332,7 @@
 
 	function editProvider(app: ProviderApp) {
 		if (!app.editable) return;
-		provider = app.provider;
+		provider = providerDefinitionValue(app);
 		providerName = app.name ?? '';
 		providerClientID = app.client_id;
 		providerClientSecret = '';
@@ -365,7 +374,8 @@
 		try {
 			const { data, error: saveError } = await client.POST('/admin/provider-apps', {
 				body: {
-					provider,
+					provider: provider.split(':')[0],
+					connection_mode: provider === 'instagram:instagram_login' ? 'instagram_login' : undefined,
 					name: provider === 'mastodon' ? providerName.trim() : undefined,
 					client_id: providerClientID.trim(),
 					client_secret: providerClientSecret.trim() || undefined,
@@ -375,7 +385,7 @@
 				}
 			});
 			if (saveError || !data?.app) {
-				throw new Error(saveError?.detail ?? m.settings_configuration_provider_save_failed());
+				throw new Error(m.settings_configuration_provider_save_failed(), { cause: saveError });
 			}
 			if (!actorIsCurrent(identity)) return;
 			const savedApp = data.app;
@@ -401,8 +411,7 @@
 			showToast(m.settings_configuration_provider_saved(), 'success');
 		} catch (cause) {
 			if (operationIsCurrent(generation, identity)) {
-				error =
-					cause instanceof Error ? cause.message : m.settings_configuration_provider_save_failed();
+				error = toUserMessage(cause, m.settings_configuration_provider_save_failed());
 			}
 		} finally {
 			if (operationIsCurrent(generation, identity)) providerSaving = false;
@@ -504,23 +513,20 @@
 	</div>
 {:else}
 	<div class="space-y-6" data-testid="instance-configuration">
-		<div
-			class="flex max-w-full gap-2 overflow-x-auto pb-1"
-			role="group"
-			aria-label={m.settings_configuration_sections()}
+		<Tabs.Root
+			value={activeSection}
+			onValueChange={(next) => (activeSection = next as SectionID)}
+			class="max-w-full"
 		>
-			{#each sections as section (section.id)}
-				<Button
-					variant={activeSection === section.id ? 'secondary' : 'ghost'}
-					size="sm"
-					class="shrink-0"
-					aria-pressed={activeSection === section.id}
-					onclick={() => (activeSection = section.id)}
-				>
-					{section.label}
-				</Button>
-			{/each}
-		</div>
+			<Tabs.List
+				class="max-w-full overflow-x-auto"
+				aria-label={m.settings_configuration_sections()}
+			>
+				{#each sections as section (section.id)}
+					<Tabs.Trigger value={section.id}>{section.label}</Tabs.Trigger>
+				{/each}
+			</Tabs.List>
+		</Tabs.Root>
 
 		{#if error}
 			<InlineNotice
@@ -550,12 +556,16 @@
 					description={sectionDescription(activeSection)}
 					themeIconRole="key"
 				/>
-				<div class="divide-y overflow-hidden rounded-xl border bg-background">
+				<div class="@container divide-y overflow-hidden rounded-xl border bg-background">
 					{#each visibleSettings as setting (setting.key)}
 						{@const copy = instanceSettingCopy(setting)}
+						{@const environmentNoticeIsQuiet =
+							!unsets[setting.key] &&
+							!setting.database_override_configured &&
+							!hasDraftOverride(setting)}
 						<div
 							class={[
-								'grid gap-4 p-4 sm:grid-cols-[minmax(0,1fr)_minmax(15rem,22rem)] sm:items-start',
+								'grid gap-4 p-4 @2xl:grid-cols-[minmax(0,1fr)_minmax(14rem,20rem)] @2xl:items-start',
 								unsets[setting.key] ? 'bg-muted/25' : ''
 							]}
 						>
@@ -564,20 +574,18 @@
 									<Label for={'instance-setting-' + setting.key} class="font-medium">
 										{copy.label}
 									</Label>
-									<Badge
-										class={setting.source === 'environment' ? 'border-border bg-background' : ''}
-									>
+									<Badge>
 										{sourceLabel(setting)}
 									</Badge>
 									{#if setting.managed_by && !unsets[setting.key] && (setting.database_override_configured || hasDraftOverride(setting))}
-										<Badge class="bg-amber-500/15 text-amber-900 dark:text-amber-100">
+										<Badge tone="warning">
 											{setting.database_override_configured && !setting.requires_restart
 												? m.settings_configuration_overrides_environment()
 												: m.settings_configuration_will_override_environment()}
 										</Badge>
 									{/if}
 									{#if setting.requires_restart}
-										<Badge class="bg-amber-500/15 text-amber-900 dark:text-amber-100">
+										<Badge tone="warning">
 											{m.settings_configuration_pending()}
 										</Badge>
 									{/if}
@@ -585,16 +593,32 @@
 								<p class="mt-1 max-w-[70ch] text-sm leading-5 text-muted-foreground">
 									{copy.description}
 								</p>
-								<code class="mt-2 block text-xs break-all text-muted-foreground">
-									{(setting.environment_variables ?? []).join(' · ')}
-								</code>
-								{#if setting.managed_by}
+								{#if setting.environment_variables?.length}
+									<div class="mt-2 flex flex-wrap gap-1.5">
+										{#each setting.environment_variables as variable (variable)}
+											<code
+												class="max-w-full rounded bg-muted px-1.5 py-0.5 font-mono text-xs [overflow-wrap:anywhere] text-muted-foreground"
+												>{variable}</code
+											>
+										{/each}
+									</div>
+								{/if}
+								{#if setting.managed_by && environmentNoticeIsQuiet}
+									<p class="mt-2 flex items-start gap-1.5 text-xs leading-5 text-muted-foreground">
+										<ThemeIcon role="help" class="mt-0.5 size-3.5 shrink-0" />
+										<span class="min-w-0 [overflow-wrap:anywhere]"
+											>{m.settings_configuration_environment_value_set_body({
+												source: setting.managed_by
+											})}</span
+										>
+									</p>
+								{:else if setting.managed_by}
 									<InlineNotice
 										tone={!unsets[setting.key] &&
 										(setting.database_override_configured || hasDraftOverride(setting))
 											? 'warning'
 											: 'info'}
-										class="mt-3"
+										class="mt-3 [overflow-wrap:anywhere]"
 									>
 										{#if unsets[setting.key]}
 											<p class="font-medium">
@@ -629,15 +653,6 @@
 											</p>
 											<p class="mt-0.5 text-current/80">
 												{m.settings_configuration_will_override_environment_body({
-													source: setting.managed_by
-												})}
-											</p>
-										{:else}
-											<p class="font-medium">
-												{m.settings_configuration_environment_value_set()}
-											</p>
-											<p class="mt-0.5 text-current/80">
-												{m.settings_configuration_environment_value_set_body({
 													source: setting.managed_by
 												})}
 											</p>
@@ -725,11 +740,7 @@
 			</section>
 		{:else}
 			<section class="space-y-6">
-				<SectionHeader
-					title={m.settings_configuration_provider_apps()}
-					description={m.settings_configuration_provider_apps_body()}
-					themeIconRole="key"
-				/>
+				<SectionHeader title={m.settings_configuration_provider_apps()} />
 				<InlineNotice tone="info">
 					{m.settings_configuration_provider_restart_note()}
 				</InlineNotice>
@@ -750,14 +761,14 @@
 								<div class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
 									<div class="min-w-0">
 										<div class="flex flex-wrap items-center gap-2">
-											<p class="font-medium">{providerLabel(app.provider)}</p>
+											<p class="font-medium">{providerLabel(providerDefinitionValue(app))}</p>
 											<Badge>
 												{app.source === 'environment'
 													? m.settings_configuration_source_environment()
 													: m.settings_configuration_source_admin()}
 											</Badge>
 											{#if !app.is_active}
-												<Badge class="bg-muted text-muted-foreground">
+												<Badge>
 													{m.settings_configuration_disabled()}
 												</Badge>
 											{/if}
@@ -771,7 +782,7 @@
 											</p>
 										{/if}
 										{#if app.shadowed_by_environment}
-											<Badge class="bg-amber-500/15 text-amber-900 dark:text-amber-100">
+											<Badge tone="warning">
 												{m.settings_configuration_database_fallback()}
 											</Badge>
 										{/if}
@@ -814,9 +825,6 @@
 									? m.settings_configuration_edit_provider()
 									: m.settings_configuration_add_provider()}
 							</h3>
-							<p class="mt-1 text-sm text-muted-foreground">
-								{m.settings_configuration_provider_form_body()}
-							</p>
 						</div>
 						{#if editingProviderID}
 							<Button variant="ghost" size="sm" type="button" onclick={resetProviderForm}>
@@ -825,6 +833,19 @@
 							</Button>
 						{/if}
 					</div>
+					{#if provider === 'tiktok'}
+						<InlineNotice tone="warning">
+							{m.settings_configuration_tiktok_approval_notice()}
+							<a
+								class="mt-1 flex min-h-11 w-fit items-center underline underline-offset-4"
+								href="https://developers.tiktok.com/doc/content-sharing-guidelines/"
+								target="_blank"
+								rel="noopener noreferrer"
+							>
+								{m.settings_configuration_tiktok_approval_link()}
+							</a>
+						</InlineNotice>
+					{/if}
 					<div class="grid gap-4 sm:grid-cols-2">
 						<div class="space-y-2">
 							<Label for="provider-app-provider">{m.settings_configuration_provider()}</Label>
@@ -884,7 +905,10 @@
 					</label>
 					<div class="flex justify-end">
 						<Button type="submit" disabled={providerSaving || !providerClientID.trim()}>
-							{#if providerSaving}<ProtectedIcon icon="loading" class="size-4 animate-spin" />{/if}
+							{#if providerSaving}<ProtectedIcon
+									icon="loading"
+									class="size-4 animate-spin motion-reduce:animate-none"
+								/>{/if}
 							{editingProviderID
 								? m.settings_configuration_save_provider()
 								: m.settings_configuration_add_provider_action()}
@@ -895,10 +919,11 @@
 		{/if}
 
 		{#if settingsDirty}
-			<SettingsFormFooter
+			<SettingsSaveBar
+				{dirty}
+				{saving}
 				label={m.settings_configuration_save()}
 				savingLabel={m.settings_configuration_saving()}
-				{saving}
 				onSave={saveSettings}
 			/>
 		{/if}

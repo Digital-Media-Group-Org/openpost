@@ -1,38 +1,43 @@
 <script lang="ts">
+	import { toUserMessage } from '#lib/errors.ts';
+	import { appBranding } from '#lib/app-branding.svelte.ts';
 	import { untrack } from 'svelte';
-	import { ProtectedIcon } from '$lib/themes/icons';
+	import { ProtectedIcon } from '#lib/themes/icons/index.ts';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { resolveAppPath } from '$lib/app-path';
+	import { resolveAppPath } from '#lib/app-path.ts';
 	import {
 		queryImageEditorBrandKit,
 		queryImageEditorConfig,
 		queryImageEditorDesign
-	} from '$lib/query/image-editor';
-	import { queryClient } from '$lib/query/client';
+	} from '#lib/query/image-editor.ts';
+	import { queryClient } from '#lib/query/client.ts';
 	import { imageEditorQueryKeys, type ImageEditorConfig } from '@openpost/query-catalog';
-	import { loadImageEditorBrandFonts } from '$lib/image-editor/fonts';
-	import { migrateGuestImageEditorDesign } from '$lib/image-editor/guest-migration';
+	import { loadImageEditorBrandFonts } from '#lib/image-editor/fonts.ts';
+	import { migrateGuestImageEditorDesign } from '#lib/image-editor/guest-migration.ts';
 	import {
 		isLocalImageEditorDesignID,
 		loadGuestImageEditorDesign
-	} from '$lib/image-editor/local-persistence';
-	import { trackPublicImageEditorEvent } from '$lib/image-editor/public-telemetry';
+	} from '#lib/image-editor/local-persistence.ts';
+	import { trackPublicImageEditorEvent } from '#lib/image-editor/public-telemetry.ts';
 	import {
 		releaseLocalImageEditorMediaForDesign,
 		retainLocalImageEditorMediaForDesign
-	} from '$lib/image-editor/local-media-url';
-	import { migrateImageEditorDocument } from '$lib/image-editor/document';
-	import type { ImageEditorBrandKit, ImageEditorDocumentResponse } from '$lib/image-editor/types';
-	import ImageEditorShell from '$lib/image-editor/components/image-editor-shell.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { auth } from '$lib/stores/auth';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { startImageEditorMetric } from '$lib/image-editor/telemetry';
-	import { editorHandoffReturnURL } from '$lib/editor-handoff';
+	} from '#lib/image-editor/local-media-url.ts';
+	import { migrateImageEditorDocument } from '#lib/image-editor/document.ts';
+	import type {
+		ImageEditorBrandKit,
+		ImageEditorDocumentResponse
+	} from '#lib/image-editor/types.ts';
+	import ImageEditorShell from '#lib/image-editor/components/image-editor-shell.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { auth } from '#lib/stores/auth.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { startImageEditorMetric } from '#lib/image-editor/telemetry.ts';
+	import { editorHandoffReturnURL } from '#lib/editor-handoff.ts';
 
 	let design = $state.raw<ImageEditorDocumentResponse | null>(null);
 	let backgroundModelBaseURL = $state('/image-editor-models');
@@ -116,7 +121,7 @@
 		} catch (cause) {
 			if (request !== loadRequest) return;
 			finishMetric('error');
-			const message = cause instanceof Error ? cause.message : m.image_editor_open_failed();
+			const message = toUserMessage(cause, m.image_editor_open_failed());
 			if (design?.id === designID) backgroundError = message;
 			else error = message;
 		} finally {
@@ -185,7 +190,7 @@
 	async function saveToOpenPost(): Promise<void> {
 		if (!design || migrationBusy) return;
 		if (!authState.isAuthenticated) {
-			const returnURL = new URL(page.url);
+			const returnURL = new URL(page.url.href);
 			returnURL.searchParams.set('import', '1');
 			trackPublicImageEditorEvent('image_editor_signup_clicked', { source: 'editor' });
 			await goto(
@@ -214,8 +219,7 @@
 			}
 			await goto(resolveAppPath(`/image-editor/${migrated.id}`));
 		} catch (cause) {
-			backgroundError =
-				cause instanceof Error ? cause.message : m.image_editor_public_import_failed();
+			backgroundError = toUserMessage(cause, m.image_editor_public_import_failed());
 		} finally {
 			migrationBusy = false;
 		}
@@ -224,13 +228,13 @@
 
 <svelte:head>
 	{#if loading || migrationBusy || error || !design}
-		<title>{m.image_editor_title()}</title>
+		<title>{appBranding.title(m.image_editor_title())}</title>
 	{/if}
 </svelte:head>
 
 {#if loading || migrationBusy}
 	<div class="flex h-dvh items-center justify-center bg-background text-foreground">
-		<ProtectedIcon icon="loading" class="mr-2 size-5 animate-spin" />
+		<ProtectedIcon icon="loading" class="me-2 size-5 animate-spin motion-reduce:animate-none" />
 		{m.image_editor_public_importing()}
 	</div>
 {:else if error || !design}
@@ -240,7 +244,7 @@
 			<InlineNotice
 				tone="error"
 				message={error || m.image_editor_open_failed()}
-				class="mt-4 text-left"
+				class="mt-4 text-start"
 			>
 				{#snippet actions()}
 					<Button variant="outline" size="sm" onclick={retryCurrentDesign}>

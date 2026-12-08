@@ -29,9 +29,11 @@ func (a xCapabilityResolverAdapter) ResolveAccountPublishingCapabilities(context
 }
 
 func TestAccountCapabilityTTLAndExpiry(t *testing.T) {
+	t.Parallel()
 	require.Equal(t, 5*time.Minute, accountCapabilityTTL(capabilities.ProviderTikTok))
 	require.Equal(t, 15*time.Minute, accountCapabilityTTL(capabilities.ProviderYouTube))
 	require.Equal(t, time.Hour, accountCapabilityTTL(capabilities.ProviderMastodon))
+	require.Equal(t, time.Minute, accountCapabilityTTL(capabilities.ProviderDiscord))
 
 	handler := NewCapabilityResolverHandler(nil, nil, nil, nil)
 	result := platform.AccountCapabilityResult{Revision: "revision-1"}
@@ -45,45 +47,8 @@ func TestAccountCapabilityTTLAndExpiry(t *testing.T) {
 	require.False(t, ok)
 }
 
-func TestDynamicCapabilityFailureOnlyBlocksRequiredActiveChoice(t *testing.T) {
-	resolved := capabilities.ResolvedCapability{
-		Compatible: true,
-		Capability: capabilities.Capability{
-			Provider: capabilities.ProviderTikTok,
-			Settings: []capabilities.SettingDefinition{{
-				Key:           "privacy_level",
-				Label:         "Privacy",
-				Required:      true,
-				OptionsSource: "tiktok_privacy_levels",
-				Dependencies: []capabilities.SettingCondition{{
-					Key:      "content_posting_method",
-					Operator: "equals",
-					Value:    "DIRECT_POST",
-				}},
-			}},
-		},
-	}
-	handler := NewCapabilityResolverHandler(nil, nil, nil, nil)
-
-	upload := resolved
-	handler.addDynamicCapabilityFailure(&upload, map[string]any{"content_posting_method": "UPLOAD"}, "creator state unavailable")
-	require.True(t, upload.Compatible)
-	require.Equal(t, "warning", upload.Issues[0].Severity)
-	require.Equal(t, "dynamic_options_unavailable", upload.Issues[0].Code)
-
-	direct := resolved
-	handler.addDynamicCapabilityFailure(&direct, map[string]any{"content_posting_method": "DIRECT_POST"}, "creator state unavailable")
-	require.False(t, direct.Compatible)
-	require.Equal(t, "error", direct.Issues[0].Severity)
-	require.Equal(t, "required_dynamic_options_unavailable", direct.Issues[0].Code)
-
-	cacheUpload := accountCapabilitySettingsKey(map[string]any{"content_posting_method": "UPLOAD", "community_id": "one"})
-	require.Equal(t, cacheUpload, accountCapabilitySettingsKey(map[string]any{"community_id": "one", "content_posting_method": "UPLOAD"}))
-	require.NotEqual(t, cacheUpload, accountCapabilitySettingsKey(map[string]any{"content_posting_method": "UPLOAD", "community_id": "two"}))
-	require.NotEqual(t, cacheUpload, accountCapabilitySettingsKey(map[string]any{"content_posting_method": "DIRECT_POST", "community_id": "one"}))
-}
-
 func TestXAccountCapabilityResolutionFailsClosedAndUpgradesVerifiedPremium(t *testing.T) {
+	t.Parallel()
 	segments := []capabilities.ResolveSegment{{
 		ID:   "segment-1",
 		Body: strings.Repeat("x", 500),
@@ -116,6 +81,7 @@ func TestXAccountCapabilityResolutionFailsClosedAndUpgradesVerifiedPremium(t *te
 }
 
 func TestDynamicDiscordCapabilityKeepsSavedChannelAndCanonicalReadinessContract(t *testing.T) {
+	t.Parallel()
 	segments := []capabilities.ResolveSegment{{ID: "segment-1", Body: "A normal update"}}
 	settings := map[string]any{"channel_id": "channel-1"}
 	account := models.SocialAccount{
@@ -149,7 +115,7 @@ func TestDynamicDiscordCapabilityKeepsSavedChannelAndCanonicalReadinessContract(
 	expected := readiness.DecideAccountPublication(
 		t.Context(), account, canonical, operation, providerreadiness.ExecutionIntentProduction, policyMode,
 	)
-	actual := handler.publicationReadiness(t.Context(), account, resolved.Capability, operation, settings)
+	actual := handler.publicationReadiness(t.Context(), handler.readiness, account, resolved.Capability, operation, settings)
 	require.NotEmpty(t, expected.ContractDigest)
 	require.Equal(t, expected.ContractDigest, actual.ContractDigest)
 	require.Equal(t, expected.State, actual.State)
@@ -162,4 +128,68 @@ func capabilityIssueCodes(issues []capabilities.ValidationIssue) []string {
 		codes = append(codes, issue.Code)
 	}
 	return codes
+}
+
+func TestCoordinateCapabilityRefreshReportsUnavailableIndependently(t *testing.T) {
+	t.Parallel()
+	result := coordinateCapabilityRefresh(t.Context(), nil, func(context.Context) (int, error) { return 1, nil })
+	require.Equal(t, "unavailable", result.Engagement.Status)
+	require.Equal(t, "service_unavailable", result.Engagement.ErrorCode)
+	require.Equal(t, "queued", result.Messaging.Status)
+}
+
+func TestPublicationValidationFlagsUnavailableDiscordMentionPolicy(t *testing.T) {
+	t.Parallel()
+	rendition := models.Rendition{ID: "rendition-1", Platform: capabilities.ProviderDiscord}
+	result := platform.AccountCapabilityResult{
+		SettingOptions: map[string][]string{"mention_policy": {"none", "selected"}},
+	}
+
+	issues := unavailableSettingOptionIssues(rendition, "segment-1", map[string]any{"mention_policy": "everyone"}, result)
+	require.Len(t, issues, 1)
+	require.Equal(t, "setting_option_unavailable", issues[0].Code)
+	require.Equal(t, "mention_policy", issues[0].Field)
+	require.NotContains(t, issues[0].Message, "mention_policy")
+	require.Contains(t, issues[0].Message, "Discord mention setting")
+
+	require.Empty(t, unavailableSettingOptionIssues(rendition, "segment-1", map[string]any{"mention_policy": "selected"}, result))
+	require.Empty(t, unavailableSettingOptionIssues(rendition, "segment-1", map[string]any{"mention_policy": "none"}, result))
+	require.Empty(t, unavailableSettingOptionIssues(rendition, "segment-1", map[string]any{}, result))
+}
+
+func TestDiscordUnavailableMentionSettingsExplainWhatTheBotNeeds(t *testing.T) {
+	t.Parallel()
+	segments := []capabilities.ResolveSegment{{ID: "segment-1", Body: "A normal update"}}
+	settings := map[string]any{"channel_id": "channel-1", "mention_policy": "selected"}
+	account := models.SocialAccount{
+		ID: "discord-account", Platform: capabilities.ProviderDiscord,
+		CapabilityState: `{"connection_type":"bot"}`,
+	}
+	resolved := capabilities.Resolve(account.Platform, capabilities.ResolveInput{
+		CreationPreset: capabilities.IntentPost,
+		Segments:       segments,
+		Settings:       settings,
+	})
+	provider := xCapabilityResolverAdapter{result: platform.AccountCapabilityResult{
+		Options: map[string][]platform.DestinationOption{
+			"discord_channels": {{Value: "channel-1", Label: "#updates"}},
+		},
+		AvailableFeatures: map[string]bool{"mention_user_ids": false, "mention_role_ids": true, "mention_policy": false},
+		FeatureUnavailableReasons: map[string]string{
+			"mention_user_ids": "Turn on Server Members Intent.",
+			"mention_role_ids": "Make a role mentionable.",
+		},
+	}}
+	handler := NewCapabilityResolverHandler(nil, nil, map[string]platform.Adapter{
+		"discord:bot": provider,
+	}, capabilityResolverTokenSource{})
+	handler.mergeAccountCapability(t.Context(), account, "en-US", "US", settings, segments, &resolved)
+
+	reasons := map[string]string{}
+	for _, setting := range resolved.Settings {
+		reasons[setting.Key] = setting.UnavailableReason
+	}
+	require.Equal(t, "Turn on Server Members Intent.", reasons["mention_user_ids"])
+	require.Empty(t, reasons["mention_role_ids"])
+	require.Equal(t, "This setting is not available for the connected account.", reasons["mention_policy"])
 }

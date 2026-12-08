@@ -13,12 +13,14 @@ import (
 )
 
 func TestOrganizationOwnerCanPageFilterAndExportSafeAuditEvidence(t *testing.T) {
+	t.Parallel()
 	srv := newWorkspaceTestServer(t, entitlements.NewSelfHostedService())
 	csvContract := srv.api.OpenAPI().Paths["/organizations/{id}/audit-events/export.csv"].Get.Responses["200"]
 	require.Contains(t, csvContract.Content, "text/csv")
 	require.NotContains(t, csvContract.Content, "application/json")
 	seedWorkspaceUserAndMember(t, srv.db, "user-1", "owner@example.com", models.WorkspaceRoleViewer)
 	now := time.Date(2026, time.August, 14, 12, 0, 0, 0, time.UTC)
+	seedHandlerUsers(t, srv.db, "member-1")
 	for _, row := range []any{
 		&models.IdentityAuditEvent{ID: "identity-1", OrganizationID: "org-1", ActorUserID: "user-1", Action: "policy.updated", Detail: "required", CreatedAt: now.Add(-time.Minute)},
 		&models.IdentityAuditEvent{ID: "identity-secret", OrganizationID: "org-1", ActorUserID: "user-1", SubjectUserID: "user-1", Action: "reauth.completed", Detail: "password:delete secret-token", CreatedAt: now.Add(-2 * time.Minute)},
@@ -74,8 +76,8 @@ func TestOrganizationOwnerCanPageFilterAndExportSafeAuditEvidence(t *testing.T) 
 	require.NotContains(t, ownership.Body.String(), "identity-1")
 
 	for _, row := range []models.BillingCheckoutAttempt{
-		{CheckoutAttemptID: "billing-new", OrganizationID: "org-1", WorkspaceID: "ws-1", ProviderPriceID: "price", PlanID: "pro", BillingPeriod: "monthly", Status: "completed", CreatedAt: now.Add(time.Minute), UpdatedAt: now.Add(time.Minute)},
-		{CheckoutAttemptID: "billing-old", OrganizationID: "org-1", WorkspaceID: "ws-1", ProviderPriceID: "price", PlanID: "pro", BillingPeriod: "monthly", Status: "completed", CreatedAt: now, UpdatedAt: now},
+		{CheckoutAttemptID: "billing-new", UserID: "user-1", OrganizationID: "org-1", WorkspaceID: "ws-1", ProviderPriceID: "price", PlanID: "pro", BillingPeriod: "monthly", Status: "completed", CreatedAt: now.Add(time.Minute), UpdatedAt: now.Add(time.Minute)},
+		{CheckoutAttemptID: "billing-old", UserID: "user-1", OrganizationID: "org-1", WorkspaceID: "ws-1", ProviderPriceID: "price", PlanID: "pro", BillingPeriod: "monthly", Status: "completed", CreatedAt: now, UpdatedAt: now},
 	} {
 		_, err := srv.db.NewInsert().Model(&row).Exec(t.Context())
 		require.NoError(t, err)
@@ -94,6 +96,7 @@ func TestOrganizationOwnerCanPageFilterAndExportSafeAuditEvidence(t *testing.T) 
 }
 
 func TestOrganizationAuditRequiresOwnerAndUnscopedCredential(t *testing.T) {
+	t.Parallel()
 	authenticator := workspaceTestAuthenticator{
 		"member-token": {UserID: "user-1", Email: "member@example.com"},
 		"bound-token":  {UserID: "user-1", Email: "member@example.com", WorkspaceID: "ws-1", TokenID: "token-1"},
@@ -115,9 +118,12 @@ func TestOrganizationAuditRequiresOwnerAndUnscopedCredential(t *testing.T) {
 }
 
 func TestOrganizationAuditRejectsCrossOrganizationWorkspaceFilter(t *testing.T) {
+	t.Parallel()
 	srv := newWorkspaceTestServer(t, entitlements.NewSelfHostedService())
 	seedWorkspaceUserAndMember(t, srv.db, "user-1", "owner@example.com", models.WorkspaceRoleAdmin)
-	_, err := srv.db.NewInsert().Model(&models.Workspace{ID: "outside", OrganizationID: "org-2", Name: "Outside"}).Exec(t.Context())
+	_, err := srv.db.NewInsert().Model(&models.Organization{ID: "org-2", Name: "Other", CreatedByID: "user-1"}).Exec(t.Context())
+	require.NoError(t, err)
+	_, err = srv.db.NewInsert().Model(&models.Workspace{ID: "outside", OrganizationID: "org-2", Name: "Outside"}).Exec(t.Context())
 	require.NoError(t, err)
 
 	response := srv.getJSON(t, "/api/v1/organizations/org-1/audit-events?workspace_id=outside", "web-token")
@@ -126,6 +132,7 @@ func TestOrganizationAuditRejectsCrossOrganizationWorkspaceFilter(t *testing.T) 
 }
 
 func TestInstanceAdministratorCanFilterAndExportInstanceAuditEvidence(t *testing.T) {
+	t.Parallel()
 	authenticator := workspaceTestAuthenticator{
 		"admin-session": {UserID: "admin-1", Email: "admin@example.com", SessionID: "session-1"},
 	}
@@ -133,6 +140,8 @@ func TestInstanceAdministratorCanFilterAndExportInstanceAuditEvidence(t *testing
 	now := time.Date(2026, time.August, 14, 12, 0, 0, 0, time.UTC)
 	for _, row := range []any{
 		&models.User{ID: "admin-1", Email: "admin@example.com", IsAdmin: true, CreatedAt: now},
+		&models.User{ID: "actor-1", Email: "actor-1@example.com", CreatedAt: now},
+		&models.User{ID: "actor-2", Email: "actor-2@example.com", CreatedAt: now},
 		&models.Organization{ID: "org-1", Name: "One", CreatedAt: now},
 		&models.Organization{ID: "org-2", Name: "Two", CreatedAt: now},
 		&models.Workspace{ID: "ws-1", OrganizationID: "org-1", Name: "One", CreatedAt: now},
@@ -173,6 +182,7 @@ func TestInstanceAdministratorCanFilterAndExportInstanceAuditEvidence(t *testing
 }
 
 func TestInstanceAuditRejectsNonAdminsOwnersAndScopedCredentials(t *testing.T) {
+	t.Parallel()
 	authenticator := workspaceTestAuthenticator{
 		"ordinary-session":       {UserID: "ordinary-1", Email: "ordinary@example.com", SessionID: "session-ordinary"},
 		"workspace-role-session": {UserID: "workspace-1", Email: "workspace@example.com", SessionID: "session-workspace"},

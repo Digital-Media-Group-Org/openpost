@@ -1,13 +1,13 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { client } from '$lib/api/client';
-	import type { components } from '$lib/api/types';
-	import { m } from '$lib/paraglide/messages';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
+	import { client } from '#lib/api/client.ts';
+	import type { components } from '#lib/api/types.js';
+	import { m } from '#lib/paraglide/messages.js';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
 
 	let {
 		workspaceID,
@@ -131,12 +131,12 @@
 					</p>
 				</div>
 				{#if error}<InlineNotice tone="error" message={error} />{/if}
-				<div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+				<Dialog.Footer>
 					<Button variant="outline" type="button" onclick={onClose}>{m.common_cancel()}</Button>
 					<Button class="min-h-11 sm:min-h-9" type="submit" disabled={pending}
 						>{pending ? m.common_loading() : m.accounts_telegram_generate()}</Button
 					>
-				</div>
+				</Dialog.Footer>
 			</form>
 		{/if}
 	</Dialog.Content>

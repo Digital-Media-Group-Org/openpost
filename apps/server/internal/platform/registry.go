@@ -16,17 +16,26 @@ type AppConfig struct {
 	ClientID       string `json:"client_id,omitempty"`
 	ClientSecret   string `json:"client_secret,omitempty"`
 	RedirectURI    string `json:"redirect_uri,omitempty"`
+	ConfigID       string `json:"config_id,omitempty"`
 	InstanceURL    string `json:"instance_url,omitempty"`
 	BotToken       string `json:"bot_token,omitempty"`
 	BotUsername    string `json:"bot_username,omitempty"`
 	WebhookSecret  string `json:"webhook_secret,omitempty"`
+	// OAuth2ClientID and OAuth2ClientSecret are the OAuth 2.0 client of the
+	// same X app whose OAuth 1.0a consumer key is ClientID. X only.
+	OAuth2ClientID     string `json:"oauth2_client_id,omitempty"`
+	OAuth2ClientSecret string `json:"oauth2_client_secret,omitempty"`
 }
 
 type RegistryOptions struct {
-	DisableLinkedInThreadReplies bool
-	EnableLinkedInOrganizations  bool
-	EnableLinkedInMemberReads    bool
-	DisableTikTokDisplayAPI      bool
+	LinkedInAuthMode              string
+	DisableLinkedInThreadReplies  bool
+	EnableLinkedInOrganizations   bool
+	EnableLinkedInMemberReads     bool
+	EnableLinkedInMemberAnalytics bool
+	DisableTikTokDisplayAPI       bool
+	DisableTikTokDirectPost       bool
+	DisableTikTokInboxUpload      bool
 }
 
 type RegistryEntry struct {
@@ -42,10 +51,12 @@ type appBuilder func(AppConfig, RegistryOptions) (Adapter, error)
 
 var appBuilders = map[string]appBuilder{
 	providerX: func(app AppConfig, _ RegistryOptions) (Adapter, error) {
-		if strings.TrimSpace(app.ClientID) == "" {
-			return nil, fmt.Errorf("x provider app requires client_id")
+		if strings.TrimSpace(app.ClientID) == "" && strings.TrimSpace(app.OAuth2ClientID) == "" {
+			return nil, fmt.Errorf("x provider app requires client_id or oauth2_client_id")
 		}
-		return NewXAdapter(app.ClientID, app.ClientSecret, app.RedirectURI), nil
+		adapter := NewXAdapter(app.ClientID, app.ClientSecret, app.RedirectURI)
+		adapter.SetOAuth2Client(app.OAuth2ClientID, app.OAuth2ClientSecret)
+		return adapter, nil
 	},
 	providerMastodon: func(app AppConfig, _ RegistryOptions) (Adapter, error) {
 		if strings.TrimSpace(app.ClientID) == "" || strings.TrimSpace(app.ClientSecret) == "" || strings.TrimSpace(app.InstanceURL) == "" {
@@ -73,6 +84,9 @@ var appBuilders = map[string]appBuilder{
 	},
 	providerBluesky: func(_ AppConfig, _ RegistryOptions) (Adapter, error) {
 		return NewBlueskyAdapter(""), nil
+	},
+	providerDevNull: func(_ AppConfig, _ RegistryOptions) (Adapter, error) {
+		return NewDevNullAdapter(""), nil
 	},
 	providerDiscord: func(app AppConfig, _ RegistryOptions) (Adapter, error) {
 		if app.ConnectionMode == ConnectionModeBot {
@@ -102,14 +116,24 @@ var appBuilders = map[string]appBuilder{
 		if strings.TrimSpace(app.ClientID) == "" {
 			return nil, fmt.Errorf("instagram provider app requires client_id")
 		}
-		return NewInstagramAdapter(app.ClientID, app.ClientSecret, app.RedirectURI), nil
+		if app.ConnectionMode == ConnectionModeInstagramLogin {
+			return NewInstagramLoginAdapter(app.ClientID, app.ClientSecret, app.RedirectURI), nil
+		}
+		adapter := NewInstagramAdapter(app.ClientID, app.ClientSecret, app.RedirectURI)
+		adapter.configID = app.ConfigID
+		return adapter, nil
 	},
 	providerLinkedIn: func(app AppConfig, opts RegistryOptions) (Adapter, error) {
 		if strings.TrimSpace(app.ClientID) == "" {
 			return nil, fmt.Errorf("linkedin provider app requires client_id")
 		}
+		if opts.LinkedInAuthMode != "" && opts.LinkedInAuthMode != "openid" && opts.LinkedInAuthMode != "community_management" {
+			return nil, fmt.Errorf("unsupported linkedin auth mode %q", opts.LinkedInAuthMode)
+		}
 		adapter := NewLinkedInAdapter(app.ClientID, app.ClientSecret, app.RedirectURI, opts.DisableLinkedInThreadReplies, opts.EnableLinkedInOrganizations)
+		adapter.authMode = opts.LinkedInAuthMode
 		adapter.enableMemberReads = opts.EnableLinkedInMemberReads
+		adapter.enableMemberAnalytics = opts.EnableLinkedInMemberAnalytics
 		return adapter, nil
 	},
 	providerThreads: func(app AppConfig, _ RegistryOptions) (Adapter, error) {
@@ -126,6 +150,11 @@ var appBuilders = map[string]appBuilder{
 		if opts.DisableTikTokDisplayAPI {
 			capabilities = capabilities.WithoutDisplayAPI()
 		}
+		if opts.DisableTikTokDirectPost && opts.DisableTikTokInboxUpload {
+			return nil, fmt.Errorf("tiktok provider app needs Direct Post or inbox upload enabled")
+		}
+		capabilities.DirectPost = !opts.DisableTikTokDirectPost
+		capabilities.InboxUpload = !opts.DisableTikTokInboxUpload
 		return NewTikTokAdapterWithCapabilities(app.ClientID, app.ClientSecret, app.RedirectURI, capabilities), nil
 	},
 	providerYouTube: func(app AppConfig, _ RegistryOptions) (Adapter, error) {
@@ -220,6 +249,9 @@ func MergeAppConfigs(base []AppConfig, overrides ...AppConfig) []AppConfig {
 
 func AppConfigMergeKey(app AppConfig) string {
 	app = NormalizeAppConfig(app)
+	if app.Provider == providerInstagram && app.ConnectionMode == ConnectionModeInstagramLogin {
+		return app.Provider + ":" + app.ConnectionMode
+	}
 	if app.Provider == providerMastodon || app.Provider == providerPixelfed {
 		return app.Provider + ":" + app.InstanceURL
 	}
@@ -234,6 +266,13 @@ func AppConfigMergeKey(app AppConfig) string {
 // continue to resolve to the canonical incoming-webhook adapter.
 func AccountProviderKey(provider, instanceURL, capabilityStateJSON string) string {
 	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == providerInstagram {
+		state := map[string]string{}
+		_ = json.Unmarshal([]byte(capabilityStateJSON), &state)
+		if state["connection_type"] == ConnectionModeInstagramLogin {
+			return provider + ":" + ConnectionModeInstagramLogin
+		}
+	}
 	if provider == providerMastodon || provider == providerPixelfed {
 		return provider + ":" + strings.TrimRight(strings.TrimSpace(instanceURL), "/")
 	}
@@ -269,14 +308,20 @@ func NormalizeAppConfig(app AppConfig) AppConfig {
 	app.ClientID = strings.TrimSpace(app.ClientID)
 	app.ClientSecret = strings.TrimSpace(app.ClientSecret)
 	app.RedirectURI = strings.TrimSpace(app.RedirectURI)
+	app.ConfigID = strings.TrimSpace(app.ConfigID)
 	app.InstanceURL = strings.TrimRight(strings.TrimSpace(app.InstanceURL), "/")
 	app.BotToken = strings.TrimSpace(app.BotToken)
 	app.BotUsername = strings.TrimPrefix(strings.TrimSpace(app.BotUsername), "@")
 	app.WebhookSecret = strings.TrimSpace(app.WebhookSecret)
+	app.OAuth2ClientID = strings.TrimSpace(app.OAuth2ClientID)
+	app.OAuth2ClientSecret = strings.TrimSpace(app.OAuth2ClientSecret)
 	return app
 }
 
 func adapterKeys(app AppConfig) []string {
+	if app.Provider == providerInstagram && app.ConnectionMode == ConnectionModeInstagramLogin {
+		return []string{AppConfigMergeKey(app)}
+	}
 	if app.Provider == providerDiscord {
 		if app.ConnectionMode == ConnectionModeBot {
 			return []string{providerDiscord + ":" + ConnectionModeBot}

@@ -1,96 +1,187 @@
 /* oxlint-disable anti-slop/no-shape-in-symbol-names, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-known-value-widening, anti-slop/require-safety-comment-for-type-assertion -- This browser executor validates the MCP JSON operation payload and returns editor-specific evidence with the existing timeline action owners. */
-import { editorSession } from '$lib/video-editor/editor.svelte';
-import { projectFontAssets } from '$lib/video-editor/typography/project-font-assets';
-import type { TextStyleFields, TimelineItem } from '$lib/video-editor/project/types';
-import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
-import { transitionsStore } from '$lib/video-editor/timeline/actions/transitions.svelte';
-import { sequenceStore } from '$lib/video-editor/sequences/sequence-store.svelte';
+import { editorSession } from '#lib/video-editor/editor.svelte.ts';
+import { projectFontAssets } from '#lib/video-editor/typography/project-font-assets.ts';
+import type { TextStyleFields, TimelineItem } from '#lib/video-editor/project/types.ts';
+import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
+import { transitionsStore } from '#lib/video-editor/timeline/actions/transitions.svelte.ts';
+import { sequenceStore } from '#lib/video-editor/sequences/sequence-store.svelte.ts';
 import {
 	commandHistory,
 	executeAtomic
-} from '$lib/video-editor/timeline/commands/command-store.svelte';
+} from '#lib/video-editor/timeline/commands/command-store.svelte.ts';
 import {
 	addTextItemAtFrame,
 	addShapeItem,
 	addMarker,
-	moveItems,
-	removeItems,
-	rippleDeleteItems,
-	duplicateItems,
-	splitItemsAtFrame,
-	updateItemProperties,
-	setItemsVolume
-} from '$lib/video-editor/timeline/actions/items';
-import { insertMediaAtFrame } from '$lib/video-editor/timeline/actions/insert-media';
-import { addTrack, renameTrack } from '$lib/video-editor/timeline/actions/tracks';
-import { trimItemToFrame } from '$lib/video-editor/timeline/actions/trim-playhead';
-import { setCurrentFrame, setItemSpeed } from '$lib/video-editor/timeline/actions/items';
-import { addTransition } from '$lib/video-editor/timeline/actions/transitions.svelte';
-import { isTrackEffectivelyLocked } from '$lib/video-editor/timeline/utils/track-groups';
-import { updatesIntroduceExclusiveTrackOverlap } from '$lib/video-editor/timeline/track-occupancy';
+	setCurrentFrame,
+	updateItemProperties
+} from '#lib/video-editor/timeline/actions/items.ts';
+import { insertMediaAtFrame } from '#lib/video-editor/timeline/actions/insert-media.ts';
+import { setItemProperties } from '#lib/video-editor/timeline/actions/keyframes.ts';
+import { setTextContent } from '#lib/video-editor/timeline/actions/text-layout.ts';
+import { textContentPatch } from '#lib/video-editor/typography/text-item-spans.ts';
+import { addTrack, renameTrack } from '#lib/video-editor/timeline/actions/tracks.ts';
+import { addTransition } from '#lib/video-editor/timeline/actions/transitions.svelte.ts';
 import {
+	isTrackEffectivelyLocked,
+	stackedMediaTracks,
+	trackBadges
+} from '#lib/video-editor/timeline/utils/track-groups.ts';
+import { trackTargets } from '#lib/video-editor/timeline/stores/track-target-store.svelte.ts';
+import type { ItemTransformPatch } from '#lib/video-editor/timeline/actions/clip-edits.ts';
+import { invokeEditorCommand } from '#lib/video-editor/commands/registry.ts';
+import type { EditorCommand, EditorCommandResult } from '#lib/video-editor/commands/types.ts';
+import {
+	deleteClipsCommand,
+	duplicateClipsCommand,
+	moveClipCommand,
+	rippleDeleteClipsCommand,
+	setClipFadesCommand,
+	setClipGainCommand,
+	setClipSpeedCommand,
+	splitCommand,
+	transformItemCommand,
+	trimClipCommand
+} from '#lib/video-editor/commands/timeline-commands.ts';
+import { z } from 'zod';
+import {
+	cloudProjectRepository,
+	createVideoProject
+} from '#lib/video-editor/project/project-operations.ts';
+import {
+	DEFAULT_PROJECT_CREATION_SETTINGS,
+	PROJECT_FPS_OPTIONS,
+	isValidProjectCreationSettings
+} from '#lib/video-editor/project/project-presets.ts';
+import { getAllProjects } from '#lib/video-editor/workspace-fs/projects.ts';
+import { isTrackSyncLockEnabled } from '#lib/video-editor/timeline/utils/track-sync-lock.ts';
+import {
+	AFTER_RESPONSE,
 	EditorAgentOperationError,
-	editorAuthoredRevision,
 	type EditorAgentRequest
 } from './browser-relay';
-import { mediaPool } from '$lib/video-editor/media/pool.svelte';
 import {
+	agentCommand,
+	agentCommandEntries,
+	commandIsExclusive,
+	parseAgentCommandArgs,
+	runAgentCommandAlone,
+	runAgentCommandSync
+} from './command-catalog';
+import { videoAgentRevision } from './video-revision.svelte';
+import {
+	inspectVideoItem,
+	inspectVideoTranscript,
+	videoSequenceSummaries
+} from './video-inspect.svelte';
+import { mediaPool } from '#lib/video-editor/media/pool.svelte.ts';
+import {
+	captureSourceTranscriptStorage,
 	getSourceTranscript,
 	sourceTranscriptMatchesMedia
-} from '$lib/video-editor/workspace-fs/source-transcripts';
-import { sourceFrameToTimelineOffset } from '$lib/video-editor/timeline/source-time-map';
-import { expandSelectionWithLinkedItems } from '$lib/video-editor/timeline/utils/linked-items';
-import { captureSnapshot } from '$lib/video-editor/timeline/commands/snapshot.svelte';
-import { createExportableSequences } from '$lib/video-editor/export/exportable-sequences';
+} from '#lib/video-editor/workspace-fs/source-transcripts.ts';
+
+/** Where the open project keeps source transcripts: its cloud Workspace or the local folder. */
+function transcriptStorage() {
+	return captureSourceTranscriptStorage(editorSession.storageWorkspaceId);
+}
+import { sourceFrameToTimelineOffset } from '#lib/video-editor/timeline/source-time-map.ts';
+import { captureSnapshot } from '#lib/video-editor/timeline/commands/snapshot.svelte.ts';
+import { createExportableSequences } from '#lib/video-editor/export/exportable-sequences.ts';
 import {
 	renderTimelineAudioArtifact,
 	renderTimelineFrame
-} from '$lib/video-editor/media/render-export';
+} from '#lib/video-editor/media/render-export.ts';
 import { encodeEditorAudioPreview, encodeEditorPreview } from './preview';
 import { ALL_FORMATS, BlobSource, CanvasSink, Input } from 'mediabunny';
-import { resolveMediaBlob } from '$lib/video-editor/media/import.svelte';
-import { ensureProResDecoderForCodec } from '$lib/video-editor/media/prores-decoder';
-import { addBackgroundItem } from '$lib/video-editor/timeline/actions/backgrounds';
-import { transcriptionService } from '$lib/video-editor/transcript/transcription-service.svelte';
-import { editorSettings } from '$lib/video-editor/settings/editor-settings.svelte';
-import { addEffect, updateEffect, removeEffect } from '$lib/video-editor/timeline/actions/effects';
-import { EFFECT_DEFINITIONS, type CssFilterType } from '$lib/video-editor/effects/types';
-import { addSubtitleItemFromSrt } from '$lib/video-editor/transcript/captions';
-import { renderVideoExport } from '$lib/video-editor/media/render-execution';
+import { resolveMediaBlob } from '#lib/video-editor/media/import.svelte.ts';
+import { ensureProResDecoderForCodec } from '#lib/video-editor/media/prores-decoder.ts';
+import { addBackgroundItem } from '#lib/video-editor/timeline/actions/backgrounds.ts';
+import { transcriptionService } from '#lib/video-editor/transcript/transcription-service.svelte.ts';
+import { editorSettings } from '#lib/video-editor/settings/editor-settings.svelte.ts';
+import {
+	addEffect,
+	updateEffect,
+	removeEffect
+} from '#lib/video-editor/timeline/actions/effects.ts';
+import { importCaptionFile } from '#lib/video-editor/transcript/caption-files.ts';
+import { detachedCaptionPatch } from '#lib/video-editor/transcript/caption-source-mapping.ts';
+import { GPU_EFFECT_CATALOG, getGpuEffect } from '#lib/video-editor/effects/gpu/registry.ts';
+import type { GpuParamSchema, GpuParamValue } from '#lib/video-editor/effects/gpu/types.ts';
+import {
+	LEGACY_CSS_DEFAULT_AMOUNTS,
+	isLegacyCssEffectType,
+	legacyCssEffectToGpu
+} from '#lib/video-editor/effects/legacy-css-effects.ts';
+import { renderVideoExport } from '#lib/video-editor/media/render-execution.ts';
+import { sendToOpenPost } from '#lib/video-editor/send-to-openpost.ts';
 import { cancelEditorExport, editorExportStatus, startEditorExport } from './export-jobs';
-import { sceneBrowser } from '$lib/video-editor/media/scene-search/scene-browser.svelte';
-import { isSceneAnalyzableMedia } from '$lib/video-editor/media/scene-search/scene-analysis-client';
-import { sceneAnalysisMatchesMedia } from '$lib/video-editor/workspace-fs/scene-analysis';
-import { rankScenes } from '$lib/video-editor/media/scene-search/rank';
+import { agentPreflightRecord, parseAgentExportOptions } from './export-options';
+import { preflightExport } from '#lib/video-editor/export/export-plan.ts';
+import { sceneBrowser } from '#lib/video-editor/media/scene-search/scene-browser.svelte.ts';
+import { isSceneAnalyzableMedia } from '#lib/video-editor/media/scene-search/scene-analysis-client.ts';
+import { sceneAnalysisMatchesMedia } from '#lib/video-editor/workspace-fs/scene-analysis.ts';
+import { rankScenes } from '#lib/video-editor/media/scene-search/rank.ts';
 import { videoAgentLibrary, videoLibraryRecord } from './video-library.svelte';
-import { videoLibrary } from '$lib/video-editor/library/library-store.svelte';
-import { applyLibraryEntry } from '$lib/video-editor/library/apply';
-import { captureLibrarySelection } from '$lib/video-editor/library/selection';
-import type { LibraryTextSlot } from '$lib/video-editor/library/types';
-import type { ProjectAssetImporter } from '$lib/video-editor/media/types';
+import { videoLibrary } from '#lib/video-editor/library/library-store.svelte.ts';
+import { applyLibraryEntry } from '#lib/video-editor/library/apply.ts';
+import { captureLibrarySelection } from '#lib/video-editor/library/selection.ts';
+import type { LibraryTextSlot } from '#lib/video-editor/library/types.ts';
+import type { ProjectAssetImporter } from '@openpost/editor-shared/media';
 import type { EditorStyleDefinition } from './preferences';
 import { observedStyle, videoStylePatch, validateStyleFont } from './style';
-import type { SceneAnalysis } from '$lib/video-editor/media/scene-search/types';
+import type { SceneAnalysis } from '#lib/video-editor/media/scene-search/types.ts';
 
 interface AgentAction {
 	kind: string;
 	target_id?: string;
 	value?: Record<string, unknown>;
+	args?: Record<string, unknown>;
+	ref?: string;
 }
 
 interface AgentChange {
 	projectID: string;
 	sequenceID: string;
+	/** The relay request whose history entry carries `agentRequest`. */
+	requestID: string;
 	before: string;
 	after: string;
-	undone: boolean;
-	commandType: string | null;
 }
 
 let latestAgentChange: AgentChange | null = null;
+
+/** Where the latest agent change sits in the editor history, read fresh after any human undo. */
+function agentHistoryState(change: AgentChange | null) {
+	const tagged = (entry: { command: { payload?: Record<string, unknown> } } | undefined) =>
+		entry?.command.payload?.agentRequest === change?.requestID;
+	return {
+		canUndo: Boolean(change && tagged(commandHistory.undoStack.at(-1))),
+		canRedo: Boolean(change && tagged(commandHistory.redoStack.at(-1))),
+		undone: Boolean(change && commandHistory.redoStack.some((entry) => tagged(entry))),
+		inHistory: Boolean(
+			change &&
+			[...commandHistory.undoStack, ...commandHistory.redoStack].some((entry) => tagged(entry))
+		)
+	};
+}
+
+function recordAgentChange(requestID: string, before: string, after: string): void {
+	latestAgentChange = {
+		projectID: editorSession.project!.id,
+		sequenceID: sequenceStore.activeSequenceId ?? 'root',
+		requestID,
+		before,
+		after
+	};
+}
 const analysisJobs = new Map<
 	string,
-	{ projectID: string; status: 'running' | 'completed' | 'failed' | 'cancelled'; error?: string }
+	{
+		projectID: string;
+		status: 'running' | 'completed' | 'failed' | 'cancelled';
+		error?: string;
+	}
 >();
 const cancelledSceneJobs = new Set<string>();
 
@@ -122,41 +213,79 @@ function exactInteger(value: unknown, name: string): number {
 	return value;
 }
 
+/** Timeline frame where keyed properties receive their key; defaults to the playhead. */
+function keyFrame(value: Record<string, unknown>): number {
+	return value.frame === undefined
+		? timelineStore.currentFrame
+		: exactInteger(value.frame, 'frame');
+}
+
 function exactString(value: unknown, name: string): string {
 	if (typeof value !== 'string' || value.trim() === '') invalid(`${name} is required`);
 	return value;
 }
 
-function authoredDocument(): unknown {
-	return {
-		project: editorSession.project
-			? {
-					id: editorSession.project.id,
-					name: editorSession.project.name,
-					description: editorSession.project.description,
-					metadata: $state.snapshot(editorSession.project.metadata),
-					animation_presets: $state.snapshot(editorSession.project.animationPresets ?? []),
-					font_assets: $state.snapshot(editorSession.project.fontAssets ?? [])
-				}
-			: null,
-		media: $state.snapshot(mediaPool.mediaList.map(({ fileHandle: _handle, ...media }) => media)),
-		compositions: $state.snapshot(sequenceStore.compositions),
-		sequence_id: sequenceStore.activeSequenceId ?? 'root',
-		items: $state.snapshot(timelineStore.items),
-		tracks: $state.snapshot(timelineStore.tracks),
-		transitions: $state.snapshot(transitionsStore.list),
-		markers: $state.snapshot(timelineStore.markers),
-		fps: timelineStore.fps,
-		in_point: timelineStore.inPoint,
-		out_point: timelineStore.outPoint,
-		master_volume_db: timelineStore.masterVolumeDb,
-		master_muted: timelineStore.masterMuted,
-		bus_audio_eq: $state.snapshot(timelineStore.busAudioEq)
-	};
+const HEX_COLOR = /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i;
+
+function gpuParamValue(effectId: string, param: GpuParamSchema, value: unknown): GpuParamValue {
+	const name = `${effectId} param ${param.name}`;
+	if (!param.type || param.type === 'number') {
+		if (
+			typeof value !== 'number' ||
+			!Number.isFinite(value) ||
+			value < param.min ||
+			value > param.max
+		)
+			invalid(`${name} must be a number from ${param.min} to ${param.max}`);
+		return value;
+	}
+	if (param.type === 'boolean') {
+		if (typeof value !== 'boolean') invalid(`${name} must be boolean`);
+		return value;
+	}
+	if (typeof value !== 'string') invalid(`${name} must be a string`);
+	if (param.type === 'select' && !param.options.some((option) => option.value === value))
+		invalid(`${name} must be one of ${param.options.map((option) => option.value).join(', ')}`);
+	if (param.type === 'color' && !HEX_COLOR.test(value))
+		invalid(`${name} must be a #rrggbb or #rrggbbaa color`);
+	if (param.type === 'text' && param.maxLength !== undefined && [...value].length > param.maxLength)
+		invalid(`${name} is limited to ${param.maxLength} characters`);
+	return value;
 }
 
-export async function videoAgentRevision(): Promise<string> {
-	return editorAuthoredRevision(authoredDocument());
+/** Validate agent-supplied params against the registry definition; unknown keys are rejected. */
+function effectParams(
+	effectId: string,
+	raw: unknown,
+	base: Record<string, GpuParamValue>
+): Record<string, GpuParamValue> {
+	if (raw === undefined) return base;
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) invalid('params must be an object');
+	const schema = getGpuEffect(effectId)?.schema ?? [];
+	const params = { ...base };
+	for (const [name, value] of Object.entries(raw)) {
+		const param = schema.find((entry) => entry.name === name);
+		if (!param)
+			invalid(
+				`${effectId} has no param ${name}; params are ${schema.map((entry) => entry.name).join(', ') || 'none'}`
+			);
+		params[name] = gpuParamValue(effectId, param, value);
+	}
+	return params;
+}
+
+/** A GPU effect id, or one of the retired CSS effect names converted with its old default amount. */
+function resolveEffectKind(kind: string): {
+	effectId: string;
+	params: Record<string, GpuParamValue>;
+	enabled: boolean;
+} {
+	if (getGpuEffect(kind)) return { effectId: kind, params: {}, enabled: true };
+	if (isLegacyCssEffectType(kind))
+		return legacyCssEffectToGpu(kind, LEGACY_CSS_DEFAULT_AMOUNTS[kind]);
+	return invalid(
+		`Unsupported effect ${kind}; use one of ${GPU_EFFECT_CATALOG.map((effect) => effect.id).join(', ')}`
+	);
 }
 
 function normalizedWord(value: string): string {
@@ -209,7 +338,11 @@ async function searchSourceSpeech(
 			...timelineStore.items.map((item) => item.mediaId).filter((id): id is string => Boolean(id))
 		])
 	];
-	const coverage: Array<{ media_id: string; status: string; word_count?: number }> = [];
+	const coverage: Array<{
+		media_id: string;
+		status: string;
+		word_count?: number;
+	}> = [];
 	const matches: Array<Record<string, unknown>> = [];
 	for (const mediaID of mediaIDs) {
 		const media = mediaPool.get(mediaID);
@@ -224,7 +357,7 @@ async function searchSourceSpeech(
 			coverage.push({ media_id: mediaID, status: 'no_audio' });
 			continue;
 		}
-		const transcript = await getSourceTranscript(mediaID);
+		const transcript = await getSourceTranscript(mediaID, transcriptStorage());
 		if (!transcript || !sourceTranscriptMatchesMedia(transcript, media)) {
 			coverage.push({ media_id: mediaID, status: 'transcript_unavailable' });
 			continue;
@@ -290,7 +423,13 @@ async function searchSourceSpeech(
 		}
 		if (matches.length >= 50) break;
 	}
-	return { revision, query, matches, truncated: matches.length >= 50, coverage };
+	return {
+		revision,
+		query,
+		matches,
+		truncated: matches.length >= 50,
+		coverage
+	};
 }
 
 async function inspectSource(
@@ -301,7 +440,7 @@ async function inspectSource(
 	const media = mediaPool.get(mediaID);
 	if (!media)
 		throw new EditorAgentOperationError('missing_source', `Media ${mediaID} is unavailable`);
-	const transcript = await getSourceTranscript(mediaID);
+	const transcript = await getSourceTranscript(mediaID, transcriptStorage());
 	const validTranscript =
 		transcript && sourceTranscriptMatchesMedia(transcript, media) ? transcript : null;
 	return {
@@ -344,7 +483,10 @@ async function renderSourceFrame(
 	if (media.mimeType.startsWith('image/')) {
 		frame = blob;
 	} else {
-		const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+		const input = new Input({
+			source: new BlobSource(blob),
+			formats: ALL_FORMATS
+		});
 		try {
 			const track = await input.getPrimaryVideoTrack();
 			if (!track)
@@ -471,7 +613,10 @@ async function renderSourceStoryboard(
 					status: decoded ? 'decoded' : 'unavailable'
 				});
 			}
-			const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.78 });
+			const blob = await canvas.convertToBlob({
+				type: 'image/jpeg',
+				quality: 0.78
+			});
 			return {
 				media_id: mediaID,
 				revision,
@@ -495,8 +640,12 @@ async function sourceAnalysisStatus(mediaID: string): Promise<Record<string, unk
 	if (!media)
 		throw new EditorAgentOperationError('missing_source', `Media ${mediaID} is unavailable`);
 	if (!media.mimeType.startsWith('audio/') && !media.mimeType.startsWith('video/'))
-		return { media_id: mediaID, status: 'unsupported', reason: 'Source has no audio stream' };
-	const transcript = await getSourceTranscript(mediaID);
+		return {
+			media_id: mediaID,
+			status: 'unsupported',
+			reason: 'Source has no audio stream'
+		};
+	const transcript = await getSourceTranscript(mediaID, transcriptStorage());
 	const current = analysisJobs.get(mediaID);
 	return {
 		media_id: mediaID,
@@ -528,6 +677,29 @@ function item(targetID: string) {
 	return found;
 }
 
+/**
+ * Runs an editor command for the agent and maps its failure codes to the
+ * operation errors of the MCP contract. Edit commands are synchronous, so
+ * they run inside the atomic batch.
+ */
+function runCommand<A, Res extends EditorCommandResult>(
+	command: EditorCommand<A, Res>,
+	args: NoInfer<A>,
+	messages: Partial<Record<string, string>>
+): Extract<Res, { ok: true }> {
+	const result = invokeEditorCommand(command, args, { source: 'agent' });
+	if (result instanceof Promise) throw new Error(`${command.id} must run synchronously`);
+	if (result.ok) return result as Extract<Res, { ok: true }>;
+	const target = result.itemId ?? '';
+	if (result.code === 'missing')
+		invalid(`Timeline item ${target} does not exist in the active sequence`);
+	if (result.code === 'locked')
+		throw new EditorAgentOperationError('locked', `Timeline item ${target} is locked`);
+	if (result.code === 'occupied')
+		throw new EditorAgentOperationError('occupied', 'Destination range is occupied');
+	invalid(messages[result.code] ?? result.message);
+}
+
 function applyAction(action: AgentAction): string[] {
 	const targetID = action.target_id;
 	switch (action.kind) {
@@ -538,8 +710,10 @@ function applyAction(action: AgentAction): string[] {
 			if (!media)
 				throw new EditorAgentOperationError('missing_source', `Media ${mediaID} is unavailable`);
 			const frame = exactInteger(value.frame, 'frame');
-			const trackID = exactString(value.track_id, 'track_id');
-			return [insertMediaAtFrame(media, frame, { exactTrackId: trackID })];
+			// Without a track the placement rule chooses one, as for every UI insert.
+			const trackID =
+				value.track_id === undefined ? undefined : exactString(value.track_id, 'track_id');
+			return [insertMediaAtFrame(media, frame, trackID ? { exactTrackId: trackID } : {})];
 		}
 		case 'text.add': {
 			const value = valueObject(action);
@@ -594,7 +768,7 @@ function applyAction(action: AgentAction): string[] {
 			const content = exactString(valueObject(action).srt, 'srt');
 			if (content.length > 16_000) invalid('srt must be at most 16000 characters');
 			try {
-				return [addSubtitleItemFromSrt(content)];
+				return [importCaptionFile(content)];
 			} catch (error) {
 				return invalid(error instanceof Error ? error.message : 'Could not import captions');
 			}
@@ -611,6 +785,7 @@ function applyAction(action: AgentAction): string[] {
 			if (cue.text === text) return [id, cueID];
 			if (
 				!updateItemProperties(id, {
+					...detachedCaptionPatch(current),
 					cues: current.cues.map((cue) => (cue.id === cueID ? { ...cue, text } : cue))
 				})
 			)
@@ -619,18 +794,16 @@ function applyAction(action: AgentAction): string[] {
 		}
 		case 'effect.add': {
 			const id = exactString(targetID, 'target_id');
-			const current = item(id);
-			const kind = exactString(valueObject(action).kind, 'kind');
-			const definition = EFFECT_DEFINITIONS.find((effect) => effect.type === kind);
-			if (!definition) invalid(`Unsupported effect ${kind}`);
-			const before = new Set((current.effects ?? []).map((effect) => effect.id));
-			if (!addEffect(id, definition.type as CssFilterType))
+			item(id);
+			const value = valueObject(action);
+			const kind = exactString(value.kind, 'kind');
+			const target = resolveEffectKind(kind);
+			const params = effectParams(target.effectId, value.params, target.params);
+			const created = addEffect(id, target.effectId, params);
+			if (!created) invalid(`Could not add effect to ${id}`);
+			if (!target.enabled && !updateEffect(id, created, { enabled: false }))
 				invalid(`Could not add effect to ${id}`);
-			const created = (timelineStore.itemById.get(id)?.effects ?? []).find(
-				(effect) => !before.has(effect.id)
-			);
-			if (!created) invalid('Effect was not created');
-			return [id, created.id];
+			return [id, created];
 		}
 		case 'effect.set': {
 			const id = exactString(targetID, 'target_id');
@@ -638,30 +811,23 @@ function applyAction(action: AgentAction): string[] {
 			const value = valueObject(action);
 			const effectID = exactString(value.effect_id, 'effect_id');
 			const effect = current.effects?.find((entry) => entry.id === effectID);
-			if (!effect || effect.type === 'gpu')
-				invalid(`CSS effect ${effectID} does not exist on ${id}`);
-			const patch: { amount?: number; enabled?: boolean } = {};
-			if (value.amount !== undefined) {
-				const definition = EFFECT_DEFINITIONS.find((entry) => entry.type === effect.type);
-				if (
-					!definition ||
-					typeof value.amount !== 'number' ||
-					!Number.isFinite(value.amount) ||
-					value.amount < definition.min ||
-					value.amount > definition.max
-				)
-					invalid(`amount is outside the range for ${effect.type}`);
-				patch.amount = value.amount;
-			}
+			if (!effect) invalid(`Effect ${effectID} does not exist on ${id}`);
+			const patch: {
+				params?: Record<string, GpuParamValue>;
+				enabled?: boolean;
+			} = {};
+			if (value.params !== undefined)
+				patch.params = effectParams(effect.effectId, value.params, {});
 			if (value.enabled !== undefined) {
 				if (typeof value.enabled !== 'boolean') invalid('enabled must be boolean');
 				patch.enabled = value.enabled;
 			}
-			if (Object.keys(patch).length === 0) invalid('No effect fields were provided');
-			if (
-				(patch.amount === undefined || patch.amount === effect.amount) &&
-				(patch.enabled === undefined || patch.enabled === effect.enabled)
-			)
+			if (patch.params === undefined && patch.enabled === undefined)
+				invalid('No effect fields were provided');
+			const paramsChanged = Object.entries(patch.params ?? {}).some(
+				([name, next]) => effect.params[name] !== next
+			);
+			if (!paramsChanged && (patch.enabled === undefined || patch.enabled === effect.enabled))
 				return [id, effectID];
 			if (!updateEffect(id, effectID, patch)) invalid(`Could not update effect ${effectID}`);
 			return [id, effectID];
@@ -678,7 +844,7 @@ function applyAction(action: AgentAction): string[] {
 			const current = item(id);
 			if (current.type !== 'text') invalid(`${id} is not a text item`);
 			const text = exactString(valueObject(action).text, 'text');
-			if (!updateItemProperties(id, { text, label: text })) invalid(`Could not update ${id}`);
+			if (!setTextContent(id, text)) invalid(`Could not update ${id}`);
 			return [id];
 		}
 		case 'text.style': {
@@ -687,6 +853,7 @@ function applyAction(action: AgentAction): string[] {
 			if (current.type !== 'text' && current.type !== 'subtitle')
 				invalid(`${id} is not a text or caption item`);
 			const value = valueObject(action);
+			const frame = keyFrame(value);
 			const patch: TextStyleFields & { textSpans?: TimelineItem['textSpans'] } = {};
 			if (value.font_family !== undefined || value.font_asset_id !== undefined) {
 				const font = {
@@ -729,18 +896,20 @@ function applyAction(action: AgentAction): string[] {
 			if (!Object.keys(patch).length) invalid('No text style fields were provided');
 			const spanPatch = { ...patch };
 			if (current.textSpans)
-				patch.textSpans = current.textSpans.map((span) => ({ ...span, ...spanPatch }));
-			if (!updateItemProperties(id, patch)) invalid(`Could not style ${id}`);
+				patch.textSpans = current.textSpans.map((span) => ({
+					...span,
+					...spanPatch
+				}));
+			if (!setItemProperties(id, patch, frame, () => false))
+				invalid(`Could not style ${id} at frame ${frame}`);
 			return [id];
 		}
 		case 'item.transform': {
 			const id = exactString(targetID, 'target_id');
-			const current = item(id);
-			if (current.type === 'audio') invalid('Audio items have no visual transform');
-			if (current.transformParent) invalid('Parented items require the Motion transform controls');
+			item(id);
 			const value = valueObject(action);
-			const transform = { ...current.transform };
-			let changed = false;
+			const frame = keyFrame(value);
+			const transform: ItemTransformPatch = {};
 			for (const key of ['x', 'y', 'width', 'height', 'rotation', 'opacity'] as const) {
 				const number = value[key];
 				if (number === undefined) continue;
@@ -750,33 +919,34 @@ function applyAction(action: AgentAction): string[] {
 					invalid(`${key} must be positive`);
 				if (key === 'opacity' && (number < 0 || number > 1)) invalid('opacity must be from 0 to 1');
 				transform[key] = number;
-				changed = true;
 			}
-			if (!changed) invalid('No transform fields were provided');
-			if (!updateItemProperties(id, { transform })) invalid(`Could not transform ${id}`);
+			runCommand(
+				transformItemCommand,
+				{ itemId: id, frame, transform },
+				{
+					'no-visual': 'Audio items have no visual transform',
+					parented: 'Parented items require the Motion transform controls',
+					empty: 'No transform fields were provided',
+					rejected: `Could not transform ${id} at frame ${frame}`
+				}
+			);
 			return [id];
 		}
-		case 'clip.remove': {
-			const id = exactString(targetID, 'target_id');
-			item(id);
-			const value = valueObject(action);
-			if (typeof value.include_linked !== 'boolean') invalid('include_linked must be explicit');
-			const removed = removeItems([id], value.include_linked);
-			if (!removed.includes(id)) invalid(`Could not remove ${id}`);
-			return removed;
-		}
+		case 'clip.remove':
 		case 'clip.ripple_remove': {
 			const id = exactString(targetID, 'target_id');
 			item(id);
 			const value = valueObject(action);
 			if (typeof value.include_linked !== 'boolean') invalid('include_linked must be explicit');
-			const before = new Map(timelineStore.items.map((entry) => [entry.id, entry.from]));
-			const removed = rippleDeleteItems([id], value.include_linked);
-			if (!removed.includes(id)) invalid(`Could not ripple remove ${id}`);
-			const shifted = timelineStore.items
-				.filter((entry) => before.has(entry.id) && before.get(entry.id) !== entry.from)
-				.map((entry) => entry.id);
-			return [...removed, ...shifted];
+			const ripple = action.kind === 'clip.ripple_remove';
+			const failure = ripple ? `Could not ripple remove ${id}` : `Could not remove ${id}`;
+			const result = runCommand(
+				ripple ? rippleDeleteClipsCommand : deleteClipsCommand,
+				{ itemIds: [id], includeLinked: value.include_linked },
+				{ 'nothing-removed': failure }
+			);
+			if (!result.removed.includes(id)) invalid(failure);
+			return [...result.removed, ...result.shifted];
 		}
 		case 'track.add': {
 			const value = valueObject(action);
@@ -801,73 +971,62 @@ function applyAction(action: AgentAction): string[] {
 			if (typeof value.include_linked !== 'boolean') invalid('include_linked must be explicit');
 			if (value.placement !== 'after' && value.placement !== 'above')
 				invalid('placement must be after or above');
-			const targets = value.include_linked
-				? expandSelectionWithLinkedItems(timelineStore.items, [id])
-				: [id];
-			for (const target of targets) item(target);
-			const created = duplicateItems(targets, { placement: value.placement });
-			if (created.length !== targets.length) invalid(`Could not duplicate ${id}`);
-			return created;
+			return runCommand(
+				duplicateClipsCommand,
+				{
+					itemIds: [id],
+					includeLinked: value.include_linked,
+					placement: value.placement
+				},
+				{ rejected: `Could not duplicate ${id}` }
+			).created;
 		}
 		case 'clip.split': {
 			const id = exactString(targetID, 'target_id');
-			const targets = expandSelectionWithLinkedItems(timelineStore.items, [id]);
-			for (const target of targets) item(target);
-			const current = item(id);
+			item(id);
 			const frame = exactInteger(valueObject(action).frame, 'frame');
-			if (frame <= current.from || frame >= current.from + current.durationInFrames)
-				invalid('Split frame is outside the clip interior');
-			if (
-				targets.some((target) => {
-					const companion = timelineStore.itemById.get(target)!;
-					return frame <= companion.from || frame >= companion.from + companion.durationInFrames;
-				})
-			)
-				invalid('Split frame is outside a linked companion');
-			const result = splitItemsAtFrame(frame, targets);
-			if (targets.some((target) => !result.left.includes(target)))
-				invalid('Could not split every linked item');
+			const result = runCommand(
+				splitCommand,
+				{ itemIds: [id], frame, includeLinked: true, exact: true },
+				{
+					'outside-clip': 'Split frame is outside the clip interior',
+					'outside-linked': 'Split frame is outside a linked companion',
+					incomplete: 'Could not split every linked item',
+					'nothing-split': 'Could not split every linked item'
+				}
+			);
 			return [...result.left, ...result.right];
 		}
 		case 'clip.move': {
 			const id = exactString(targetID, 'target_id');
-			const current = item(id);
+			item(id);
 			const value = valueObject(action);
 			const frame = exactInteger(value.frame, 'frame');
 			const trackID = exactString(value.track_id, 'track_id');
-			const track = timelineStore.tracks.find((candidate) => candidate.id === trackID);
-			if (!track || track.isGroup || isTrackEffectivelyLocked(trackID, timelineStore.tracks))
-				invalid('Destination track is missing or locked');
-			if (
-				(track.kind === 'audio' && current.type !== 'audio') ||
-				(track.kind !== 'audio' && current.type === 'audio')
-			)
-				invalid('Destination track is incompatible with the item');
-			const delta = frame - current.from;
-			const targets = expandSelectionWithLinkedItems(timelineStore.items, [id]);
-			const moves = targets.map((target) => {
-				const companion = item(target);
-				const from = companion.from + delta;
-				if (from < 0) invalid('A linked item would move before frame zero');
-				return { id: target, from, trackId: target === id ? trackID : companion.trackId };
-			});
-			if (
-				updatesIntroduceExclusiveTrackOverlap(
-					timelineStore.items,
-					moves.map((move) => ({ id: move.id, patch: { from: move.from, trackId: move.trackId } }))
-				)
-			)
-				throw new EditorAgentOperationError('occupied', 'Destination range is occupied');
-			moveItems(moves);
-			return targets;
+			return runCommand(
+				moveClipCommand,
+				{ itemId: id, frame, trackId: trackID },
+				{
+					'track-unavailable': 'Destination track is missing or locked',
+					'track-incompatible': 'Destination track is incompatible with the item',
+					'before-start': 'A linked item would move before frame zero'
+				}
+			).moved;
 		}
 		case 'clip.trim_start':
 		case 'clip.trim_end': {
 			const id = exactString(targetID, 'target_id');
 			item(id);
 			const frame = exactInteger(valueObject(action).frame, 'frame');
-			if (!trimItemToFrame(id, action.kind === 'clip.trim_start' ? 'start' : 'end', frame))
-				invalid(`Could not trim ${id} to frame ${frame}`);
+			runCommand(
+				trimClipCommand,
+				{
+					itemId: id,
+					edge: action.kind === 'clip.trim_start' ? 'start' : 'end',
+					frame
+				},
+				{ rejected: `Could not trim ${id} to frame ${frame}` }
+			);
 			return [id];
 		}
 		case 'clip.speed': {
@@ -876,47 +1035,63 @@ function applyAction(action: AgentAction): string[] {
 			const rate = valueObject(action).rate;
 			if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0 || rate > 16)
 				invalid('rate must be greater than zero and at most 16');
-			if (!setItemSpeed(id, rate)) invalid(`Could not change speed for ${id}`);
+			const failure = `Could not change speed for ${id}`;
+			runCommand(
+				setClipSpeedCommand,
+				{ itemId: id, rate },
+				{ unsupported: failure, rejected: failure }
+			);
 			return [id];
 		}
 		case 'audio.gain': {
 			const id = exactString(targetID, 'target_id');
-			const current = item(id);
-			if (current.type !== 'audio' && current.type !== 'video') invalid(`${id} has no audio gain`);
+			item(id);
 			const gain = valueObject(action).gain;
 			if (typeof gain !== 'number' || !Number.isFinite(gain) || gain < 0 || gain > 1)
 				invalid('gain must be a number from 0 to 1');
-			const result = setItemsVolume([id], gain);
-			if (result.locked || !result.changed) invalid(`Could not change gain for ${id}`);
+			runCommand(
+				setClipGainCommand,
+				{ itemId: id, gain },
+				{
+					'no-audio': `${id} has no audio gain`,
+					rejected: `Could not change gain for ${id}`
+				}
+			);
 			return [id];
 		}
 		case 'audio.fade':
 		case 'visual.fade': {
 			const id = exactString(targetID, 'target_id');
 			const current = item(id);
-			const audio = action.kind === 'audio.fade';
-			if (
-				audio &&
-				((current.type !== 'audio' && current.type !== 'video') || current.audioDetached)
-			)
-				invalid(`${id} has no embedded audio to fade`);
-			if (!audio && current.type === 'audio') invalid(`${id} has no visual output to fade`);
 			const value = valueObject(action);
 			const fadeIn = value.fade_in_seconds;
 			const fadeOut = value.fade_out_seconds;
 			const maxSeconds = current.durationInFrames / timelineStore.fps;
+			const tooLong = `Fade durations must be nonnegative and fit within ${maxSeconds} seconds`;
 			if (
 				typeof fadeIn !== 'number' ||
 				typeof fadeOut !== 'number' ||
 				!Number.isFinite(fadeIn) ||
 				!Number.isFinite(fadeOut) ||
 				fadeIn < 0 ||
-				fadeOut < 0 ||
-				fadeIn + fadeOut > maxSeconds
+				fadeOut < 0
 			)
-				invalid(`Fade durations must be nonnegative and fit within ${maxSeconds} seconds`);
-			const patch = audio ? { audioFadeIn: fadeIn, audioFadeOut: fadeOut } : { fadeIn, fadeOut };
-			if (!updateItemProperties(id, patch)) invalid(`Could not fade ${id}`);
+				invalid(tooLong);
+			runCommand(
+				setClipFadesCommand,
+				{
+					itemId: id,
+					kind: action.kind === 'audio.fade' ? 'audio' : 'visual',
+					fadeInSeconds: fadeIn,
+					fadeOutSeconds: fadeOut
+				},
+				{
+					'no-audio': `${id} has no embedded audio to fade`,
+					'no-visual': `${id} has no visual output to fade`,
+					'too-long': tooLong,
+					rejected: `Could not fade ${id}`
+				}
+			);
 			return [id];
 		}
 		case 'transition.add': {
@@ -938,23 +1113,375 @@ function applyAction(action: AgentAction): string[] {
 	}
 }
 
+/**
+ * Media tracks top to bottom as the timeline stacks them, with their NLE
+ * badge (V1 is the bottom video track, A1 the top audio track) and whether
+ * they are the target for placing and pasting.
+ */
+function stackedTracks(): Record<string, unknown>[] {
+	const tracks = timelineStore.tracks;
+	const badges = trackBadges(tracks);
+	const targets = new Set([
+		trackTargets.resolve(tracks, 'video'),
+		trackTargets.resolve(tracks, 'audio')
+	]);
+	return stackedMediaTracks(tracks).map((track, position) => ({
+		id: track.id,
+		name: track.name,
+		kind: track.kind,
+		position,
+		label: badges.get(track.id) ?? null,
+		targeted: targets.has(track.id),
+		locked: isTrackEffectivelyLocked(track.id, tracks),
+		muted: track.muted,
+		solo: track.solo,
+		visible: track.visible,
+		sync_lock: isTrackSyncLockEnabled(track),
+		group_id: track.parentTrackId ?? null
+	}));
+}
+
+/** Action kinds from before the command registry; they take `target_id` and `value`. */
+const LEGACY_ACTIONS = new Set([
+	'media.insert',
+	'text.add',
+	'shape.add',
+	'background.add',
+	'marker.add',
+	'captions.import_srt',
+	'caption.set',
+	'effect.add',
+	'effect.set',
+	'effect.remove',
+	'text.set',
+	'text.style',
+	'item.transform',
+	'clip.remove',
+	'clip.ripple_remove',
+	'track.add',
+	'track.rename',
+	'clip.duplicate',
+	'clip.split',
+	'clip.move',
+	'clip.trim_start',
+	'clip.trim_end',
+	'clip.speed',
+	'audio.gain',
+	'audio.fade',
+	'visual.fade',
+	'transition.add'
+]);
+
+export const MAX_VIDEO_BATCH_ACTIONS = 50;
+
+/** `$2.itemIds[0]` or `$title.id`: a value from an earlier action's result in the same batch. */
+const REFERENCE = /^\$(\d+|[A-Za-z_][\w-]*)((?:\.[A-Za-z_]\w*|\[\d+\])*)$/;
+const REF_NAME = /^[A-Za-z_][\w-]{0,40}$/;
+
+function hasReference(value: unknown): boolean {
+	if (typeof value === 'string') return REFERENCE.test(value);
+	if (Array.isArray(value)) return value.some(hasReference);
+	if (value && typeof value === 'object') return Object.values(value).some(hasReference);
+	return false;
+}
+
+function resolveReferences(
+	value: unknown,
+	results: ReadonlyMap<string, Record<string, unknown>>,
+	label: string
+): unknown {
+	if (typeof value === 'string') {
+		const match = REFERENCE.exec(value);
+		if (!match) return value;
+		let current: unknown = results.get(match[1]!);
+		if (current === undefined)
+			invalid(
+				`${label}: ${value} refers to no earlier action; use $<position> (1-based) or a ref name`
+			);
+		for (const [, key, index] of match[2]!.matchAll(/\.([A-Za-z_]\w*)|\[(\d+)\]/g)) {
+			current =
+				current && typeof current === 'object'
+					? (current as Record<string, unknown>)[key ?? Number(index)]
+					: undefined;
+		}
+		if (current === undefined || current === null)
+			invalid(`${label}: ${value} does not resolve to a value`);
+		return current;
+	}
+	if (Array.isArray(value)) return value.map((entry) => resolveReferences(entry, results, label));
+	if (value && typeof value === 'object')
+		return Object.fromEntries(
+			Object.entries(value).map(([key, entry]) => [key, resolveReferences(entry, results, label)])
+		);
+	return value;
+}
+
+const RESULT_ID_LISTS = new Set(['left', 'right', 'created', 'moved', 'removed', 'shifted']);
+
+/** Item and object ids a result names, in order; the result's `id` is the first. */
+function resultIDs(result: Record<string, unknown>): string[] {
+	const ids: string[] = [];
+	for (const [key, value] of Object.entries(result)) {
+		if (typeof value === 'string' && /(^id|Id)$/.test(key)) ids.push(value);
+		else if (
+			Array.isArray(value) &&
+			(RESULT_ID_LISTS.has(key) || /(^ids|Ids)$/.test(key)) &&
+			value.every((entry) => typeof entry === 'string')
+		)
+			ids.push(...(value as string[]));
+	}
+	return [...new Set(ids)];
+}
+
+interface PlannedAction {
+	label: string;
+	action: AgentAction;
+	command?: ReturnType<typeof agentCommand>;
+	/** Arguments parsed before the batch, for commands that prepare analysis. */
+	prepared?: unknown;
+}
+
+function planAction(raw: unknown, index: number, refs: Set<string>): PlannedAction {
+	const label = `actions[${index}]`;
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) invalid(`${label} must be an object`);
+	const action = raw as AgentAction;
+	if (typeof action.kind !== 'string' || !action.kind) invalid(`${label}.kind is required`);
+	if (action.ref !== undefined) {
+		if (typeof action.ref !== 'string' || !REF_NAME.test(action.ref) || refs.has(action.ref))
+			invalid(`${label}.ref must be a unique name of letters, digits, _ or -`);
+		refs.add(action.ref);
+	}
+	if (action.args === undefined && LEGACY_ACTIONS.has(action.kind)) return { label, action };
+	if (action.value !== undefined || action.target_id !== undefined)
+		invalid(`${label}: command ${action.kind} takes args, not value or target_id`);
+	return { label, action, command: agentCommand(action.kind) };
+}
+
+/**
+ * Runs one `video_edit` batch of up to 50 legacy actions or registry
+ * commands, atomically and as one history entry tagged with the request.
+ * Later actions use earlier results through `$<position>.<path>` (1-based)
+ * or `$<ref>.<path>`.
+ */
+async function runVideoBatch(
+	requestID: string,
+	rawActions: unknown
+): Promise<{ changedIDs: string[]; results: Record<string, unknown>[] }> {
+	if (
+		!Array.isArray(rawActions) ||
+		rawActions.length < 1 ||
+		rawActions.length > MAX_VIDEO_BATCH_ACTIONS
+	)
+		invalid(`actions must contain 1 to ${MAX_VIDEO_BATCH_ACTIONS} edits`);
+	const refs = new Set<string>();
+	const planned = rawActions.map((raw, index) => planAction(raw, index, refs));
+	const exclusive = planned.find((step) => step.command && commandIsExclusive(step.command));
+	if (exclusive && planned.length > 1)
+		invalid(`${exclusive.label}: ${exclusive.action.kind} must be the only action of its batch`);
+	for (const step of planned) {
+		if (!step.command?.prepare) continue;
+		if (hasReference(step.action.args))
+			invalid(
+				`${step.label}: ${step.action.kind} prepares analysis before the batch, so its args cannot use $references; send it in a later batch`
+			);
+		step.prepared = parseAgentCommandArgs(step.command, step.action.args, step.label);
+		await step.command.prepare(step.prepared);
+	}
+	const historyTop = commandHistory.undoStack.at(-1);
+	const record = (step: PlannedAction, index: number, result: Record<string, unknown>) => {
+		const entry: Record<string, unknown> = { index, kind: step.action.kind };
+		if (step.action.ref) entry.ref = step.action.ref;
+		const [firstID] = resultIDs(result);
+		if (firstID !== undefined && !('id' in result)) entry.id = firstID;
+		return Object.assign(entry, result);
+	};
+	let results: Record<string, unknown>[];
+	if (exclusive?.command) {
+		const args = parseAgentCommandArgs(exclusive.command, exclusive.action.args, exclusive.label);
+		const result = await runAgentCommandAlone(exclusive.command, args, exclusive.label);
+		commandHistory.tagLatest(historyTop, { agentRequest: requestID });
+		results = [record(exclusive, 0, result)];
+	} else {
+		results = executeAtomic(
+			'EDITOR_AGENT_EDIT',
+			() => {
+				const byKey = new Map<string, Record<string, unknown>>();
+				return planned.map((step, index) => {
+					let result: Record<string, unknown>;
+					if (step.command) {
+						const args =
+							step.prepared ??
+							parseAgentCommandArgs(
+								step.command,
+								resolveReferences(step.action.args, byKey, step.label),
+								step.label
+							);
+						result = runAgentCommandSync(step.command, args, step.label);
+					} else {
+						result = {
+							ids: applyAction({
+								...step.action,
+								target_id: resolveReferences(step.action.target_id, byKey, step.label) as
+									| string
+									| undefined,
+								value: resolveReferences(step.action.value, byKey, step.label) as
+									| Record<string, unknown>
+									| undefined
+							})
+						};
+					}
+					const entry = record(step, index, result);
+					byKey.set(String(index + 1), entry);
+					if (step.action.ref) byKey.set(step.action.ref, entry);
+					return entry;
+				});
+			},
+			{ agentRequest: requestID }
+		);
+	}
+	const changedIDs = [...new Set(results.flatMap((result) => resultIDs(result)))];
+	return { changedIDs, results };
+}
+
+export interface VideoAgentContext {
+	revealItem?: (id: string) => void;
+	importAsset?: ProjectAssetImporter;
+	/** Workspace that receives `workspace_media` exports and cloud projects. */
+	workspaceID?: string;
+	/** Storage of the open project. */
+	storage?: 'local' | 'cloud';
+	/** Opens another project in this tab (navigation). */
+	openProject?: (projectID: string, storage: 'local' | 'cloud') => void;
+}
+
+const storageSchema = z.enum(['local', 'cloud']);
+
+/** Project operations: they work before a project has loaded and may move the tab. */
+async function handleProjectRequest(
+	request: EditorAgentRequest,
+	{ workspaceID, storage: openStorage = 'cloud', openProject }: VideoAgentContext
+): Promise<Record<string, unknown> | null> {
+	const args = request.arguments;
+	switch (request.operation) {
+		case 'project_list': {
+			const storage = storageSchema.catch(openStorage).parse(args.storage);
+			const offset = args.offset === undefined ? 0 : exactInteger(args.offset, 'offset');
+			const limit = args.limit === undefined ? 50 : exactInteger(args.limit, 'limit');
+			if (limit < 1 || limit > 200) invalid('limit must be from 1 to 200');
+			const projects =
+				storage === 'cloud'
+					? workspaceID
+						? (await cloudProjectRepository(workspaceID).listSummaries()).map((project) => ({
+								id: project.id,
+								name: project.name,
+								updated_at: project.updatedAt
+							}))
+						: invalid('Cloud projects need a Workspace')
+					: (await getAllProjects()).map((project) => ({
+							id: project.id,
+							name: project.name,
+							updated_at: new Date(project.updatedAt).toISOString()
+						}));
+			return {
+				storage,
+				project_count: projects.length,
+				offset,
+				has_more: offset + limit < projects.length,
+				projects: projects.slice(offset, offset + limit),
+				open_project_id: editorSession.project?.id ?? null
+			};
+		}
+		case 'project_create': {
+			const parsed = z
+				.object({
+					name: z.string().trim().min(1).max(200),
+					width: z.number().int().optional(),
+					height: z.number().int().optional(),
+					fps: z.union(PROJECT_FPS_OPTIONS.map((fps) => z.literal(fps))).optional(),
+					storage: storageSchema.optional(),
+					open: z.boolean().optional()
+				})
+				.safeParse(args);
+			if (!parsed.success) {
+				const issue = parsed.error.issues[0];
+				invalid(`${issue?.path.join('.') || 'arguments'}: ${issue?.message}`);
+			}
+			const settings = {
+				...DEFAULT_PROJECT_CREATION_SETTINGS,
+				...Object.fromEntries(
+					Object.entries({
+						width: parsed.data.width,
+						height: parsed.data.height,
+						fps: parsed.data.fps
+					}).filter(([, value]) => value !== undefined)
+				)
+			};
+			if (!isValidProjectCreationSettings(settings))
+				invalid('width must be 320 to 7680, height 240 to 4320 and fps one of 24, 25, 30, 50, 60');
+			const storage = parsed.data.storage ?? openStorage;
+			if (storage === 'cloud' && !workspaceID) invalid('Cloud projects need a Workspace');
+			const projectID = await createVideoProject({
+				name: parsed.data.name,
+				settings,
+				storage,
+				workspaceId: workspaceID ?? ''
+			});
+			const result = {
+				status: openProject && parsed.data.open !== false ? 'opening' : 'created',
+				project_id: projectID,
+				storage,
+				...settings
+			};
+			if (result.status === 'opening' && openProject)
+				Object.assign(result, { [AFTER_RESPONSE]: () => openProject(projectID, storage) });
+			return result;
+		}
+		case 'project_open': {
+			const projectID = exactString(args.project_id, 'project_id');
+			const storage = storageSchema.catch(openStorage).parse(args.storage);
+			if (editorSession.project?.id === projectID && !editorSession.loading)
+				return { status: 'open', project_id: projectID, storage };
+			if (!openProject)
+				throw new EditorAgentOperationError('unsupported', 'This editor cannot open projects');
+			return {
+				status: 'opening',
+				project_id: projectID,
+				storage,
+				next: 'Poll editor_context with the same session_id until project_id matches; requests sent meanwhile wait in the queue.',
+				[AFTER_RESPONSE]: () => openProject(projectID, storage)
+			};
+		}
+		default:
+			return null;
+	}
+}
+
 export async function handleVideoAgentRequest(
 	request: EditorAgentRequest,
-	revealItem?: (id: string) => void,
-	importAsset?: ProjectAssetImporter
+	context: VideoAgentContext = {}
 ): Promise<Record<string, unknown>> {
+	const { revealItem, importAsset, workspaceID } = context;
+	const projectResult = await handleProjectRequest(request, context);
+	if (projectResult) return projectResult;
 	if (!editorSession.project || editorSession.loading)
 		throw new EditorAgentOperationError('editor_unavailable', 'Video project is still loading');
-	const startingDocument = authoredDocument();
-	const startingJSON = JSON.stringify(startingDocument);
-	const revision = await editorAuthoredRevision(startingDocument);
+	const revision = await videoAgentRevision();
+	/** Whether the authored document changed since the request started (cheap: cached digests). */
+	const changedSinceStart = async () => (await videoAgentRevision()) !== revision;
 	switch (request.operation) {
 		case 'editor_context':
 			return {
 				project_id: editorSession.project.id,
+				project_name: editorSession.project.name,
+				storage: context.storage ?? null,
 				editor_kind: 'video',
 				revision,
 				active_sequence_id: sequenceStore.activeSequenceId ?? 'root',
+				canvas: { width: sequenceStore.activeWidth, height: sequenceStore.activeHeight },
+				sequences: videoSequenceSummaries(),
+				in_frame: timelineStore.inPoint,
+				out_frame: timelineStore.outPoint,
+				duration_frames: sequenceStore.activeDurationInFrames,
 				playhead_frame: timelineStore.currentFrame,
 				fps: timelineStore.fps,
 				save_state: editorSession.saving
@@ -967,23 +1494,20 @@ export async function handleVideoAgentRequest(
 			};
 		case 'editor_history_inspect': {
 			const change = currentAgentChange();
+			const state = agentHistoryState(change);
 			return {
 				project_id: editorSession.project.id,
 				revision,
-				can_undo_agent_change: Boolean(
-					change &&
-					!change.undone &&
-					change.after === revision &&
-					commandHistory.getLastCommandType() === change.commandType
-				),
-				can_redo_agent_change: Boolean(
-					change &&
-					change.undone &&
-					change.before === revision &&
-					commandHistory.redoStack.at(-1)?.command.type === change.commandType
-				),
+				can_undo_agent_change: state.canUndo,
+				can_redo_agent_change: state.canRedo,
 				latest_agent_change: change
-					? { before_revision: change.before, after_revision: change.after, undone: change.undone }
+					? {
+							request_id: change.requestID,
+							before_revision: change.before,
+							after_revision: change.after,
+							undone: state.undone,
+							in_history: state.inHistory
+						}
 					: null
 			};
 		}
@@ -1060,7 +1584,10 @@ export async function handleVideoAgentRequest(
 						);
 						Object.assign(item, patch);
 						if (item.textSpans)
-							item.textSpans = item.textSpans.map((span) => ({ ...span, ...patch }));
+							item.textSpans = item.textSpans.map((span) => ({
+								...span,
+								...patch
+							}));
 					}
 				}
 			}
@@ -1069,7 +1596,7 @@ export async function handleVideoAgentRequest(
 				height,
 				burnSubtitles: true
 			});
-			if (JSON.stringify(authoredDocument()) !== startingJSON)
+			if (await changedSinceStart())
 				throw new EditorAgentOperationError(
 					'stale_revision',
 					'Sequence changed while rendering the preview'
@@ -1122,7 +1649,7 @@ export async function handleVideoAgentRequest(
 					throw new EditorAgentOperationError('no_audio', 'The requested range has no audible mix');
 				throw error;
 			}
-			if (JSON.stringify(authoredDocument()) !== startingJSON)
+			if (await changedSinceStart())
 				throw new EditorAgentOperationError(
 					'stale_revision',
 					'Sequence changed while rendering audio'
@@ -1138,12 +1665,10 @@ export async function handleVideoAgentRequest(
 				...(await encodeEditorAudioPreview(blob))
 			};
 		}
-		case 'export_start': {
+		case 'export_preflight': {
 			const args = request.arguments;
 			if (args.project_id !== editorSession.project.id || args.expected_revision !== revision)
 				throw new EditorAgentOperationError('stale_revision', 'Export target or revision changed');
-			if (args.format !== 'mp4' && args.format !== 'webm')
-				invalid('Video export format must be mp4 or webm');
 			const activeID = sequenceStore.activeSequenceId;
 			const exportable = createExportableSequences(
 				$state.snapshot(editorSession.project),
@@ -1152,30 +1677,102 @@ export async function handleVideoAgentRequest(
 			).find((entry) => entry.id === activeID);
 			if (!exportable)
 				throw new EditorAgentOperationError('render_unavailable', 'Active sequence is unavailable');
-			if (JSON.stringify(authoredDocument()) !== startingJSON)
+			const { settings } = parseAgentExportOptions(
+				args,
+				exportable.project,
+				exportable.durationInFrames
+			);
+			const result = await preflightExport(exportable.project, settings, {
+				media: mediaPool.mediaList,
+				mediaStatuses: Object.fromEntries(
+					mediaPool.order.map((id) => [id, mediaPool.entry(id)?.status])
+				),
+				hasRenderableBackground: exportable.hasRenderableBackground
+			});
+			return {
+				project_id: editorSession.project.id,
+				sequence_id: activeID ?? 'root',
+				revision,
+				start_frame: settings.range.startFrame,
+				end_frame: settings.range.endFrame,
+				...agentPreflightRecord(result)
+			};
+		}
+		case 'export_start': {
+			const args = request.arguments;
+			if (args.project_id !== editorSession.project.id || args.expected_revision !== revision)
+				throw new EditorAgentOperationError('stale_revision', 'Export target or revision changed');
+			const destination = args.destination ?? 'workspace_media';
+			if (destination !== 'workspace_media' && destination !== 'project')
+				invalid('destination must be workspace_media or project');
+			if (destination === 'workspace_media' && !workspaceID)
+				throw new EditorAgentOperationError(
+					'editor_unavailable',
+					'The editor has no Workspace to receive the export'
+				);
+			const activeID = sequenceStore.activeSequenceId;
+			const exportable = createExportableSequences(
+				$state.snapshot(editorSession.project),
+				captureSnapshot(),
+				activeID
+			).find((entry) => entry.id === activeID);
+			if (!exportable)
+				throw new EditorAgentOperationError('render_unavailable', 'Active sequence is unavailable');
+			if (await changedSinceStart())
 				throw new EditorAgentOperationError(
 					'stale_revision',
 					'Sequence changed while preparing export'
 				);
 			const projectID = editorSession.project.id;
-			const format = args.format;
+			const { settings } = parseAgentExportOptions(
+				args,
+				exportable.project,
+				exportable.durationInFrames
+			);
 			return {
 				...startEditorExport(projectID, revision, async (signal, progress) => {
 					const artifact = await renderVideoExport(exportable.project, {
-						format,
-						quality: 'standard',
-						subtitleMode: 'burn',
+						format: settings.format,
+						codec: settings.codec,
+						quality: settings.quality,
+						width: settings.width,
+						height: settings.height,
+						subtitleMode: settings.subtitleMode,
+						range: settings.range,
 						signal,
 						onProgress: (value) => progress(value.progress, value.phase)
 					});
-					return {
+					const result = {
 						project_id: projectID,
 						sequence_id: activeID ?? 'root',
 						revision,
+						destination,
 						file_name: artifact.fileName,
 						saved_path: artifact.relPath,
 						file_size: artifact.blob.size,
-						storage: 'video_project_exports'
+						storage: 'video_project_exports',
+						render_path: artifact.renderPath,
+						fallback_reason: artifact.fallbackReason ?? null,
+						reencoded_seconds: artifact.reencodedSeconds,
+						warnings: artifact.threadFallbackReason
+							? [
+									`The export worker was unavailable; rendered on the page (${artifact.threadFallbackReason})`
+								]
+							: []
+					};
+					if (destination === 'project') return result;
+					progress(0.95, 'uploading');
+					// Same upload as the editor's Send to OpenPost action.
+					const uploaded = await sendToOpenPost({
+						workspaceId: workspaceID!,
+						blob: artifact.blob,
+						fileName: artifact.fileName,
+						signal
+					});
+					return {
+						...result,
+						storage: 'workspace_media',
+						media_id: uploaded.mediaId
 					};
 				})
 			};
@@ -1208,37 +1805,22 @@ export async function handleVideoAgentRequest(
 					'wrong_project',
 					'Project changed while request was in flight'
 				);
-			if (
-				args.expected_revision !== revision ||
-				JSON.stringify(authoredDocument()) !== startingJSON
-			)
+			if (args.expected_revision !== revision)
 				throw new EditorAgentOperationError(
 					'stale_revision',
 					'Project changed before history operation'
 				);
 			const change = currentAgentChange();
+			const state = agentHistoryState(change);
 			const undo = request.operation === 'editor_history_undo';
-			if (
-				!change ||
-				(undo &&
-					(change.undone ||
-						change.after !== revision ||
-						commandHistory.getLastCommandType() !== change.commandType)) ||
-				(!undo &&
-					(!change.undone ||
-						change.before !== revision ||
-						commandHistory.redoStack.at(-1)?.command.type !== change.commandType))
-			)
+			if (!change || (undo ? !state.canUndo : !state.canRedo))
 				throw new EditorAgentOperationError(
 					'history_conflict',
 					'A later change prevents this agent history operation'
 				);
 			if (undo) commandHistory.undo();
 			else commandHistory.redo();
-			change.undone = undo;
 			const nextRevision = await videoAgentRevision();
-			if (undo) change.before = nextRevision;
-			else change.after = nextRevision;
 			editorSession.scheduleAutosave();
 			return {
 				status: undo ? 'undone' : 'redone',
@@ -1274,16 +1856,9 @@ export async function handleVideoAgentRequest(
 				revision,
 				sequence_id: sequenceStore.activeSequenceId ?? 'root',
 				fps: timelineStore.fps,
-				tracks: timelineStore.tracks.map((track) => ({
-					id: track.id,
-					name: track.name,
-					kind: track.kind,
-					order: track.order,
-					locked: isTrackEffectivelyLocked(track.id, timelineStore.tracks),
-					muted: track.muted,
-					visible: track.visible,
-					is_group: track.isGroup
-				})),
+				stacking:
+					'tracks are listed top to bottom: an item on a video track draws over items on every video track below it; V1 is the bottom video track and A1 the first audio track; targeted tracks receive media.insert and paste without a track_id',
+				tracks: stackedTracks(),
 				items: selected.slice(offset, offset + limit).map((entry) =>
 					itemID
 						? $state.snapshot(entry)
@@ -1311,6 +1886,43 @@ export async function handleVideoAgentRequest(
 				transition_count: transitionsStore.list.length,
 				markers: $state.snapshot(timelineStore.markers.slice(0, 100)),
 				marker_count: timelineStore.markers.length
+			};
+		}
+		case 'item_inspect': {
+			const itemID = exactString(request.arguments.item_id, 'item_id');
+			const frame =
+				request.arguments.frame === undefined
+					? undefined
+					: exactInteger(request.arguments.frame, 'frame');
+			return { project_id: editorSession.project.id, revision, ...inspectVideoItem(itemID, frame) };
+		}
+		case 'transcript_inspect': {
+			const args = request.arguments;
+			const offset = args.offset === undefined ? 0 : exactInteger(args.offset, 'offset');
+			const limit = args.limit === undefined ? 200 : exactInteger(args.limit, 'limit');
+			if (limit < 1 || limit > 500) invalid('limit must be from 1 to 500');
+			return {
+				project_id: editorSession.project.id,
+				revision,
+				...(await inspectVideoTranscript({
+					itemId: args.item_id === undefined ? undefined : exactString(args.item_id, 'item_id'),
+					offset,
+					limit
+				}))
+			};
+		}
+		case 'editor_commands': {
+			const args = request.arguments;
+			const entries = agentCommandEntries(typeof args.query === 'string' ? args.query : '');
+			const offset = args.offset === undefined ? 0 : exactInteger(args.offset, 'offset');
+			const limit = args.limit === undefined ? 20 : exactInteger(args.limit, 'limit');
+			if (limit < 1 || limit > 100) invalid('limit must be from 1 to 100');
+			return {
+				revision,
+				command_count: entries.length,
+				offset,
+				has_more: offset + limit < entries.length,
+				commands: entries.slice(offset, offset + limit)
 			};
 		}
 		case 'style_capture':
@@ -1343,29 +1955,36 @@ export async function handleVideoAgentRequest(
 		case 'library_search':
 		case 'library_inspect': {
 			const args = request.arguments;
-			const query = String(args.query ?? '')
+			const words = String(args.query ?? '')
 				.toLocaleLowerCase()
-				.trim();
+				.split(/\s+/)
+				.filter(Boolean);
 			const entries = videoAgentLibrary()
-				.filter((entry) =>
-					request.operation === 'library_inspect'
-						? entry.id === args.entry_id
-						: (!args.favorites_only || entry.favorite) &&
-							`${entry.name} ${entry.collection} ${entry.recipe.kind}`
-								.toLocaleLowerCase()
-								.includes(query)
-				)
+				.filter((entry) => {
+					if (request.operation === 'library_inspect') return entry.id === args.entry_id;
+					if (args.kind !== undefined && entry.recipe.kind !== args.kind) return false;
+					const text =
+						`${entry.name} ${entry.collection} ${entry.recipe.kind} ${entry.id}`.toLocaleLowerCase();
+					return (
+						(!args.favorites_only || entry.favorite) && words.every((word) => text.includes(word))
+					);
+				})
 				.toSorted((a, b) => Number(b.favorite) - Number(a.favorite));
 			if (request.operation === 'library_inspect' && !entries.length)
 				invalid('Library entry is unavailable on this device');
+			const offset = args.offset === undefined ? 0 : exactInteger(args.offset, 'offset');
+			const limit = args.limit === undefined ? 30 : exactInteger(args.limit, 'limit');
+			if (limit < 1 || limit > 100) invalid('limit must be from 1 to 100');
 			return {
 				revision,
+				entry_count: entries.length,
+				offset,
 				entries: await Promise.all(
 					entries
-						.slice(0, 30)
+						.slice(offset, offset + limit)
 						.map((entry) => videoLibraryRecord(entry, request.operation === 'library_inspect'))
 				),
-				truncated: entries.length > 30
+				has_more: offset + limit < entries.length
 			};
 		}
 		case 'library_save': {
@@ -1373,7 +1992,7 @@ export async function handleVideoAgentRequest(
 			if (
 				args.project_id !== editorSession.project.id ||
 				args.expected_revision !== revision ||
-				JSON.stringify(authoredDocument()) !== startingJSON
+				(await changedSinceStart())
 			)
 				throw new EditorAgentOperationError(
 					'stale_revision',
@@ -1382,7 +2001,7 @@ export async function handleVideoAgentRequest(
 			const ids = (args.target_ids ?? []) as string[];
 			if (!ids.length) invalid('Choose exact items to save');
 			const recipe = await captureLibrarySelection(ids);
-			if (JSON.stringify(authoredDocument()) !== startingJSON)
+			if (await changedSinceStart())
 				throw new EditorAgentOperationError(
 					'stale_revision',
 					'Project changed while capturing the selection'
@@ -1413,7 +2032,7 @@ export async function handleVideoAgentRequest(
 			if (
 				args.project_id !== editorSession.project.id ||
 				args.expected_revision !== revision ||
-				JSON.stringify(authoredDocument()) !== startingJSON
+				(await changedSinceStart())
 			)
 				throw new EditorAgentOperationError(
 					'stale_revision',
@@ -1430,7 +2049,9 @@ export async function handleVideoAgentRequest(
 			const slots = entry.slots ?? [];
 			if (Object.keys(fills).some((name) => !slots.some((slot) => slot.name === name)))
 				invalid('Unknown template slot');
-			const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+			const segmenter = new Intl.Segmenter(undefined, {
+				granularity: 'grapheme'
+			});
 			for (const slot of slots) {
 				const text = fills[slot.name];
 				if (!text?.trim() || Array.from(segmenter.segment(text)).length > slot.max_characters)
@@ -1442,8 +2063,9 @@ export async function handleVideoAgentRequest(
 					(item) => item.id === slot.target_id
 				);
 				if (!target) invalid('Template slot target is missing');
-				target.text = text;
-				target.textSpans = undefined;
+				const content = textContentPatch(target, text);
+				target.text = content.text;
+				target.textSpans = content.textSpans;
 			}
 			const ids = (args.target_ids ?? []) as string[];
 			for (const id of ids) item(id);
@@ -1469,6 +2091,7 @@ export async function handleVideoAgentRequest(
 					);
 				for (const id of ids) item(id);
 			};
+			const historyTop = commandHistory.undoStack.at(-1);
 			let changedIDs: string[];
 			if (entry.recipe.kind === 'transition') {
 				if (ids.length !== 2) invalid('Choose exactly two adjacent video items');
@@ -1501,14 +2124,8 @@ export async function handleVideoAgentRequest(
 			const nextRevision = await videoAgentRevision();
 			if (nextRevision !== revision) {
 				editorSession.scheduleAutosave();
-				latestAgentChange = {
-					projectID: projectId,
-					sequenceID: sequenceId ?? 'root',
-					before: revision,
-					after: nextRevision,
-					undone: false,
-					commandType: commandHistory.getLastCommandType()
-				};
+				commandHistory.tagLatest(historyTop, { agentRequest: request.id });
+				recordAgentChange(request.id, revision, nextRevision);
 			}
 			return {
 				status: nextRevision === revision ? 'no_change' : 'committed',
@@ -1532,38 +2149,23 @@ export async function handleVideoAgentRequest(
 					'stale_revision',
 					`Expected ${args.expected_revision}, current revision is ${revision}`
 				);
-			if (JSON.stringify(authoredDocument()) !== startingJSON)
-				throw new EditorAgentOperationError(
-					'stale_revision',
-					'The project changed while checking the revision'
-				);
-			if (!Array.isArray(args.actions) || args.actions.length < 1 || args.actions.length > 10)
-				invalid('actions must contain 1 to 10 edits');
-			const changedIDs = executeAtomic('EDITOR_AGENT_EDIT', () => {
-				const ids: string[] = [];
-				for (const raw of args.actions as AgentAction[]) ids.push(...applyAction(raw));
-				return ids;
-			});
+			const receipt = await runVideoBatch(request.id, args.actions);
 			const nextRevision = await videoAgentRevision();
-			if (nextRevision !== revision) editorSession.scheduleAutosave();
-			if (nextRevision !== revision)
-				latestAgentChange = {
-					projectID: editorSession.project.id,
-					sequenceID: sequenceStore.activeSequenceId ?? 'root',
-					before: revision,
-					after: nextRevision,
-					undone: false,
-					commandType: commandHistory.getLastCommandType()
-				};
+			if (nextRevision !== revision) {
+				editorSession.scheduleAutosave();
+				recordAgentChange(request.id, revision, nextRevision);
+			}
 			return {
 				status: nextRevision === revision ? 'no_change' : 'committed',
 				project_id: editorSession.project.id,
+				sequence_id: sequenceStore.activeSequenceId ?? 'root',
 				before_revision: revision,
 				after_revision: nextRevision,
-				changed_ids: [...new Set(changedIDs)],
+				changed_ids: receipt.changedIDs,
+				results: receipt.results,
 				preview_state: 'pending',
 				persistence_state: 'pending',
-				undo_available: nextRevision !== revision && commandHistory.canUndo
+				undo_available: agentHistoryState(currentAgentChange()).canUndo
 			};
 		}
 		case 'media_search': {
@@ -1694,7 +2296,7 @@ export async function handleVideoAgentRequest(
 			const seconds = request.arguments.time_seconds;
 			if (typeof seconds !== 'number') invalid('time_seconds must be a number');
 			const result = await renderSourceFrame(mediaID, seconds, revision);
-			if (JSON.stringify(authoredDocument()) !== startingJSON)
+			if (await changedSinceStart())
 				throw new EditorAgentOperationError(
 					'stale_revision',
 					'Sequence changed while decoding source frame'
@@ -1711,7 +2313,7 @@ export async function handleVideoAgentRequest(
 			const end = args.end_seconds === undefined ? media.duration : Number(args.end_seconds);
 			const samples = args.samples === undefined ? 6 : Number(args.samples);
 			const result = await renderSourceStoryboard(mediaID, start, end, samples, revision);
-			if (JSON.stringify(authoredDocument()) !== startingJSON)
+			if (await changedSinceStart())
 				throw new EditorAgentOperationError(
 					'stale_revision',
 					'Sequence changed while decoding storyboard'
@@ -1736,7 +2338,11 @@ export async function handleVideoAgentRequest(
 				);
 			const existing = await currentSceneAnalysis(mediaID);
 			if (existing?.captionModel && existing.scenes.every((scene) => scene.text.trim()))
-				return { media_id: mediaID, status: 'completed', ...sceneSummary(existing) };
+				return {
+					media_id: mediaID,
+					status: 'completed',
+					...sceneSummary(existing)
+				};
 			if (!sceneBrowser.progress(mediaID)) {
 				const key = sceneJobKey(mediaID);
 				cancelledSceneJobs.delete(key);
@@ -1786,7 +2392,10 @@ export async function handleVideoAgentRequest(
 				cancelledSceneJobs.add(sceneJobKey(mediaID));
 				sceneBrowser.cancel(mediaID);
 			}
-			return { media_id: mediaID, status: running ? 'cancel_requested' : 'no_change' };
+			return {
+				media_id: mediaID,
+				status: running ? 'cancel_requested' : 'no_change'
+			};
 		}
 		case 'scene_inspect': {
 			const mediaID = exactString(request.arguments.media_id, 'media_id');
@@ -1799,7 +2408,12 @@ export async function handleVideoAgentRequest(
 			if (limit < 1 || limit > 100) invalid('limit must be from 1 to 100');
 			const analysis = await currentSceneAnalysis(mediaID);
 			if (!analysis)
-				return { media_id: mediaID, status: 'unavailable', scenes: [], coverage: 'not_analyzed' };
+				return {
+					media_id: mediaID,
+					status: 'unavailable',
+					scenes: [],
+					coverage: 'not_analyzed'
+				};
 			return {
 				media_id: mediaID,
 				status: 'available',

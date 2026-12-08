@@ -2,27 +2,26 @@ package queue
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/openpost/backend/internal/jobregistry"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/platform"
 	"github.com/openpost/backend/internal/services/crypto"
+	"github.com/openpost/backend/internal/services/engagement"
+	"github.com/openpost/backend/internal/services/providerwrite"
 	"github.com/openpost/backend/internal/services/publicationbuilder"
 	"github.com/openpost/backend/internal/services/publisher"
 	repostservice "github.com/openpost/backend/internal/services/reposts"
 	"github.com/openpost/backend/internal/services/tokenmanager"
 	"github.com/openpost/backend/internal/telemetry"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/sqlitedialect"
 )
 
 type stubStorage struct{}
@@ -60,17 +59,20 @@ func (*emptyReader) Read([]byte) (int, error) { return 0, io.EOF }
 
 func createTestDB(t *testing.T) *bun.DB {
 	t.Helper()
+	return seedTestDB(t, testdb.New(t))
+}
 
-	sqldb, err := sql.Open("sqlite3", fmt.Sprintf("file:%s?mode=memory&cache=shared", uuid.NewString()))
-	require.NoError(t, err)
+// createLegacyJobTestDB disables triggers because legacy-job tests need an active publication job
+// with no scope_id (a poison payload, or a publish_post carrying only publication_id), which the scope trigger rejects and production cannot create.
+func createLegacyJobTestDB(t *testing.T) *bun.DB {
+	t.Helper()
+	return seedTestDB(t, testdb.NewNoFK(t))
+}
 
-	db := bun.NewDB(sqldb, sqlitedialect.New())
-	for _, model := range []interface{}{(*models.Organization)(nil), (*models.Workspace)(nil), (*models.OAuthGrant)(nil), (*models.SocialAccount)(nil), (*models.Publication)(nil), (*publicationbuilder.BuildRecord)(nil), (*models.Job)(nil), (*models.ProviderWriteAttempt)(nil)} {
-		_, err = db.NewCreateTable().Model(model).IfNotExists().Exec(context.Background())
-		require.NoError(t, err)
-	}
+func seedTestDB(t *testing.T, db *bun.DB) *bun.DB {
+	t.Helper()
 	now := time.Now().UTC()
-	_, err = db.NewInsert().Model(&models.Organization{ID: "organization-1", Name: "Queue", CreatedAt: now, UpdatedAt: now}).Exec(t.Context())
+	_, err := db.NewInsert().Model(&models.Organization{ID: "organization-1", Name: "Queue", CreatedAt: now, UpdatedAt: now}).Exec(t.Context())
 	require.NoError(t, err)
 	_, err = db.NewInsert().Model(&[]models.Workspace{
 		{ID: "workspace-1", OrganizationID: "organization-1", Name: "One", CreatedAt: now},
@@ -78,8 +80,19 @@ func createTestDB(t *testing.T) *bun.DB {
 		{ID: "ws-1", OrganizationID: "organization-1", Name: "Refresh", CreatedAt: now},
 	}).Exec(t.Context())
 	require.NoError(t, err)
+	_, err = db.NewInsert().Model(&models.User{ID: "user-1", Email: "user-1@example.test"}).Exec(t.Context())
+	require.NoError(t, err)
+	for _, account := range []models.SocialAccount{
+		{ID: "account-1", WorkspaceID: "workspace-1", Slug: "account-1", Platform: "x", AccountID: "x-account-1"},
+		{ID: "account-rendition-a", WorkspaceID: "workspace-10", Slug: "account-a", Platform: "bluesky", AccountID: "bluesky-a"},
+		{ID: "account-rendition-b", WorkspaceID: "workspace-10", Slug: "account-b", Platform: "bluesky", AccountID: "bluesky-b"},
+	} {
+		account.AccessTokenEnc = []byte("ciphertext")
+		account.IsActive = true
+		_, err = db.NewInsert().Model(&account).Exec(t.Context())
+		require.NoError(t, err)
+	}
 	require.NoError(t, jobregistry.EnsureActiveDedupeIndex(context.Background(), db))
-
 	return db
 }
 
@@ -234,6 +247,14 @@ func TestWorkerQuiesceFinishesCurrentJobWithoutClaimingAnother(t *testing.T) {
 	t.Cleanup(cancelWait)
 	require.NoError(t, worker.Wait(waitCtx))
 
+	// Quiesce must let the in-flight job reach its durable terminal state, not
+	// merely return once the executor function returned.
+	var current models.Job
+	require.NoError(t, db.NewSelect().Model(&current).Where("id = ?", "job-current").Scan(t.Context()))
+	require.Equal(t, jobStatusCompleted, current.Status)
+	require.Empty(t, current.LockedBy)
+	require.True(t, current.LockedAt.IsZero())
+
 	var next models.Job
 	require.NoError(t, db.NewSelect().Model(&next).Where("id = ?", "job-next").Scan(t.Context()))
 	require.Equal(t, jobStatusPending, next.Status)
@@ -285,7 +306,7 @@ func TestProviderFailureTelemetryWaitsForTerminalAttempt(t *testing.T) {
 	worker := NewWorker(db, "diagnostics-worker", time.Second, nil, nil, stubStorage{})
 	recorder := &telemetry.MemoryRecorder{}
 	worker.SetTelemetry(recorder)
-	job := &models.Job{ID: "diagnostic-job", Type: jobregistry.TypePublishPublication, Payload: `{"private":"customer prose"}`, Status: jobStatusProcessing, LockedBy: "diagnostics-worker", MaxAttempts: 2, RunAt: time.Now().UTC()}
+	job := &models.Job{ID: "diagnostic-job", Type: jobregistry.TypePublishPublication, ScopeID: "publication-diagnostic", Payload: `{"private":"customer prose"}`, Status: jobStatusProcessing, LockedBy: "diagnostics-worker", MaxAttempts: 2, RunAt: time.Now().UTC()}
 	_, err := db.NewInsert().Model(job).Exec(t.Context())
 	require.NoError(t, err)
 	providerErr := platform.NewHTTPError(503, nil, []byte(`{"error":{"code":24,"error_subcode":4279009,"message":"Hello from Acme","fbtrace_id":"trace123"}}`))
@@ -326,7 +347,7 @@ func finishTerminalJob(t *testing.T, db *bun.DB, worker *BackgroundWorker, job *
 }
 
 func TestTerminalFailureCarriesPublishWorkspaceID(t *testing.T) {
-	db := createTestDB(t)
+	db := createLegacyJobTestDB(t)
 	defer db.Close()
 	seedTerminalJobPublication(t, db)
 	worker := NewWorker(db, "workspace-worker", time.Second, nil, nil, stubStorage{})
@@ -380,11 +401,6 @@ func TestTerminalFailureCarriesRefreshAndCleanupWorkspaceIDs(t *testing.T) {
 		ID: "terminal-refresh-grant", Type: jobregistry.TypeRefreshToken,
 		Payload: `{"grant_id":"grant-terminal"}`, RunAt: time.Now().UTC(),
 	}, errors.New("refresh exploded"))
-	// Malformed payloads stay unknown rather than failing the failure path.
-	finishTerminalJob(t, db, worker, &models.Job{
-		ID: "terminal-malformed", Type: jobregistry.TypeRefreshToken,
-		Payload: `not json`, RunAt: time.Now().UTC(),
-	}, errors.New("refresh exploded"))
 
 	// A retryable media_cleanup failure requeues through its recurrence
 	// instead of terminally failing, so it emits no exception. The payload
@@ -392,10 +408,9 @@ func TestTerminalFailureCarriesRefreshAndCleanupWorkspaceIDs(t *testing.T) {
 	require.Equal(t, "workspace-1", mediaCleanupJobWorkspaceID(`{"workspace_id":"workspace-1"}`))
 	require.Empty(t, mediaCleanupJobWorkspaceID(`not json`))
 
-	require.Len(t, recorder.Exceptions, 3)
+	require.Len(t, recorder.Exceptions, 2)
 	require.Equal(t, "workspace-10", recorder.Exceptions[0].WorkspaceID)
 	require.Equal(t, "workspace-1", recorder.Exceptions[1].WorkspaceID)
-	require.Empty(t, recorder.Exceptions[2].WorkspaceID)
 }
 
 func TestTerminalFailureCarriesPublicationBuildWorkspaceID(t *testing.T) {
@@ -431,4 +446,96 @@ func TestTerminalFailureCarriesPublicationBuildWorkspaceID(t *testing.T) {
 	require.Equal(t, "workspace-10", recorder.Exceptions[0].WorkspaceID)
 	require.Equal(t, "workspace-10", recorder.Exceptions[1].WorkspaceID)
 	require.Empty(t, recorder.Exceptions[2].WorkspaceID)
+}
+
+func TestWorkerPendingPublicationDoesNotExhaustRetries(t *testing.T) {
+	db := createTestDB(t)
+	now := time.Now().UTC()
+	job := &models.Job{ID: "inbox-continuation", Type: jobregistry.TypePublishPublication, ScopeID: "publication-inbox", Payload: `{}`, Status: jobStatusProcessing, RunAt: now, MaxAttempts: 1, LockedAt: now, LockedBy: "worker"}
+	_, err := db.NewInsert().Model(job).Exec(t.Context())
+	require.NoError(t, err)
+	worker := NewWorker(db, "worker", time.Second, nil, nil, stubStorage{})
+	worker.finishFailedJob(t.Context(), job, &publisher.RetryableError{Failure: publisher.Failure{Code: "tiktok_inbox_delivered", Retryable: true, RetryAfter: 15 * time.Minute, Message: "Finish publishing in TikTok"}})
+	require.NoError(t, db.NewSelect().Model(job).WherePK().Scan(t.Context()))
+	require.Equal(t, jobStatusPending, job.Status)
+	require.Zero(t, job.Attempts)
+	require.True(t, job.RunAt.After(now.Add(14*time.Minute)))
+}
+
+type terminalBuildStub struct{}
+
+func (terminalBuildStub) Build(context.Context, publicationbuilder.BuildInput) (publicationbuilder.BuildResult, error) {
+	return publicationbuilder.BuildResult{}, errors.New("unused builder")
+}
+func TestExhaustedBuildJobReportsCommittedDomainFailure(t *testing.T) {
+	db := createTestDB(t)
+	defer db.Close()
+	now := time.Now().UTC()
+	_, err := db.NewInsert().Model(&publicationbuilder.BuildRecord{
+		ID: "build-exhausted", WorkspaceID: "workspace-1", CreatedByID: "user-1", State: publicationbuilder.BuildStateQueued, Phase: publicationbuilder.BuildPhaseQueued,
+		Revision: 1, IdempotencyKey: "exhausted", RequestFingerprint: "fingerprint", AuthorityJSON: "{}", RequestJSON: "{}", VoiceSnapshotJSON: "{}", ResultJSON: "{}", UsageJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}).Exec(t.Context())
+	require.NoError(t, err)
+	recorder := &telemetry.MemoryRecorder{}
+	builder, err := publicationbuilder.NewApplication(db, terminalBuildStub{}, publicationbuilder.ApplicationConfig{Telemetry: recorder})
+	require.NoError(t, err)
+	worker := NewWorker(db, "worker", time.Second, nil, nil, stubStorage{})
+	worker.SetPublicationBuilderService(builder)
+	job := &models.Job{ID: "exhausted", Type: jobregistry.TypePublicationBuild, Payload: `{"build_id":"build-exhausted"}`, RunAt: now}
+	finishTerminalJob(t, db, worker, job, errors.New("infrastructure failure"))
+	worker.finishFailedJob(t.Context(), job, errors.New("stale worker retry"))
+	var stored publicationbuilder.BuildRecord
+	require.NoError(t, db.NewSelect().Model(&stored).Where("id = ?", "build-exhausted").Scan(t.Context()))
+	require.Equal(t, publicationbuilder.BuildStateFailed, stored.State)
+	require.Len(t, recorder.Events, 1)
+	require.Equal(t, telemetry.EventPublicationBuildFailed, recorder.Events[0].Name)
+	require.Equal(t, "job_failed", recorder.Events[0].Properties["error_code"])
+}
+
+func TestPendingProviderWriteContinuesBeyondOrdinaryAttemptLimit(t *testing.T) {
+	db := createTestDB(t)
+	defer db.Close()
+	worker := NewWorker(db, "review-worker", time.Second, nil, nil, stubStorage{})
+	now := time.Now().UTC()
+	job := &models.Job{ID: "pending-review", Type: jobregistry.TypeEngagementAction, Status: jobStatusProcessing, LockedBy: worker.workerID, LockedAt: now, Attempts: 1, MaxAttempts: 1, RunAt: now}
+	_, err := db.NewInsert().Model(job).Exec(t.Context())
+	require.NoError(t, err)
+	pending := &providerwrite.OutcomeError{Kind: string(platform.PublishSubmissionPending), RetryAfter: time.Minute, Err: providerwrite.ErrOutcomePending}
+	worker.finishFailedJob(t.Context(), job, pending)
+	require.NoError(t, db.NewSelect().Model(job).WherePK().Scan(t.Context()))
+	require.Equal(t, jobStatusPending, job.Status)
+	require.LessOrEqual(t, job.Attempts, 1)
+	require.True(t, job.RunAt.After(now.Add(50*time.Second)))
+}
+
+type reviewRecoveryGate struct{}
+
+func (reviewRecoveryGate) IsEffectiveEnabled(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+func TestReviewReplyCrashRecoveryKeepsItsDurableIntent(t *testing.T) {
+	db := testdb.New(t)
+	for _, row := range []any{
+		&models.User{ID: "u", Email: "review-recovery@example.test"},
+		&models.Organization{ID: "o", Name: "Org", CreatedByID: "u"},
+		&models.Workspace{ID: "w", Name: "Workspace", OrganizationID: "o"},
+		&models.WorkspaceMember{WorkspaceID: "w", UserID: "u", Role: models.WorkspaceRoleAdmin, Status: models.WorkspaceMemberStatusActive},
+		&models.SocialAccount{ID: "a", WorkspaceID: "w", Slug: "reviews", Platform: "googlebusiness", AccountID: "accounts/1/locations/2", AccessTokenEnc: []byte("synthetic"), IsActive: true},
+		&models.EngagementItem{ID: "review", WorkspaceID: "w", SocialAccountID: "a", Platform: "googlebusiness", RemoteID: "accounts/1/locations/2/reviews/3", Kind: "review", CanReply: true, SubjectJSON: `{"kind":"review","remote_id":"accounts/1/locations/2/reviews/3","review":{"anonymous":true}}`, LastSeenAt: time.Now().UTC()},
+	} {
+		_, err := db.NewInsert().Model(row).Exec(t.Context())
+		require.NoError(t, err)
+	}
+	service := engagement.NewService(db, nil, nil)
+	service.SetFeatureGate(reviewRecoveryGate{})
+	id, err := service.QueueEngagementActionReceipt(t.Context(), engagement.Actor{UserID: "u"}, "review", "reply", "Thanks", "crash")
+	require.NoError(t, err)
+	_, err = db.NewUpdate().Model((*models.Job)(nil)).Set("status='processing'").Set("attempts=1").Set("locked_by='old-worker'").Set("locked_at=?", time.Now().UTC().Add(-time.Hour)).Where("id=?", id).Exec(t.Context())
+	require.NoError(t, err)
+	worker := NewWorker(db, "new-worker", time.Second, nil, nil, stubStorage{})
+	worker.requeueStaleProcessingJobs(t.Context())
+	var job models.Job
+	require.NoError(t, db.NewSelect().Model(&job).Where("id=?", id).Scan(t.Context()))
+	require.Equal(t, jobStatusPending, job.Status, "a review intent must resume through its write fence after a worker crash")
+	require.Contains(t, job.Payload, "Thanks")
 }

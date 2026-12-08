@@ -2,13 +2,9 @@ package handlers
 
 import (
 	"bytes"
-	"context"
-	"database/sql"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
@@ -19,8 +15,6 @@ import (
 	"github.com/openpost/backend/internal/services/postimport"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/pgdialect"
-	"github.com/uptrace/bun/driver/pgdriver"
 )
 
 func TestPostImportsCanBeEnabledReadAndDisabledWithinWorkspace(t *testing.T) {
@@ -29,32 +23,7 @@ func TestPostImportsCanBeEnabledReadAndDisabledWithinWorkspace(t *testing.T) {
 		(*models.SocialAccount)(nil), (*models.PostImportState)(nil),
 		(*models.ImportedPost)(nil), (*models.Job)(nil),
 	}
-	t.Run("sqlite", func(t *testing.T) {
-		testPostImportsLifecycle(t, createHandlerTestDB(t, modelsToCreate...))
-	})
-	t.Run("postgres", func(t *testing.T) {
-		dsn := os.Getenv("OPENPOST_TEST_POSTGRES_URL")
-		if dsn == "" {
-			t.Skip("OPENPOST_TEST_POSTGRES_URL is not configured")
-		}
-		db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dsn))), pgdialect.New())
-		db.SetMaxOpenConns(1)
-		t.Cleanup(func() { require.NoError(t, db.Close()) })
-		schema := fmt.Sprintf("post_imports_%d", time.Now().UnixNano())
-		_, err := db.ExecContext(t.Context(), `CREATE SCHEMA "`+schema+`"`)
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			_, err := db.ExecContext(context.Background(), `DROP SCHEMA IF EXISTS "`+schema+`" CASCADE`)
-			require.NoError(t, err)
-		})
-		_, err = db.ExecContext(t.Context(), `SET search_path TO "`+schema+`"`)
-		require.NoError(t, err)
-		for _, model := range modelsToCreate {
-			_, err = db.NewCreateTable().Model(model).Exec(t.Context())
-			require.NoError(t, err)
-		}
-		testPostImportsLifecycle(t, db)
-	})
+	testPostImportsLifecycle(t, createHandlerPostgresTestDB(t, modelsToCreate...))
 }
 
 func testPostImportsLifecycle(t *testing.T, db *bun.DB) {
@@ -63,6 +32,7 @@ func testPostImportsLifecycle(t *testing.T, db *bun.DB) {
 	now := time.Now().UTC()
 	for _, row := range []any{
 		&models.User{ID: "user-1", Email: "user@example.com"},
+		&models.Organization{ID: "org-1", Name: "Organization", CreatedByID: "user-1"},
 		&models.Workspace{ID: "workspace-1", OrganizationID: "org-1", Name: "One"},
 		&models.Workspace{ID: "workspace-2", OrganizationID: "org-1", Name: "Two"},
 		&models.WorkspaceMember{WorkspaceID: "workspace-1", UserID: "user-1", Role: models.WorkspaceRoleEditor, Status: models.WorkspaceMemberStatusActive},
@@ -73,7 +43,7 @@ func testPostImportsLifecycle(t *testing.T, db *bun.DB) {
 		require.NoError(t, err)
 	}
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	NewPostImportHandler(db, postimport.NewService(db, nil), testAuthenticator{}).RegisterRoutes(api)
 	request := func(method, path string, body any) *httptest.ResponseRecorder {
 		var data bytes.Buffer
@@ -109,7 +79,7 @@ func testPostImportsLifecycle(t *testing.T, db *bun.DB) {
 	require.True(t, state.Enabled)
 	jobs, err := db.NewSelect().Model((*models.Job)(nil)).Where("type = ?", postimport.JobTypeSync).Count(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 1, jobs)
+	require.EqualValues(t, 1, jobs)
 	firstWatermark := state.ImportWatermark
 	res = request(http.MethodPut, "/api/v1/accounts/account-1/post-imports", map[string]any{"workspace_id": "workspace-1", "enabled": true})
 	require.Equal(t, http.StatusOK, res.Code, res.Body.String())

@@ -1,7 +1,9 @@
+import type { MentionMetadata } from '@openpost/platform-text/mentions';
+import type { components } from '@openpost/api-contract';
 import { linkDraftSchema, type LinkDraft } from './links';
 import { sharedPollSchema, type SharedPoll } from './polls';
-import { getPlatformKey } from '$lib/utils';
-import { m } from '$lib/paraglide/messages';
+import { getPlatformKey } from '#lib/utils.ts';
+import { m } from '#lib/paraglide/messages.js';
 
 export const COMPOSER_MODE_KEYS = ['post', 'thread'] as const;
 
@@ -15,6 +17,11 @@ const MEDIA_TEXT_LINK_PLATFORMS = new Set([
 	'facebook',
 	'instagram'
 ]);
+
+// The composer fills these from the shared post link, and the settings dialog
+// hides them while that link exists, so a format that rejects them must not
+// receive them.
+const NATIVE_LINK_SETTING_KEYS = new Set(['url', 'link_url', 'link_title', 'link_description']);
 
 export type ComposerModeKey = (typeof COMPOSER_MODE_KEYS)[number];
 
@@ -30,6 +37,10 @@ export interface ResolvedComposerTarget {
 	segmentStrategy?: 'preserve' | 'join';
 	revision?: string;
 	compatible?: boolean;
+	/** Setting keys the resolved format accepts. */
+	settingKeys?: readonly string[];
+	/** Setting keys the provider defines for any of its formats. */
+	providerSettingKeys?: readonly string[];
 }
 
 export interface DestinationSegmentOverride {
@@ -44,18 +55,8 @@ export interface PublicationComposerFields {
 	linkUrl?: string;
 }
 
-export type ComposerSettingValue =
-	| null
-	| string
-	| number
-	| boolean
-	| string[]
-	| number[]
-	| boolean[];
-
-export interface ComposerSettings {
-	[key: string]: ComposerSettingValue;
-}
+import type { ComposerSettings, ComposerSettingValue } from './settings-types';
+export type { ComposerSettings, ComposerSettingValue };
 
 export interface PublicationMediaPayload {
 	media_id: string;
@@ -77,6 +78,7 @@ export interface PublicationMediaInput {
 }
 
 export interface PublicationSegmentInput {
+	mentions?: MentionMetadata;
 	poll?: SharedPoll;
 	link?: LinkDraft;
 	id: string;
@@ -123,7 +125,7 @@ export interface ComposerPublicationPayload {
 	};
 	media: Array<{ media_id: string; role: string }>;
 	segments: Array<{
-		settings?: { poll?: SharedPoll; link?: LinkDraft };
+		settings?: { poll?: SharedPoll; link?: LinkDraft; mentions?: MentionMetadata };
 		id: string;
 		body: string;
 		title: string;
@@ -152,6 +154,7 @@ export interface ComposerPublicationPayload {
 			source_overrides?: Array<{
 				publication_segment_id: string;
 				body_override?: string;
+				mentions?: MentionMetadata;
 				media_inherited: boolean;
 				media?: PublicationMediaPayload[];
 			}>;
@@ -164,7 +167,7 @@ export interface ComposerPublicationPayload {
 			description_override?: string;
 			url_override?: string;
 			media_inherited: boolean;
-			settings: ComposerSettings;
+			settings: NonNullable<components['schemas']['RenditionSegmentInput']['settings']>;
 			media: Array<{
 				media_id: string;
 				role: string;
@@ -204,7 +207,12 @@ export function buildPublicationPayload(
 			description: segment.description ?? '',
 			media: mediaPayload(segment.media)
 		};
-		if (segment.poll) payloadSegment.settings = { poll: sharedPollSchema.parse(segment.poll) };
+		if (segment.mentions) payloadSegment.settings = { mentions: segment.mentions };
+		if (segment.poll)
+			payloadSegment.settings = {
+				...payloadSegment.settings,
+				poll: sharedPollSchema.parse(segment.poll)
+			};
 		if (segment.link)
 			payloadSegment.settings = {
 				...payloadSegment.settings,
@@ -260,6 +268,7 @@ export function buildPublicationPayload(
 			if (platform === 'youtube' && input.thumbnailMediaId) {
 				settings.thumbnail_media_id ??= input.thumbnailMediaId;
 			}
+			dropSettingsOutsideFormat(settings, resolved, outputProfile);
 			const followUpSegments: PublicationPayloadRenditionSegment[] = [];
 			const destinationSegments =
 				resolved?.segmentStrategy === 'join' && canonicalSegments.length > 1
@@ -268,9 +277,7 @@ export function buildPublicationPayload(
 			const renditionSegments = destinationSegments.map((segment) => {
 				const overrides = input.segmentOverridesByAccount?.[account.id]?.[segment.id];
 				const body =
-					overrides && Object.hasOwn(overrides, 'body')
-						? (overrides.body ?? '')
-						: firstNonEmpty(segment.content, input.fields.postText, sourceText);
+					overrides && Object.hasOwn(overrides, 'body') ? (overrides.body ?? '') : segment.content;
 				const segmentSettings = cloneComposerSettings(segment.settingsByAccount?.[account.id]);
 				if (!segment.link && MEDIA_TEXT_LINK_PLATFORMS.has(platform) && profile !== 'link_share') {
 					delete segmentSettings.url;
@@ -278,6 +285,7 @@ export function buildPublicationPayload(
 				}
 				const firstComment = parseComposerSettingString(segmentSettings.first_comment).trim();
 				delete segmentSettings.first_comment;
+				dropSettingsOutsideFormat(segmentSettings, resolved, outputProfile);
 				if (firstComment) {
 					followUpSegments.push({
 						publication_segment_id: segment.id,
@@ -285,7 +293,9 @@ export function buildPublicationPayload(
 						title: '',
 						description: '',
 						media_inherited: false,
-						settings: emptyComposerSettings(),
+						settings: canonicalSegments.some((source) => source.mentions)
+							? { mentions: { version: 1, spans: [] } }
+							: emptyComposerSettings(),
 						media: []
 					});
 				}
@@ -321,6 +331,12 @@ export function buildPublicationPayload(
 					settings: segmentSettings,
 					media: destinationMedia
 				};
+				if (resolved?.segmentStrategy === 'join' && canonicalSegments.length > 1) {
+					renditionSegment.source_overrides = canonicalSegments.map((source) => ({
+						publication_segment_id: source.id,
+						media_inherited: true
+					}));
+				}
 				const trimmedSegmentURL = segmentURL.trim();
 				if (trimmedSegmentURL) renditionSegment.url = trimmedSegmentURL;
 				if (overrides && Object.hasOwn(overrides, 'body')) {
@@ -365,6 +381,26 @@ export function buildPublicationPayload(
 	return payload;
 }
 
+// Settings from an earlier format or media shape, or filled from the shared
+// link, stay in composer state after the settings dialog stops showing them.
+// The server rejects them for the resolved format, and the user has no control
+// left to clear them, so drop them here. Keys outside the provider catalog
+// (mentions, retained legacy keys) are left for the server to judge, and an
+// answer for a different format than the one being saved is not trusted.
+function dropSettingsOutsideFormat(
+	settings: ComposerSettings,
+	resolved: ResolvedComposerTarget | undefined,
+	outputProfile: string
+): void {
+	if (!resolved?.settingKeys || resolved.outputProfile !== outputProfile) return;
+	const accepted = new Set(resolved.settingKeys);
+	const providerKeys = new Set(resolved.providerSettingKeys);
+	for (const key of Object.keys(settings)) {
+		if (accepted.has(key)) continue;
+		if (NATIVE_LINK_SETTING_KEYS.has(key) || providerKeys.has(key)) delete settings[key];
+	}
+}
+
 function joinCanonicalSegments(segments: PublicationSegmentInput[]): PublicationSegmentInput {
 	return {
 		...segments[0],
@@ -392,12 +428,13 @@ function publicationSegments(input: PublicationComposerInput): PublicationSegmen
 	return [
 		{
 			id: source?.id || 'segment-1',
-			content: firstNonEmpty(input.fields.postText, source?.content),
+			content: input.fields.postText ?? source?.content ?? '',
 			title: firstNonEmpty(source?.title),
 			description: firstNonEmpty(source?.description),
 			url: firstNonEmpty(input.fields.linkUrl, source?.url),
 			media: input.media.length > 0 ? input.media : (source?.media ?? []),
 			poll: source?.poll,
+			mentions: source?.mentions,
 			link: source?.link,
 			settingsByAccount: source?.settingsByAccount
 		}
@@ -432,6 +469,7 @@ function fallbackOutputProfile(
 	if (platform === 'tiktok' && media.every((item) => item.mimeType.startsWith('image/'))) {
 		return 'tiktok.photo';
 	}
+	if (platform === 'devnull') return 'devnull.post';
 	if (media.length > 1) return `${platform}.carousel`;
 	if (platform === 'instagram') return 'instagram.feed';
 	if (platform === 'facebook' && media.length === 1) return 'facebook.photo';

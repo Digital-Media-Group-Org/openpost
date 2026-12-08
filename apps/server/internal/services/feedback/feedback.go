@@ -11,13 +11,13 @@ import (
 	_ "image/jpeg" // Register the JPEG decoder used by screenshot validation.
 	_ "image/png"  // Register the PNG decoder used by screenshot validation.
 	"net"
-	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/openpost/backend/internal/discordwebhook"
 	"github.com/openpost/backend/internal/jobregistry"
 	"github.com/uptrace/bun"
 )
@@ -226,11 +226,8 @@ func (s *Service) Enqueue(ctx context.Context, report Report) (string, error) {
 	if err != nil {
 		return "", errors.New("failed to encode feedback report")
 	}
-	job, err := jobregistry.NewJob(JobType, string(payload), time.Now().UTC())
+	job, _, err := jobregistry.Enqueue(ctx, s.db, jobregistry.Spec{Type: JobType, Payload: string(payload)})
 	if err != nil {
-		return "", errors.New("failed to queue feedback report")
-	}
-	if _, err := s.db.NewInsert().Model(job).Exec(ctx); err != nil {
 		return "", errors.New("failed to queue feedback report")
 	}
 	return job.ID, nil
@@ -473,6 +470,6 @@ func NewDiscordDestination(webhookURL string) (Destination, error) {
 	}
 	return &DiscordDestination{
 		webhookURL: parsed.String(),
-		client:     &http.Client{Timeout: 8 * time.Second},
+		client:     discordwebhook.NewClient(),
 	}, nil
 }

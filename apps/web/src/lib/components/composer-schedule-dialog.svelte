@@ -1,23 +1,26 @@
 <script lang="ts">
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
 	import { CalendarDate, type DateValue } from '@internationalized/date';
-	import { Button } from '$lib/components/ui/button';
-	import { Calendar, Day } from '$lib/components/ui/calendar';
-	import { Label } from '$lib/components/ui/label';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Calendar, Day } from '#lib/components/ui/calendar/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
 	import { createQuery } from '@tanstack/svelte-query';
 	import { schedulingPublicationsQueryOptions } from '@openpost/query-catalog';
-	import { schedulingQueryAPI } from '$lib/query/scheduling';
-	import { createDelayedVisibility } from '$lib/query/presentation.svelte';
-	import { publicationCalendarOccurrence } from '$lib/publication-calendar';
-	import { mediaUsageStatusLabel } from '$lib/media-presentation';
-	import { getLocaleTag } from '$lib/i18n';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import { Input } from '$lib/components/ui/input';
-	import * as Select from '$lib/components/ui/select';
-	import * as Popover from '$lib/components/ui/popover';
-	import { m } from '$lib/paraglide/messages';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import PageLoading from '$lib/components/page-loading.svelte';
+	import { schedulingQueryAPI } from '#lib/query/scheduling.ts';
+	import { createDelayedVisibility } from '#lib/query/presentation.svelte.ts';
+	import { publicationCalendarOccurrence } from '#lib/publication-calendar.ts';
+	import { mediaUsageStatusLabel } from '#lib/media-presentation.ts';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { formatClockTime, formatWallClockTime } from '#lib/relative-time.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import Disclosure from '#lib/components/disclosure.svelte';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import * as Popover from '#lib/components/ui/popover/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import PageLoading from '#lib/components/page-loading.svelte';
 	import { parseNaturalScheduleInput } from './compose/schedule-language';
 	import {
 		workspaceClock,
@@ -37,10 +40,14 @@
 		suggesting?: boolean;
 		submitting?: boolean;
 		canSchedule?: boolean;
+		/** Why scheduling is unavailable; shown only while `canSchedule` is false. */
+		blockedReason?: string;
 		randomDelayOverride?: string;
 		randomDelayOptions?: number[];
 		defaultRandomDelayMinutes?: number;
 		onSuggest: () => void | Promise<void>;
+		/** Label of the confirm button; defaults to "Schedule". */
+		submitLabel?: string;
 		onSchedule: () => void | Promise<void>;
 		onClear?: () => void;
 	}
@@ -57,10 +64,12 @@
 		suggesting = false,
 		submitting = false,
 		canSchedule = true,
+		blockedReason = '',
 		randomDelayOverride = $bindable('default'),
 		randomDelayOptions = [],
 		defaultRandomDelayMinutes = 0,
 		onSuggest,
+		submitLabel,
 		onSchedule,
 		onClear
 	}: Props = $props();
@@ -137,12 +146,7 @@
 	}
 
 	function formatPostTime(occursAt: string) {
-		return new Date(occursAt).toLocaleTimeString(getLocaleTag(), {
-			hour: '2-digit',
-			minute: '2-digit',
-			hourCycle: 'h23',
-			timeZone: timezone
-		});
+		return formatClockTime(occursAt, timezone);
 	}
 	const effectiveRandomDelayMinutes = $derived.by(() => {
 		if (randomDelayOverride === 'default') return defaultRandomDelayMinutes;
@@ -244,7 +248,7 @@
 		class="flex max-h-[calc(100dvh-1rem)] max-w-[calc(100%-0.5rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[44rem]"
 	>
 		<Dialog.Header
-			class="shrink-0 border-b px-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-4 text-left"
+			class="shrink-0 border-b px-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-4 text-start"
 		>
 			<Dialog.Title>{m.compose_schedule()}</Dialog.Title>
 			<Dialog.Description class="text-sm text-muted-foreground">
@@ -256,8 +260,8 @@
 			data-testid="schedule-dialog-body"
 			class="min-h-0 flex-1 space-y-4 overflow-y-auto py-3 sm:p-5"
 		>
-			{#if !canSchedule}
-				<InlineNotice tone="warning" message={m.compose_schedule_needs_destination()} />
+			{#if !canSchedule && blockedReason}
+				<InlineNotice tone="warning" message={blockedReason} class="mx-3 sm:mx-0" />
 			{/if}
 			<form
 				class="mx-3 space-y-2 sm:mx-0"
@@ -273,7 +277,7 @@
 					aria-label={m.compose_schedule_time()}
 				/>
 				{#if inputError || externalError}
-					<p class="px-1 text-xs text-destructive">
+					<p role="alert" class="px-1 text-xs text-destructive">
 						{inputError || externalError}
 					</p>
 				{/if}
@@ -289,14 +293,14 @@
 					disabled={suggesting}
 				>
 					{#if suggesting}
-						<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+						<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
 					{:else}
 						<ThemeIcon role="arrow-right" class="size-4" />
 					{/if}
 					{m.compose_next_free_slot()}
 				</Button>
 				<Button type="button" variant="secondary" size="sm" onclick={selectTomorrow}>
-					{m.compose_tomorrow_time({ time: '09:00' })}
+					{m.compose_tomorrow_time({ time: formatWallClockTime('09:00') })}
 				</Button>
 				<Button type="button" variant="secondary" size="sm" onclick={selectInThreeHours}>
 					{m.compose_in_three_hours()}
@@ -320,16 +324,20 @@
 						>
 							{#snippet day({ day })}
 								{@const count = postsPerDay.get(day.toString()) ?? 0}
-								<Day
-									class="relative focus-visible:ring-2 focus-visible:outline-none"
-									title={count ? m.calendar_day_posts_summary({ count }) : undefined}
-								>
-									{day.day}
-									{#if count > 0}<span
-											aria-hidden="true"
-											class="absolute bottom-1 size-1 rounded-full bg-current"
-										></span>{/if}
-								</Day>
+								<Tip label={count ? m.calendar_day_posts_summary({ count }) : ''}>
+									{#snippet trigger(tipProps)}
+										<Day
+											{...tipProps}
+											class="relative focus-visible:ring-2 focus-visible:outline-none"
+										>
+											{day.day}
+											{#if count > 0}<span
+													aria-hidden="true"
+													class="absolute bottom-1 size-1 rounded-full bg-current"
+												></span>{/if}
+										</Day>
+									{/snippet}
+								</Tip>
 							{/snippet}
 						</Calendar>
 					</div>
@@ -396,14 +404,18 @@
 									class="tabular-nums"
 								/>
 								{#if selectedDate || selectedTime}
-									<Button
-										type="button"
-										variant="ghost"
-										size="icon"
-										aria-label={m.compose_clear_schedule()}
-										title={m.compose_clear_schedule()}
-										onclick={clearSchedule}><ThemeIcon role="close" class="size-4" /></Button
-									>
+									<Tip label={m.compose_clear_schedule()}>
+										{#snippet trigger(tipProps)}
+											<Button
+												{...tipProps}
+												type="button"
+												variant="ghost"
+												size="icon"
+												aria-label={m.compose_clear_schedule()}
+												onclick={clearSchedule}><ThemeIcon role="close" class="size-4" /></Button
+											>
+										{/snippet}
+									</Tip>
 								{/if}
 							</div>
 						</div>
@@ -451,34 +463,23 @@
 			</div>
 
 			{#if randomDelayOptions.length > 0}
-				<details class="group mx-3 rounded-lg border bg-muted/10 sm:mx-0">
-					<summary
-						class="flex cursor-pointer list-none items-center justify-between px-4 py-3 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-					>
-						<span>{m.compose_randomize_time()}</span>
+				<Disclosure summary={m.compose_randomize_time()} boxed class="mx-3 bg-muted/10 sm:mx-0">
+					{#snippet summaryEnd()}
 						<span class="text-xs font-normal text-muted-foreground"
 							>{formatRandomDelay(effectiveRandomDelayMinutes)}</span
 						>
-					</summary>
+					{/snippet}
 					<div class="border-t p-3">
 						<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-							<div class="space-y-1">
-								<div class="text-sm font-medium">
-									{m.compose_randomize_time()}
-								</div>
-								<div class="text-xs text-muted-foreground">
-									{m.compose_workspace_default({
-										delay: formatRandomDelay(defaultRandomDelayMinutes)
-									})}.
-									{m.compose_delay_applies_to_post()}
-								</div>
-							</div>
 							<Select.Root
 								type="single"
 								value={randomDelayOverride}
 								onValueChange={(value) => (randomDelayOverride = value || 'default')}
 							>
-								<Select.Trigger class="w-full sm:w-52">
+								<Select.Trigger
+									class="w-full shrink-0 sm:w-64"
+									aria-label={m.compose_randomize_time()}
+								>
 									{randomDelayOverride === 'default'
 										? m.compose_workspace_default({
 												delay: formatRandomDelay(defaultRandomDelayMinutes)
@@ -498,7 +499,7 @@
 							</Select.Root>
 						</div>
 					</div>
-				</details>
+				</Disclosure>
 			{/if}
 		</div>
 
@@ -513,8 +514,11 @@
 					!canSchedule ||
 					(!scheduleInput.trim() && (isPastDay || !selectedDate || !selectedTime))}
 			>
-				{#if submitting}<ProtectedIcon icon="loading" class="mr-2 size-4 animate-spin" />{/if}
-				{m.compose_schedule()}
+				{#if submitting}<ProtectedIcon
+						icon="loading"
+						class="me-2 size-4 animate-spin motion-reduce:animate-none"
+					/>{/if}
+				{submitLabel ?? m.compose_schedule()}
 			</Button>
 		</Dialog.Footer>
 	</Dialog.Content>

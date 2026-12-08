@@ -7,12 +7,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openpost/backend/internal/textutil"
+
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/openpost/backend/internal/api/middleware"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/publicationdiscovery"
 	"github.com/openpost/backend/internal/services/ratelimit"
 	"github.com/openpost/backend/internal/services/voiceprofiles"
+	"github.com/openpost/backend/internal/services/workspaceaccess"
 	"github.com/uptrace/bun"
 )
 
@@ -48,7 +51,7 @@ type DiscoverPublicationOpportunitiesInput struct {
 		Focus              string                                          `json:"focus,omitempty" maxLength:"1000" doc:"Optional subject, project, niche, or current objective"`
 		Audience           string                                          `json:"audience,omitempty" maxLength:"500" doc:"People the opportunities should matter to"`
 		VoiceProfileID     string                                          `json:"voice_profile_id,omitempty" doc:"Optional Workspace Voice Profile; defaults to the Workspace identity"`
-		Platforms          []string                                        `json:"platforms" minItems:"1" maxItems:"5" uniqueItems:"true" doc:"Selected native destination platforms"`
+		Platforms          []string                                        `json:"platforms" minItems:"1" maxItems:"32" uniqueItems:"true" doc:"Selected native destination platforms"`
 		RecentPublications []publicationdiscovery.RecentPublicationSummary `json:"recent_publications,omitempty" maxItems:"30" doc:"Recent Publications used only to avoid repetition"`
 		Limit              int                                             `json:"limit,omitempty" minimum:"1" maximum:"8" default:"6" doc:"Maximum opportunity cards to return"`
 	}
@@ -86,12 +89,8 @@ func (handler *PublicationDiscoveryHandler) discover(
 	if workspaceID == "" {
 		return nil, huma.Error400BadRequest(errWorkspaceIDRequired)
 	}
-	allowed, err := workspaceEditAllowed(ctx, handler.db, workspaceID, userID)
-	if err != nil {
-		return nil, huma.Error503ServiceUnavailable("Workspace access could not be checked")
-	}
-	if !allowed {
-		return nil, huma.Error403Forbidden("workspace editor role required")
+	if err := requireWorkspaceLevel(ctx, handler.db, workspaceID, userID, workspaceaccess.LevelEdit); err != nil {
+		return nil, err
 	}
 	if handler.limiter == nil || !handler.limiter.Allow("publication-discovery:"+userID, publicationDiscoveryRequestsPerMinute, time.Minute) {
 		return nil, huma.Error429TooManyRequests("Publication discovery limit reached; try again in one minute")
@@ -172,10 +171,10 @@ func (handler *PublicationDiscoveryHandler) loadDiscoveryRecentPublications(
 		recent = append(recent, item)
 	}
 	for _, row := range rows {
-		summary := firstNonEmptyDiscoveryText(row.SourceText, row.Title)
-		publishedAt := row.ActualRunAt
-		if publishedAt.IsZero() {
-			publishedAt = row.UpdatedAt
+		summary := textutil.FirstNonEmpty(row.SourceText, row.Title)
+		publishedAt := row.UpdatedAt
+		if row.Status == models.PublicationStatusPublished && !row.ActualRunAt.IsZero() {
+			publishedAt = row.ActualRunAt
 		}
 		if publishedAt.IsZero() {
 			publishedAt = row.CreatedAt
@@ -188,15 +187,6 @@ func (handler *PublicationDiscoveryHandler) loadDiscoveryRecentPublications(
 		appendRecent(item)
 	}
 	return recent, nil
-}
-
-func firstNonEmptyDiscoveryText(values ...string) string {
-	for _, value := range values {
-		if value = strings.TrimSpace(value); value != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 func boundedDiscoverySummary(value string) string {

@@ -45,12 +45,7 @@ func Decode(source map[string]any) (*Draft, error) {
 	return &draft, nil
 }
 
-// Resolve leaves old destination settings alone until an explicit URL choice adopts them.
-func Resolve(source map[string]any, accountID, provider, body string, settings map[string]any, mediaCount int) (map[string]any, error) {
-	draft, err := Decode(source)
-	if err != nil || draft == nil {
-		return settings, err
-	}
+func resolveDraft(draft *Draft, accountID, provider, body string, settings map[string]any, mediaCount int) (map[string]any, error) {
 	choice, found := draft.Destinations[accountID]
 	if !found {
 		choice.Mode = ModePost
@@ -102,6 +97,16 @@ func nativeURL(provider string, mode Mode, targetURL string, values map[string]a
 		}
 		return "", "", nil
 	}
+	if provider == "threads" {
+		textAttachment, _ := values["text_attachment_plaintext"].(string)
+		gifID, _ := values["gif_id"].(string)
+		if strings.TrimSpace(textAttachment) != "" || strings.TrimSpace(gifID) != "" {
+			if mode == ModeCustom {
+				return "", "", fmt.Errorf("threads link cards cannot be combined with a text attachment or GIF")
+			}
+			return "", "", nil
+		}
+	}
 	switch provider {
 	case "bluesky":
 		if quote, _ := values["quote_url"].(string); quote != "" {
@@ -130,9 +135,12 @@ func ResolveEffective(source map[string]any, accountID, provider, body string, d
 		effective = map[string]any{}
 	}
 	maps.Copy(effective, segment)
-	resolved, err := Resolve(source, accountID, provider, body, effective, mediaCount)
-	draft, decodeErr := Decode(source)
-	if decodeErr != nil || draft == nil || draft.Destinations[accountID].Mode == ModeLegacy {
+	draft, err := Decode(source)
+	if err != nil || draft == nil {
+		return segment, err
+	}
+	resolved, err := resolveDraft(draft, accountID, provider, body, effective, mediaCount)
+	if draft.Destinations[accountID].Mode == ModeLegacy {
 		return segment, err
 	}
 	values := maps.Clone(segment)

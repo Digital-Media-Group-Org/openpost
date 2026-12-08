@@ -1,8 +1,12 @@
 <script lang="ts">
-	import { m } from '$lib/paraglide/messages';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { ComposerSessionMediaQueue, type PasteMediaUploadItem } from '$lib/composer/media-queue';
-	import type { MediaUploadResult } from '$lib/media-upload-client';
+	import TruncatedText from '#lib/components/truncated-text.svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import {
+		ComposerSessionMediaQueue,
+		type PasteMediaUploadItem
+	} from '#lib/composer/media-queue.ts';
+	import type { MediaUploadResult } from '#lib/media-upload-client.ts';
 
 	interface Props {
 		uploads: PasteMediaUploadItem[];
@@ -34,11 +38,9 @@
 		<div
 			class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/60 p-3 text-center text-white"
 		>
-			<p class="max-w-full truncate text-xs font-semibold" title={upload.file.name}>
-				{upload.file.name}
-			</p>
+			<TruncatedText as="p" text={upload.file.name} class="max-w-full text-xs font-semibold" />
 			{#if upload.status === 'uploading'}
-				<ProtectedIcon icon="loading" class="size-5 animate-spin" />
+				<ProtectedIcon icon="loading" class="size-5 animate-spin motion-reduce:animate-none" />
 				<p class="text-xs font-medium">
 					{upload.file.name}: {m.media_upload_action()}
 					{#if upload.progress !== null}
@@ -69,7 +71,7 @@
 					{m.common_cancel()}
 				</button>
 			{:else if upload.status === 'queued'}
-				<ProtectedIcon icon="loading" class="size-5 animate-spin" />
+				<ProtectedIcon icon="loading" class="size-5 animate-spin motion-reduce:animate-none" />
 				<p class="text-xs font-medium">
 					{upload.file.name}: {m.media_upload_ready()}
 				</p>

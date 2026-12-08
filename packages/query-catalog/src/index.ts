@@ -45,3 +45,18 @@ export * from "./repurpose";
 export * from "./publication-builds";
 
 export * from "./analytics-overview";
+
+export * from "./image-generation";
+
+export * from "./publication-reviews";
+
+export * from "./inbox-updates";
+
+export * from "./x-messaging";
+
+export * from "./job-status";
+export * from "./app-branding";
+export * from "./link-previews";
+export * from "./mentions";
+export * from "./saved-mentions";
+export * from "./comment-automation";

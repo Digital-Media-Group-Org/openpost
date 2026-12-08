@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import StandaloneShell from '$lib/components/standalone-shell.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { m } from '$lib/paraglide/messages';
-	import { resolveAppErrorProjection } from '$lib/app-error-presentation';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
+	import StandaloneShell from '#lib/components/standalone-shell.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { resolveAppErrorProjection } from '#lib/app-error-presentation.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
 
 	interface Props {
 		status: number;
@@ -82,8 +82,6 @@
 
 	<StandaloneShell {title} {description} icon={errorIcon} maxWidth="lg" logoHref="/">
 		<div class="space-y-6">
-			<p class="text-center font-mono text-xs text-muted-foreground">HTTP {status}</p>
-
 			<div class="grid gap-2 sm:grid-cols-2">
 				<Button variant="secondary" class="min-h-11 w-full" onclick={onBack}>
 					<ThemeIcon role="arrow-left" data-icon="inline-start" />
@@ -94,7 +92,7 @@
 						<ThemeIcon
 							role="refresh"
 							data-icon="inline-start"
-							class={retrying ? 'animate-spin' : ''}
+							class={retrying ? 'animate-spin motion-reduce:animate-none' : ''}
 						/>
 						{retrying ? m.app_error_retrying() : m.common_retry()}
 					</Button>
@@ -108,7 +106,6 @@
 
 			{#if recovery.showDestinations}
 				<nav aria-label={m.app_error_destinations()}>
-					<p class="mb-2 text-sm font-medium">{m.app_error_destinations()}</p>
 					<div class="grid gap-2 sm:grid-cols-2">
 						<Button href={links.home} variant="outline" class="min-h-11 w-full justify-start">
 							<ThemeIcon role="compose" data-icon="inline-start" />

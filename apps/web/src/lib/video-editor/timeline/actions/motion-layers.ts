@@ -1,4 +1,4 @@
-import type { MotionAnimationLayer } from '$lib/video-editor/project/types';
+import type { MotionAnimationLayer } from '#lib/video-editor/project/types.ts';
 import { execute } from '../commands/command-store.svelte';
 import { timelineStore } from '../stores/timeline-store.svelte';
 import { resolveAnimatedItemAt } from '../animated-properties';
@@ -10,12 +10,12 @@ import {
 import { applyMotionGeneratorSettings } from '../motion-generator';
 import { createMotionAnimationLayer } from '../motion-layer-eval';
 
-export interface MotionLayerAssignment {
+interface MotionLayerAssignment {
 	itemId: string;
 	layer: MotionAnimationLayer;
 }
 
-export function applyMotionLayersToItems(assignments: MotionLayerAssignment[]): number {
+function applyMotionLayersToItems(assignments: MotionLayerAssignment[]): number {
 	if (assignments.length === 0) return 0;
 	return execute('APPLY_MOTION_LAYERS', () => {
 		let count = 0;
@@ -70,33 +70,6 @@ export function setMotionLayerEnabled(
 					patch: {
 						motionLayers: layers.map((entry) =>
 							entry.id === layerId ? { ...entry, enabled } : entry
-						)
-					}
-				}
-			]);
-			count += 1;
-		}
-		return count;
-	});
-}
-
-export function renameMotionLayer(itemIds: string[], layerId: string, name: string): number {
-	const trimmed = name.trim();
-	if (trimmed.length === 0 || itemIds.length === 0) return 0;
-	return execute('RENAME_MOTION_LAYER', () => {
-		let count = 0;
-		for (const itemId of new Set(itemIds)) {
-			const item = timelineStore.itemById.get(itemId);
-			const layers = item?.motionLayers;
-			if (!layers) continue;
-			const layer = layers.find((entry) => entry.id === layerId);
-			if (!layer || layer.name === trimmed) continue;
-			timelineStore._updateItems([
-				{
-					id: itemId,
-					patch: {
-						motionLayers: layers.map((entry) =>
-							entry.id === layerId ? { ...entry, name: trimmed } : entry
 						)
 					}
 				}
@@ -193,7 +166,7 @@ export function applyMotionPresetAsLayers(options: ApplyPresetAsLayerOptions): n
 			payloads: payloads.map((payload) => ({
 				// SAFETY: payload.property comes from preset.build which emits only transform properties.
 				property:
-					payload.property as import('$lib/video-editor/project/types').TransformAnimatableProperty,
+					payload.property as import('#lib/video-editor/project/types.ts').TransformAnimatableProperty,
 				frame: payload.frame,
 				value: payload.value,
 				easing: payload.easing,

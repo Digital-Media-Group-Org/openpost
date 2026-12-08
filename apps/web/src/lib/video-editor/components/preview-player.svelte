@@ -33,137 +33,144 @@
 </script>
 
 <script lang="ts">
-	import EditorColorMagnifier from '$lib/components/editor-color-magnifier.svelte';
+	import { isAbortError } from '#lib/errors.ts';
+	import EditorColorMagnifier from '#lib/components/editor-color-magnifier.svelte';
 	import { onDestroy, untrack } from 'svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { ProtectedIcon } from '$lib/themes/icons';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ProtectedIcon } from '#lib/themes/icons/index.ts';
 	import type {
 		ItemTransform,
 		KeyframeProperty,
 		SpatialBezierTangents,
 		TimelineItem,
 		TimelineItemCornerPin
-	} from '$lib/video-editor/project/types';
-	import { replaceTextSpanCopy } from '$lib/video-editor/typography/text-item-spans';
-	import { editorSession } from '$lib/video-editor/editor.svelte';
-	import { editorSettings } from '$lib/video-editor/settings/editor-settings.svelte';
-	import { keyboardShortcuts } from '$lib/video-editor/settings/keyboard-shortcuts.svelte';
+	} from '#lib/video-editor/project/types.ts';
+	import { editorSession } from '#lib/video-editor/editor.svelte.ts';
+	import { editorSettings } from '#lib/video-editor/settings/editor-settings.svelte.ts';
+	import type { EditorShortcutId } from '@openpost/editor-shared/settings';
+	import { editorCommands } from '#lib/video-editor/commands/registry.ts';
+	import { defineEditorCommand } from '#lib/video-editor/commands/types.ts';
+	import { shortcutCommandLabels } from '#lib/video-editor/commands/shortcut-labels.ts';
+	import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
+	import { playhead } from '#lib/video-editor/preview/playhead.svelte.ts';
+	import { sameItems } from '#lib/video-editor/preview/stable-list.ts';
+	import { isTrackEffectivelyLocked } from '#lib/video-editor/timeline/utils/track-groups.ts';
+	import { mediaPool } from '#lib/video-editor/media/pool.svelte.ts';
+	import { getMediaObjectUrl, revokeMediaObjectUrl } from '#lib/video-editor/media/media-source.ts';
 	import {
-		editorShortcutTargetIsDisabled,
-		eventMatchesShortcut,
-		type EditorShortcutId
-	} from '$lib/video-editor/settings/keyboard-shortcuts';
-	import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
-	import { isTrackEffectivelyLocked } from '$lib/video-editor/timeline/utils/track-groups';
-	import { mediaPool } from '$lib/video-editor/media/pool.svelte';
-	import { getMediaObjectUrl, revokeMediaObjectUrl } from '$lib/video-editor/media/media-source';
-	import { getAutomaticProxy, shouldUseAutomaticProxy } from '$lib/video-editor/media/proxy-client';
+		getAutomaticProxy,
+		shouldUseAutomaticProxy
+	} from '#lib/video-editor/media/proxy-client.ts';
 	import {
 		paintOrder,
 		planNestedMixdown,
 		prepareTransitionBlends,
 		transitionBlendsAtFrame
-	} from '$lib/video-editor/media/render-plan';
-	import { collectMixEntryDuckWindows } from '$lib/video-editor/audio/audio-ducking';
+	} from '#lib/video-editor/media/render-plan.ts';
+	import { collectMixEntryDuckWindows } from '#lib/video-editor/audio/audio-ducking.ts';
 	import {
 		resolveAnimatedItemAt,
+		type AnimatedItemMotionContext,
 		resolveAnimatedItemLocalAt,
 		resolvedTransformForItem
-	} from '$lib/video-editor/timeline/animated-properties';
-	import { worldToLocalTransform } from '$lib/video-editor/timeline/transform-parenting';
-	import { removeMotionModifiers } from '$lib/video-editor/timeline/motion-modifier-eval';
-	import { removeMotionAnimationLayers } from '$lib/video-editor/timeline/motion-layer-eval';
-	import { autoKeyframeStore } from '$lib/video-editor/timeline/stores/auto-keyframe-store.svelte';
+	} from '#lib/video-editor/timeline/animated-properties.ts';
+	import { worldToLocalTransform } from '#lib/video-editor/timeline/transform-parenting.ts';
+	import { removeMotionAnimationLayers } from '#lib/video-editor/timeline/motion-layer-eval.ts';
+	import { autoKeyframeStore } from '#lib/video-editor/timeline/stores/auto-keyframe-store.svelte.ts';
 	import {
 		createPositionSpatialTangents,
 		setAnimatedProperties,
 		setPositionAtFrame,
 		setPositionSpatialTangents
-	} from '$lib/video-editor/timeline/actions/keyframes';
-	import { setCurrentFrame, updateItemProperties } from '$lib/video-editor/timeline/actions/items';
+	} from '#lib/video-editor/timeline/actions/keyframes.ts';
+	import {
+		setCurrentFrame,
+		updateItemProperties
+	} from '#lib/video-editor/timeline/actions/items.ts';
+	import { setTextContent } from '#lib/video-editor/timeline/actions/text-layout.ts';
 	import {
 		incomingOpacity,
 		outgoingOpacity,
 		transitionsStore
-	} from '$lib/video-editor/timeline/actions/transitions.svelte';
+	} from '#lib/video-editor/timeline/actions/transitions.svelte.ts';
 	import PreviewLayer from './preview-layer.svelte';
 	import PreviewAudioLayer from './preview-audio-layer.svelte';
 	import PreviewMixEntryLayer from './preview-mix-entry-layer.svelte';
 	import OnCanvasTools from './on-canvas-tools.svelte';
+	import SafeAreaOverlay from './safe-area-overlay.svelte';
 	import GroupOnCanvasTools from './group-on-canvas-tools.svelte';
 	import SpatialEffectPointOverlay from './spatial-effect-point-overlay.svelte';
-	import { previewPlaybackSettings } from '$lib/video-editor/preview/playback-settings.svelte';
+	import { previewPlaybackSettings } from '#lib/video-editor/preview/playback-settings.svelte.ts';
 	import {
 		collectAdjustmentLayers,
 		effectsForItemAtFrame,
 		sequenceColorGradeEffectsAtFrame
-	} from '$lib/video-editor/effects/adjustment-layers';
-	import { isNonNormalBlend } from '$lib/video-editor/effects/gpu/blend-modes';
+	} from '#lib/video-editor/effects/adjustment-layers.ts';
+	import { isNonNormalBlend } from '#lib/video-editor/effects/gpu/blend-modes.ts';
 	import {
 		CanvasStackCompositor,
 		itemOpacity
-	} from '$lib/video-editor/media/canvas-stack-compositor';
-	import { scaleItemForCanvas } from '$lib/video-editor/media/render-geometry';
+	} from '#lib/video-editor/media/canvas-stack-compositor.ts';
+	import { scaleItemForCanvas } from '#lib/video-editor/media/render-geometry.ts';
 	import type {
 		PreviewSourceProvider,
 		RegisterPreviewSource
-	} from '$lib/video-editor/preview/source-provider';
-	import { colorPreviewStore } from '$lib/video-editor/effects/color-preview-store.svelte';
-	import { withoutColorGradeEffects } from '$lib/video-editor/effects/color-grade';
+	} from '#lib/video-editor/preview/source-provider.ts';
+	import { colorPreviewStore } from '#lib/video-editor/effects/color-preview-store.svelte.ts';
+	import { withoutColorGradeEffects } from '#lib/video-editor/effects/color-grade.ts';
 	import {
 		resolveScopeSampleSize,
 		scopeCaptureDue,
 		scopeSamples
-	} from '$lib/video-editor/effects/scope-samples.svelte';
-	import { toast } from 'svelte-sonner';
-	import {
-		hasLinkedAudioCompanion,
-		isAudioTransitionParticipantAtFrame
-	} from '$lib/video-editor/audio/transition-crossfade';
-	import { requiresProcessedPreviewAudioForTimeline } from '$lib/video-editor/audio/preview-processing';
-	import { resolveAudioOwner } from '$lib/video-editor/preview/audio-owner';
-	import { sequenceStore } from '$lib/video-editor/sequences/sequence-store.svelte';
-	import { shapeMasksForTrack } from '$lib/video-editor/shapes/masks';
-	import { hasCornerPin } from '$lib/video-editor/preview/corner-pin';
-	import { adaptivePreviewQuality } from '$lib/video-editor/preview/adaptive-preview-quality.svelte';
-	import { filmstripCache } from '$lib/video-editor/media/filmstrip-client';
+	} from '#lib/video-editor/effects/scope-samples.svelte.ts';
+	import { showToast } from '#lib/toast.ts';
+	import { hasLinkedAudioCompanion } from '#lib/video-editor/audio/transition-crossfade.ts';
+	import { resumeAudioMixer } from '#lib/video-editor/audio/audio-mixer.ts';
+	import { planPreviewAudioLayers } from '#lib/video-editor/preview/audio-plan.ts';
+	import { sequenceStore } from '#lib/video-editor/sequences/sequence-store.svelte.ts';
+	import { shapeMasksForTrack } from '#lib/video-editor/shapes/masks.ts';
+	import { hasCornerPin } from '#lib/video-editor/preview/corner-pin.ts';
+	import { adaptivePreviewQuality } from '#lib/video-editor/preview/adaptive-preview-quality.svelte.ts';
+	import { filmstripCache } from '#lib/video-editor/media/filmstrip-client.ts';
 	import {
 		prewarmPreviewFrame,
 		warmPreviewDecoder
-	} from '$lib/video-editor/preview/decoder-prewarm-client';
+	} from '#lib/video-editor/preview/decoder-prewarm-client.ts';
 	import {
 		collectPreviewPrewarmTargets,
 		previewPrewarmPlanningFrame
-	} from '$lib/video-editor/preview/prewarm-plan';
-	import type { CanvasAnimatedValues } from '$lib/video-editor/preview/on-canvas-tools';
-	import { previewDiagnostics } from '$lib/video-editor/preview/diagnostics.svelte';
-	import { spatialEffectEditorStore } from '$lib/video-editor/preview/spatial-effect-editor.svelte';
+	} from '#lib/video-editor/preview/prewarm-plan.ts';
+	import type { CanvasAnimatedValues } from '#lib/video-editor/preview/on-canvas-tools.ts';
+	import { previewDiagnostics } from '#lib/video-editor/preview/diagnostics.svelte.ts';
+	import { spatialEffectEditorStore } from '#lib/video-editor/preview/spatial-effect-editor.svelte.ts';
 	import EditPreviewOverlay from './edit-preview-overlay.svelte';
 	import ShuttleIndicator from './shuttle-indicator.svelte';
-	import { getSpatialPointEffectConfig } from '$lib/video-editor/effects/spatial-point-editor';
+	import { getSpatialPointEffectConfig } from '#lib/video-editor/effects/spatial-point-editor.ts';
 	import {
 		resolveTimelinePreviewFrame,
 		timelinePreviewScrub
-	} from '$lib/video-editor/preview/timeline-preview-scrub';
-	import { executeAtomicBoolean } from '$lib/video-editor/timeline/commands/command-store.svelte';
+	} from '#lib/video-editor/preview/timeline-preview-scrub.ts';
+	import { executeAtomicBoolean } from '#lib/video-editor/timeline/commands/command-store.svelte.ts';
 	import {
 		changedGroupTransformValues,
 		GROUP_TRANSFORM_PROPERTIES,
 		initializeGroupTransform,
 		translateGroup,
 		type GroupTransform
-	} from '$lib/video-editor/preview/group-transform';
+	} from '#lib/video-editor/preview/group-transform.ts';
 	import {
 		canvasLayersAtPoint,
 		canvasPointFromClient,
 		type CanvasLayerCandidate
-	} from '$lib/video-editor/preview/canvas-layer-picker';
+	} from '#lib/video-editor/preview/canvas-layer-picker.ts';
 	import {
 		GROUP_TEXT_ANIMATED_PROPERTY_SET,
 		planGroupTextScale
-	} from '$lib/video-editor/preview/group-text-scale';
-	import { activeVectorKeyframes } from '$lib/video-editor/timeline/vector-keyframes';
-	import * as ContextMenu from '$lib/components/ui/context-menu';
+	} from '#lib/video-editor/preview/group-text-scale.ts';
+	import { activeVectorKeyframes } from '#lib/video-editor/timeline/vector-keyframes.ts';
+	import { mergeProps } from 'bits-ui';
+	import * as ContextMenu from '#lib/components/ui/context-menu/index.ts';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
 
 	const MAX_STACK_PREVIEW_PIXELS = 1920 * 1080;
 
@@ -189,30 +196,38 @@
 			'#000000'
 	);
 	const aspect = $derived(`${canvasWidth} / ${canvasHeight}`);
-	const displayFrame = $derived(
-		resolveTimelinePreviewFrame($timelinePreviewScrub, timelineStore.currentFrame)
-	);
+	const displayFrame = $derived(resolveTimelinePreviewFrame($timelinePreviewScrub, playhead.frame));
 	const prewarmPlanningFrame = $derived(
 		previewPrewarmPlanningFrame(displayFrame, editorSession.fps)
 	);
 	const PREPARED_VIDEO_LOOKAHEAD_SECONDS = 2.5;
+	const VISUAL_ITEM_TYPES: ReadonlySet<TimelineItem['type']> = new Set([
+		'video',
+		'image',
+		'lottie',
+		'text',
+		'subtitle',
+		'shape',
+		'composition',
+		'background'
+	]);
 	const MAX_PREPARED_VIDEO_LAYERS = 2;
 	const previewRenderScale = $derived(
 		previewPlaybackSettings.previewQuality === 'auto' ? adaptivePreviewQuality.scale : 1
 	);
-	let urls = $state<Record<string, string>>({});
+	let urls = $state.raw<Record<string, string>>({});
 	const requestedMediaIds = new Set<string>();
-	let proxyUrls = $state<Record<string, string>>({});
-	let proxyBlobs = $state<Record<string, Blob>>({});
-	let proxyProgress = $state<Record<string, number>>({});
+	let proxyUrls = $state.raw<Record<string, string>>({});
+	let proxyBlobs = $state.raw<Record<string, Blob>>({});
+	let proxyProgress = $state.raw<Record<string, number>>({});
 	const attemptedProxyIds = new Set<string>();
 	const proxyControllers = new Map<string, AbortController>();
 	let destroyed = false;
 	let viewport = $state<HTMLDivElement | null>(null);
-	let draftTransform = $state<ItemTransform | null>(null);
-	let groupDraftTransforms = $state<Record<string, GroupTransform> | null>(null);
-	let draftCrop = $state<NonNullable<TimelineItem['crop']> | null>(null);
-	let draftCornerPin = $state<TimelineItemCornerPin | null>(null);
+	let draftTransform = $state.raw<ItemTransform | null>(null);
+	let groupDraftTransforms = $state.raw<Record<string, GroupTransform> | null>(null);
+	let draftCrop = $state.raw<NonNullable<TimelineItem['crop']> | null>(null);
+	let draftCornerPin = $state.raw<TimelineItemCornerPin | null>(null);
 	let editingText = $state(false);
 	let isPlaying = $state(editorSession.clock.isPlaying);
 	let shuttleRate = $state(editorSession.clock.playbackRate);
@@ -230,8 +245,8 @@
 	let pickerY = $state(0);
 	let pickerColor = $state<{ r: number; g: number; b: number } | null>(null);
 	let canvasContextOpen = $state(false);
-	let canvasContextLayers = $state<CanvasLayerCandidate[]>([]);
-	let lastStackScopeAt = 0;
+	let canvasContextLayers = $state.raw<CanvasLayerCandidate[]>([]);
+	let lastStackScopeAt = Number.NEGATIVE_INFINITY;
 	let stackFrameRequest: number | null = null;
 	let pendingStackInputs: {
 		items: TimelineItem[];
@@ -249,41 +264,70 @@
 		)
 	);
 	const activeTransitions = $derived(transitionBlendsAtFrame(preparedTransitions, displayFrame));
-	const activeItems = $derived.by(() =>
-		orderedItems.filter(
+	// These lists are recomputed every displayed frame. Returning the previous
+	// array while membership is unchanged keeps keyed blocks and downstream
+	// derived values from re-running per frame.
+	const visualItems = $derived(orderedItems.filter((item) => VISUAL_ITEM_TYPES.has(item.type)));
+	const videoItems = $derived(orderedItems.filter((item) => item.type === 'video'));
+	let previousActiveItems: TimelineItem[] = [];
+	const activeItems = $derived.by(() => {
+		const frame = displayFrame;
+		const next = visualItems.filter(
 			(item) =>
-				[
-					'video',
-					'image',
-					'lottie',
-					'text',
-					'subtitle',
-					'shape',
-					'composition',
-					'background'
-				].includes(item.type) &&
-				((displayFrame >= item.from && displayFrame < item.from + item.durationInFrames) ||
+				!item.disabled &&
+				((frame >= item.from && frame < item.from + item.durationInFrames) ||
 					activeTransitions.has(item.id))
-		)
-	);
+		);
+		previousActiveItems = sameItems(previousActiveItems, next);
+		return previousActiveItems;
+	});
+	const activeItemIds = $derived(new Set(activeItems.map((item) => item.id)));
 	// Keep the nearest cuts decoded before they become visible. Mounting a video
 	// at its first displayed frame leaves a blank while its initial seek settles.
+	let previousMountedItems: TimelineItem[] = [];
 	const mountedItems = $derived.by(() => {
-		const activeIds = new Set(activeItems.map((item) => item.id));
-		const nearby = orderedItems
-			.filter((item) => item.type === 'video' && !activeIds.has(item.id))
-			.map((item) => ({
-				item,
-				distance: Math.min(
-					Math.abs(item.from - displayFrame),
-					Math.abs(item.from + item.durationInFrames - 1 - displayFrame)
-				)
-			}))
-			.filter(({ distance }) => distance <= editorSession.fps * PREPARED_VIDEO_LOOKAHEAD_SECONDS)
-			.toSorted((left, right) => left.distance - right.distance)
-			.slice(0, MAX_PREPARED_VIDEO_LAYERS);
-		for (const { item } of nearby) activeIds.add(item.id);
-		return orderedItems.filter((item) => activeIds.has(item.id));
+		const frame = displayFrame;
+		const lookahead = editorSession.fps * PREPARED_VIDEO_LOOKAHEAD_SECONDS;
+		const mountedIds = new Set(activeItemIds);
+		const nearby: Array<{ item: TimelineItem; distance: number }> = [];
+		for (const item of videoItems) {
+			if (activeItemIds.has(item.id)) continue;
+			const distance = Math.min(
+				Math.abs(item.from - frame),
+				Math.abs(item.from + item.durationInFrames - 1 - frame)
+			);
+			if (distance <= lookahead) nearby.push({ item, distance });
+		}
+		nearby.sort((left, right) => left.distance - right.distance);
+		for (const { item } of nearby.slice(0, MAX_PREPARED_VIDEO_LAYERS)) mountedIds.add(item.id);
+		previousMountedItems = sameItems(
+			previousMountedItems,
+			orderedItems.filter((item) => mountedIds.has(item.id))
+		);
+		return previousMountedItems;
+	});
+	const preparedAudioLayers = $derived(
+		planPreviewAudioLayers({
+			items: timelineStore.items,
+			tracks: timelineStore.tracks,
+			transitions: transitionsStore.list,
+			itemById: timelineStore.itemById,
+			fps: editorSession.fps,
+			busAudioEq: timelineStore.busAudioEq,
+			mediaEntry: (mediaId) => mediaPool.entry(mediaId)
+		})
+	);
+	// Keep keyed layer props tied to the item, not a newly prepared window object.
+	let previousActiveAudioItems: TimelineItem[] = [];
+	const activeAudioItems = $derived.by(() => {
+		const frame = playhead.frame;
+		previousActiveAudioItems = sameItems(
+			previousActiveAudioItems,
+			preparedAudioLayers
+				.filter(({ startFrame, endFrame }) => frame >= startFrame && frame < endFrame)
+				.map(({ item }) => item)
+		);
+		return previousActiveAudioItems;
 	});
 	const previewMixPlan = $derived(
 		planNestedMixdown(
@@ -301,6 +345,25 @@
 				entry.itemId.includes('/') && mediaPool.get(entry.mediaId)?.audioCodecSupported !== false
 		)
 	);
+	let previousActiveNestedMixEntries: typeof nestedMixEntries = [];
+	const activeNestedMixEntries = $derived.by(() => {
+		const seconds = playhead.frame / editorSession.fps;
+		previousActiveNestedMixEntries = sameItems(
+			previousActiveNestedMixEntries,
+			nestedMixEntries.filter(
+				(entry) =>
+					seconds >= entry.whenSeconds && seconds < entry.whenSeconds + entry.durationSeconds
+			)
+		);
+		return previousActiveNestedMixEntries;
+	});
+	const motionContext: AnimatedItemMotionContext = $derived({
+		fps: timelineStore.fps,
+		frameWidth: canvasWidth,
+		frameHeight: canvasHeight,
+		items: timelineStore.items,
+		itemById: timelineStore.itemById
+	});
 	const trackOrderById = $derived(
 		new Map(timelineStore.tracks.map((track) => [track.id, track.order]))
 	);
@@ -319,49 +382,24 @@
 			activeItems.some((item) => hasCornerPin(item.cornerPin)) ||
 			activeItems.some(
 				(item) =>
-					Math.abs(
-						resolveAnimatedItemAt(item, displayFrame, {
-							fps: timelineStore.fps,
-							frameWidth: canvasWidth,
-							frameHeight: canvasHeight,
-							items: timelineStore.items
-						}).crop?.softness ?? 0
-					) > 0.0001
+					Math.abs(resolveAnimatedItemAt(item, displayFrame, motionContext).crop?.softness ?? 0) >
+					0.0001
 			) ||
 			activeItems.some(
 				(item) =>
 					isNonNormalBlend(item.blendMode) &&
-					(resolveAnimatedItemAt(item, displayFrame, {
-						fps: timelineStore.fps,
-						frameWidth: canvasWidth,
-						frameHeight: canvasHeight,
-						items: timelineStore.items
-					}).transform?.opacity ?? 1) > 0
+					(resolveAnimatedItemAt(item, displayFrame, motionContext).transform?.opacity ?? 1) > 0
 			)
 	);
 	const selectedItem = $derived(
 		selectedItemId ? activeItems.find((item) => item.id === selectedItemId) : undefined
 	);
 	const selectedResolved = $derived(
-		selectedItem
-			? resolveAnimatedItemAt(selectedItem, displayFrame, {
-					fps: timelineStore.fps,
-					frameWidth: canvasWidth,
-					frameHeight: canvasHeight,
-					items: timelineStore.items
-				})
-			: undefined
+		selectedItem ? resolveAnimatedItemAt(selectedItem, displayFrame, motionContext) : undefined
 	);
 	const selectedItems = $derived(activeItems.filter((item) => selectedItemIds.includes(item.id)));
 	const selectedResolvedItems = $derived(
-		selectedItems.map((item) =>
-			resolveAnimatedItemAt(item, displayFrame, {
-				fps: timelineStore.fps,
-				frameWidth: canvasWidth,
-				frameHeight: canvasHeight,
-				items: timelineStore.items
-			})
-		)
+		selectedItems.map((item) => resolveAnimatedItemAt(item, displayFrame, motionContext))
 	);
 	const groupSelectionLocked = $derived(
 		selectedItems.some((item) => isTrackEffectivelyLocked(item.trackId, timelineStore.tracks))
@@ -372,23 +410,18 @@
 	const canvasContextDisabled = $derived(
 		editingText || colorPreviewStore.activePicker !== null || spatialEffectEditorStore.isEditing
 	);
-	const canvasLayerCandidates = $derived(
+	// Only the canvas context menu needs every layer's resolved bounds; build them on open.
+	const canvasLayerCandidates = (): CanvasLayerCandidate[] =>
 		activeItems.map((item) => ({
 			item,
 			trackName:
 				timelineStore.tracks.find((track) => track.id === item.trackId)?.name ?? item.trackId,
 			transform: resolvedTransformForItem(
-				resolveAnimatedItemAt(item, displayFrame, {
-					fps: timelineStore.fps,
-					frameWidth: canvasWidth,
-					frameHeight: canvasHeight,
-					items: timelineStore.items
-				}),
+				resolveAnimatedItemAt(item, displayFrame, motionContext),
 				canvasWidth,
 				canvasHeight
 			)
-		}))
-	);
+		}));
 	const spatialEditingSelected = $derived(
 		spatialEffectEditorStore.isEditing &&
 			spatialEffectEditorStore.editingItemId === selectedItem?.id
@@ -396,10 +429,6 @@
 	const timelineMediaIds = $derived(
 		new Set(timelineStore.items.flatMap((item) => (item.mediaId ? [item.mediaId] : [])))
 	);
-	const preparingProxy = $derived.by(() => {
-		const entry = Object.entries(proxyProgress).find(([, progress]) => progress < 1);
-		return entry ? { mediaId: entry[0], progress: entry[1] } : null;
-	});
 	const diagnosticSnapshot = $derived(previewDiagnostics.snapshot);
 	const diagnosticClip = $derived(selectedItem?.type === 'video' ? selectedItem : undefined);
 
@@ -462,7 +491,7 @@
 				})
 				.catch((error) => {
 					if (destroyed) return;
-					if (error instanceof DOMException && error.name === 'AbortError') {
+					if (isAbortError(error)) {
 						attemptedProxyIds.delete(media.id);
 					}
 					const remaining = { ...proxyProgress };
@@ -648,19 +677,11 @@
 		void displayFrame;
 		void colorPreviewStore.comparisonMode;
 		void colorPreviewStore.comparisonItemIds;
-		// Effect edits replace these arrays in place on the timeline items.
-		// Read them here because the animation-frame callback is not reactive.
-		for (const item of activeItems) {
-			void item.effects;
-			// Masks have no visible source raster to announce changes to their matte settings.
-			if (item.type === 'shape' && item.isMask === true) {
-				void item.maskInvert;
-				void item.maskType;
-				void item.maskFeather;
-				void item.maskOpacity;
-			}
-		}
-		for (const { layer } of adjustmentLayers) void layer.effects;
+		// Timeline edits publish new item objects, so these lists change identity
+		// whenever an active item or adjustment layer changes (effects, mask
+		// settings). Read them here because the animation-frame callback is not reactive.
+		void activeItems;
+		void adjustmentLayers;
 		scheduleStackFrame();
 	});
 
@@ -679,12 +700,7 @@
 		}
 		const frame = displayFrame;
 		const resolveVisualItem = (item: TimelineItem, beforeColor: boolean) => {
-			const baseResolved = resolveAnimatedItemAt(item, frame, {
-				fps: timelineStore.fps,
-				frameWidth: canvasWidth,
-				frameHeight: canvasHeight,
-				items: timelineStore.items
-			});
+			const baseResolved = resolveAnimatedItemAt(item, frame, motionContext);
 			const directDraft = item.id === selectedItemId;
 			const resolved = scaleItemForCanvas(
 				{
@@ -812,6 +828,10 @@
 		if (!captureRequested && !scopeCaptureDue(lastStackScopeAt, now, isPlaying)) return;
 		lastStackScopeAt = now;
 		const { width, height } = resolveScopeSampleSize(isPlaying);
+		if (scopeSamples.gpuReader && !captureRequested) {
+			scopeSamples.publishBitmap(sampleItemId, canvas, width, height);
+			return;
+		}
 		const sample = new OffscreenCanvas(width, height);
 		const context = sample.getContext('2d', {
 			willReadFrequently: captureRequested
@@ -1037,10 +1057,13 @@
 			const property = rawProperty as KeyframeProperty;
 			committedValues[property] = value;
 		}
-		const committed = setAnimatedProperties(selectedItemId, frame, committedValues, (property) =>
-			autoKeyframeStore.isEnabled(selectedItemId ?? '', property)
+		const committed = setAnimatedProperties(
+			selectedItemId,
+			frame,
+			committedValues,
+			() => autoKeyframeStore.recording
 		);
-		if (!committed) toast.error(m.video_editor_keyframe_transition_blocked());
+		if (!committed) showToast(m.video_editor_keyframe_transition_blocked(), 'error');
 		return committed;
 	}
 
@@ -1053,7 +1076,7 @@
 		if (!itemId) return false;
 		const local = localCanvasValuesForItem(itemId, frame, { x, y });
 		const committed = setPositionAtFrame(itemId, frame, local.x ?? x, local.y ?? y);
-		if (!committed) toast.error(m.video_editor_keyframe_transition_blocked());
+		if (!committed) showToast(m.video_editor_keyframe_transition_blocked(), 'error');
 		return committed;
 	}
 
@@ -1066,14 +1089,8 @@
 		const item = timelineStore.itemById.get(itemId);
 		const hasParent = Boolean(item?.transformParent);
 		const hasLayers = (item?.motionLayers?.length ?? 0) > 0;
-		const hasModifiers = (item?.motionModifiers?.length ?? 0) > 0;
-		if (!hasParent && !hasLayers && !hasModifiers) return values;
-		const context = {
-			fps: timelineStore.fps,
-			frameWidth: canvasWidth,
-			frameHeight: canvasHeight,
-			items: timelineStore.items
-		};
+		if (!hasParent && !hasLayers) return values;
+		const context = motionContext;
 		const world = resolvedTransformForItem(
 			resolveAnimatedItemAt(item!, frame, context),
 			canvasWidth,
@@ -1112,17 +1129,6 @@
 					return worldToLocalTransform(world, item!.transformParent!, parentWorld);
 				})()
 			: world;
-		if (hasModifiers) {
-			local = {
-				...local,
-				...removeMotionModifiers(local, item!.motionModifiers, {
-					frame: frame - item!.from,
-					fps: timelineStore.fps,
-					frameWidth: canvasWidth,
-					frameHeight: canvasHeight
-				})
-			};
-		}
 		if (hasLayers) {
 			local = {
 				...local,
@@ -1152,12 +1158,7 @@
 			const item = timelineStore.itemById.get(itemId);
 			if (!item) return false;
 			const resolved = resolvedTransformForItem(
-				resolveAnimatedItemAt(item, frame, {
-					fps: timelineStore.fps,
-					frameWidth: canvasWidth,
-					frameHeight: canvasHeight,
-					items: timelineStore.items
-				}),
+				resolveAnimatedItemAt(item, frame, motionContext),
 				canvasWidth,
 				canvasHeight
 			);
@@ -1177,8 +1178,7 @@
 				(activeVectorKeyframes(item, 'scale') ||
 					item.keyframes?.width ||
 					item.keyframes?.height ||
-					autoKeyframeStore.isEnabled(itemId, 'width') ||
-					autoKeyframeStore.isEnabled(itemId, 'height'))
+					autoKeyframeStore.recording)
 			);
 			planned.push({
 				itemId,
@@ -1195,7 +1195,7 @@
 						frame,
 						values,
 						(property) =>
-							autoKeyframeStore.isEnabled(itemId, property) ||
+							autoKeyframeStore.recording ||
 							(forceTextFrameScope && GROUP_TEXT_ANIMATED_PROPERTY_SET.has(property))
 					)
 				)
@@ -1204,35 +1204,22 @@
 			}
 			return true;
 		});
-		if (!committed) toast.error(m.video_editor_keyframe_transition_blocked());
+		if (!committed) showToast(m.video_editor_keyframe_transition_blocked(), 'error');
 		return committed;
 	}
 
-	function visualNudgeDelta(event: KeyboardEvent): { x: number; y: number } | null {
-		const bindings = keyboardShortcuts.bindings;
-		const matches = (id: EditorShortcutId) => eventMatchesShortcut(event, bindings[id]);
-		if (matches('NUDGE_LEFT_LARGE')) return { x: -10, y: 0 };
-		if (matches('NUDGE_RIGHT_LARGE')) return { x: 10, y: 0 };
-		if (matches('NUDGE_UP_LARGE')) return { x: 0, y: -10 };
-		if (matches('NUDGE_DOWN_LARGE')) return { x: 0, y: 10 };
-		if (matches('NUDGE_LEFT')) return { x: -1, y: 0 };
-		if (matches('NUDGE_RIGHT')) return { x: 1, y: 0 };
-		if (matches('NUDGE_UP')) return { x: 0, y: -1 };
-		if (matches('NUDGE_DOWN')) return { x: 0, y: 1 };
-		return null;
-	}
+	const NUDGE_DELTAS = new Map<EditorShortcutId, { x: number; y: number }>([
+		['NUDGE_LEFT_LARGE', { x: -10, y: 0 }],
+		['NUDGE_RIGHT_LARGE', { x: 10, y: 0 }],
+		['NUDGE_UP_LARGE', { x: 0, y: -10 }],
+		['NUDGE_DOWN_LARGE', { x: 0, y: 10 }],
+		['NUDGE_LEFT', { x: -1, y: 0 }],
+		['NUDGE_RIGHT', { x: 1, y: 0 }],
+		['NUDGE_UP', { x: 0, y: -1 }],
+		['NUDGE_DOWN', { x: 0, y: 1 }]
+	]);
 
-	function handleVisualNudgeShortcut(event: KeyboardEvent): void {
-		if (
-			event.defaultPrevented ||
-			editorShortcutTargetIsDisabled(event.target) ||
-			(event.target instanceof HTMLElement &&
-				Boolean(event.target.closest('[data-composition-shortcuts]'))) ||
-			canvasContextDisabled
-		)
-			return;
-		const delta = visualNudgeDelta(event);
-		if (!delta) return;
+	function nudgeItems(): TimelineItem[] {
 		const selectedIds = new Set(selectedItemIds);
 		if (selectedItemId) selectedIds.add(selectedItemId);
 		const items = timelineStore.items.filter(
@@ -1241,29 +1228,52 @@
 				item.type !== 'audio' &&
 				item.type !== 'adjustment' &&
 				item.type !== 'controller' &&
-				timelineStore.currentFrame >= item.from &&
-				timelineStore.currentFrame < item.from + item.durationInFrames
+				playhead.frame >= item.from &&
+				playhead.frame < item.from + item.durationInFrames
 		);
-		if (
-			items.length === 0 ||
-			items.some((item) => isTrackEffectivelyLocked(item.trackId, timelineStore.tracks))
-		)
-			return;
-		event.preventDefault();
+		return items.some((item) => isTrackEffectivelyLocked(item.trackId, timelineStore.tracks))
+			? []
+			: items;
+	}
+
+	// Canvas-pixel nudge of the selected visual items (Shift+Arrow, x10 with Mod).
+	const nudgeCommand = defineEditorCommand({
+		id: 'preview.nudge',
+		label: shortcutCommandLabels.NUDGE_RIGHT,
+		scope: 'preview',
+		shortcuts: [...NUDGE_DELTAS.keys()],
+		repeat: true,
+		enabled: (ctx) => {
+			const target = ctx.event?.target;
+			// Shift+Arrow steps ten frames unless the preview has focus.
+			if (
+				canvasContextDisabled ||
+				!(target instanceof HTMLElement) ||
+				!target.closest('[data-editor-protected="preview"]') ||
+				target.closest('[data-composition-shortcuts]')
+			)
+				return m.video_editor_command_reason_unavailable();
+			return nudgeItems().length > 0 || m.video_editor_command_reason_select_clip();
+		},
+		run: (ctx) => {
+			const delta = ctx.shortcut ? NUDGE_DELTAS.get(ctx.shortcut) : undefined;
+			const items = nudgeItems();
+			if (delta && items.length > 0) nudgeSelection(items, delta);
+			return { ok: true };
+		}
+	});
+	$effect(() => editorCommands.register([nudgeCommand]));
+
+	function nudgeSelection(items: TimelineItem[], delta: { x: number; y: number }): void {
 		if (items.length === 1) {
 			const transform = resolvedTransformForItem(
-				resolveAnimatedItemAt(items[0]!, timelineStore.currentFrame, {
-					fps: timelineStore.fps,
-					frameWidth: canvasWidth,
-					frameHeight: canvasHeight,
-					items: timelineStore.items
-				}),
+				resolveAnimatedItemAt(items[0]!, playhead.frame, motionContext),
 				canvasWidth,
 				canvasHeight
 			);
 			if (
 				commitCanvasPosition(
-					timelineStore.currentFrame,
+					playhead.frame,
 					transform.x + delta.x,
 					transform.y + delta.y,
 					items[0]!.id
@@ -1276,12 +1286,7 @@
 			items.map((item) => [
 				item.id,
 				resolvedTransformForItem(
-					resolveAnimatedItemAt(item, timelineStore.currentFrame, {
-						fps: timelineStore.fps,
-						frameWidth: canvasWidth,
-						frameHeight: canvasHeight,
-						items: timelineStore.items
-					}),
+					resolveAnimatedItemAt(item, playhead.frame, motionContext),
 					canvasWidth,
 					canvasHeight
 				)
@@ -1292,12 +1297,12 @@
 			delta.x,
 			delta.y
 		);
-		if (commitGroupTransforms(timelineStore.currentFrame, translated)) onedit();
+		if (commitGroupTransforms(playhead.frame, translated)) onedit();
 	}
 
 	function createCanvasSpatialTangents(frame: number): boolean {
 		const committed = selectedItemId ? createPositionSpatialTangents(selectedItemId, frame) : false;
-		if (!committed) toast.error(m.video_editor_keyframe_transition_blocked());
+		if (!committed) showToast(m.video_editor_keyframe_transition_blocked(), 'error');
 		return committed;
 	}
 
@@ -1306,7 +1311,7 @@
 		const committed = selectedItemId
 			? setPositionSpatialTangents(selectedItemId, frame, localSpatial)
 			: false;
-		if (!committed) toast.error(m.video_editor_keyframe_transition_blocked());
+		if (!committed) showToast(m.video_editor_keyframe_transition_blocked(), 'error');
 		return committed;
 	}
 
@@ -1317,12 +1322,7 @@
 		if (!selectedItemId) return spatial;
 		const item = timelineStore.itemById.get(selectedItemId);
 		if (!item?.transformParent) return spatial;
-		const context = {
-			fps: timelineStore.fps,
-			frameWidth: canvasWidth,
-			frameHeight: canvasHeight,
-			items: timelineStore.items
-		};
+		const context = motionContext;
 		const local = resolvedTransformForItem(
 			resolveAnimatedItemLocalAt(item, frame, context),
 			canvasWidth,
@@ -1359,18 +1359,8 @@
 	}
 
 	function commitCanvasText(text: string): void {
-		if (!selectedItemId || !selectedItem) return;
-		updateItemProperties(
-			selectedItemId,
-			{
-				text,
-				textSpans: selectedItem.textSpans
-					? replaceTextSpanCopy(selectedItem.textSpans, text)
-					: undefined,
-				label: text.slice(0, 48) || selectedItem.label
-			},
-			'UPDATE_TEXT_ON_CANVAS'
-		);
+		if (!selectedItemId) return;
+		setTextContent(selectedItemId, text, 'UPDATE_TEXT_ON_CANVAS');
 	}
 
 	function commitCanvasCornerPin(cornerPin: TimelineItemCornerPin): void {
@@ -1393,7 +1383,7 @@
 			canvasHeight
 		);
 		canvasContextLayers = point
-			? canvasLayersAtPoint(canvasLayerCandidates, point, canvasWidth, canvasHeight)
+			? canvasLayersAtPoint(canvasLayerCandidates(), point, canvasWidth, canvasHeight)
 			: [];
 	}
 
@@ -1413,13 +1403,22 @@
 	}
 
 	function setCanvasContextOpen(open: boolean): void {
-		canvasContextOpen = open && canvasContextLayers.length > 0;
+		canvasContextOpen = open && timelineStore.items.length > 0;
+	}
+
+	function runFrameCommand(id: string, args: Record<string, string> = {}): void {
+		canvasContextOpen = false;
+		void editorCommands.invoke(id, args);
 	}
 
 	function selectCanvasContextLayer(itemId: string): void {
 		selectedItemId = itemId;
 		selectedItemIds = [itemId];
 		canvasContextOpen = false;
+	}
+
+	function resumePreviewAudio(event: PointerEvent): void {
+		if (event.button === 0) resumeAudioMixer();
 	}
 
 	function deselectFromEmptyPreview(event: PointerEvent): void {
@@ -1450,14 +1449,13 @@
 	});
 </script>
 
-<svelte:window onkeydown={handleVisualNudgeShortcut} />
-
 <div
 	class="editor-protected-surface fullscreen:p-6 [container-type:size] flex min-h-0 flex-1 overflow-auto bg-[var(--canvas-pasteboard)] p-2 sm:p-2 xl:p-3"
 	data-editor-protected="preview"
 	data-program-pasteboard
 	role="region"
 	aria-label={m.video_editor_program_monitor()}
+	onpointerdowncapture={resumePreviewAudio}
 	onpointerdown={deselectFromEmptyPreview}
 >
 	<ContextMenu.Root open={canvasContextOpen} onOpenChange={setCanvasContextOpen}>
@@ -1467,7 +1465,7 @@
 				<div
 					{...props}
 					bind:this={viewport}
-					class="[container-type:size] relative m-auto shrink-0 overflow-hidden rounded-sm bg-black shadow-[0_14px_42px_oklch(0.04_0.01_55_/_0.62)] ring-1 ring-white/12 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(0.66_0.14_45)]"
+					class="[container-type:size] relative m-auto shrink-0 overflow-hidden rounded-sm bg-black shadow-[0_14px_42px_var(--video-editor-shadow)] ring-1 ring-white/12 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(0.66_0.14_45)]"
 					data-program-monitor
 					tabindex="0"
 					role="application"
@@ -1479,35 +1477,25 @@
 						: `aspect-ratio:${aspect}; width:${canvasWidth * previewPlaybackSettings.zoom}px;`}
 				>
 					{#if activeItems.length === 0}
-						<div
-							class="flex size-full items-center justify-center"
-							role="img"
-							aria-label={m.video_editor_preview_empty()}
-							title={m.video_editor_preview_empty()}
-						>
-							<ProtectedIcon
-								icon="media-video"
-								class="size-4 text-[oklch(0.65_0.015_55)] opacity-60"
-							/>
-						</div>
+						<Tip label={m.video_editor_preview_empty()}>
+							{#snippet trigger(props)}
+								<div
+									{...props}
+									class="flex size-full items-center justify-center"
+									role="img"
+									aria-label={m.video_editor_preview_empty()}
+								>
+									<ProtectedIcon
+										icon="media-video"
+										class="size-4 text-[var(--video-editor-muted)] opacity-60"
+									/>
+								</div>
+							{/snippet}
+						</Tip>
 					{:else}
 						{#if isPlaying && editorSession.transportMode === 'shuttle'}
-							<div class="absolute top-2 left-2 z-30">
+							<div class="absolute start-2 top-2 z-30">
 								<ShuttleIndicator active={isPlaying} playbackRate={shuttleRate} />
-							</div>
-						{/if}
-						{#if preparingProxy}
-							<div
-								class="absolute bottom-2 left-1/2 z-40 flex h-6 max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-1.5 truncate rounded border border-white/10 bg-black/75 px-2 text-[10px] whitespace-nowrap text-white shadow-lg backdrop-blur"
-								role="status"
-								aria-live="polite"
-								data-proxy-progress
-							>
-								<span
-									class="size-1.5 animate-pulse rounded-full bg-sky-400 motion-reduce:animate-none"
-								></span>
-								{m.video_editor_proxy_preparing()}
-								<span class="tabular-nums">{Math.round(preparingProxy.progress * 100)}%</span>
 							</div>
 						{/if}
 						{#if needsStackedComposition}
@@ -1535,27 +1523,35 @@
 										data-color-before-preview
 									></canvas>
 									<!-- split divider is self-evident; before/after pills removed (state lives in the slider tooltip) -->
-									<button
-										type="button"
-										role="slider"
-										class="absolute top-0 z-10 h-full w-[22px] -translate-x-1/2 cursor-ew-resize focus-visible:outline-2 focus-visible:outline-white"
-										style:left={`${colorPreviewStore.splitPosition * 100}%`}
-										title={m.video_editor_color_split_position()}
-										aria-label={m.video_editor_color_split_position()}
-										aria-valuemin="5"
-										aria-valuemax="95"
-										aria-valuenow={Math.round(colorPreviewStore.splitPosition * 100)}
-										aria-valuetext={formatSplitPositionText(colorPreviewStore.splitPosition)}
-										onpointerdown={startSplitDrag}
-										onpointermove={moveSplit}
-										onkeydown={splitKeydown}
+									<Tip
+										label={m.video_editor_color_split_position()}
+										hint={formatSplitPositionText(colorPreviewStore.splitPosition)}
 									>
-										<span class="mx-auto block h-full w-px bg-white shadow-[0_0_0_1px_black]"
-										></span>
-										<span
-											class="absolute top-1/2 left-1/2 size-2.5 -translate-1/2 rounded-full border border-black bg-white"
-										></span>
-									</button>
+										{#snippet trigger(props)}
+											<button
+												{...mergeProps(props, {
+													onpointerdown: startSplitDrag,
+													onpointermove: moveSplit,
+													onkeydown: splitKeydown
+												})}
+												type="button"
+												role="slider"
+												class="absolute top-0 z-10 h-full w-[22px] -translate-x-1/2 cursor-ew-resize focus-visible:outline-2 focus-visible:outline-white"
+												style:left={`${colorPreviewStore.splitPosition * 100}%`}
+												aria-label={m.video_editor_color_split_position()}
+												aria-valuemin="5"
+												aria-valuemax="95"
+												aria-valuenow={Math.round(colorPreviewStore.splitPosition * 100)}
+												aria-valuetext={formatSplitPositionText(colorPreviewStore.splitPosition)}
+											>
+												<span class="mx-auto block h-full w-px bg-white shadow-[0_0_0_1px_black]"
+												></span>
+												<span
+													class="absolute top-1/2 left-1/2 size-2.5 -translate-1/2 rounded-full border border-black bg-white"
+												></span>
+											</button>
+										{/snippet}
+									</Tip>
 								{/if}
 							</div>
 						{/if}
@@ -1563,7 +1559,7 @@
 							{@const itemMedia = mediaPool.get(item.mediaId ?? '')}
 							<PreviewLayer
 								{item}
-								active={activeItems.some((active) => active.id === item.id)}
+								active={activeItemIds.has(item.id)}
 								{displayFrame}
 								url={itemMedia &&
 								shouldUseAutomaticProxy(itemMedia, previewPlaybackSettings.previewQuality) &&
@@ -1597,7 +1593,7 @@
 								items={selectedResolvedItems}
 								{canvasWidth}
 								{canvasHeight}
-								currentFrame={timelineStore.currentFrame}
+								currentFrame={playhead.frame}
 								{isPlaying}
 								snappingEnabled={editorSettings.canvasSnapEnabled}
 								snapItems={activeItems}
@@ -1618,24 +1614,19 @@
 									sourceItem={selectedItem}
 									{canvasWidth}
 									{canvasHeight}
-									currentFrame={timelineStore.currentFrame}
+									currentFrame={playhead.frame}
 									{onedit}
 								/>
 							{:else}
 								<OnCanvasTools
 									item={selectedResolved}
 									motionSourceItem={selectedItem}
-									motionContext={{
-										fps: timelineStore.fps,
-										frameWidth: canvasWidth,
-										frameHeight: canvasHeight,
-										items: timelineStore.items
-									}}
+									{motionContext}
 									{canvasWidth}
 									{canvasHeight}
 									snapItems={activeItems}
 									snappingEnabled={editorSettings.canvasSnapEnabled}
-									currentFrame={timelineStore.currentFrame}
+									currentFrame={playhead.frame}
 									{isPlaying}
 									ontransformdraft={(value) => (draftTransform = value)}
 									oncropdraft={(value) => (draftCrop = value)}
@@ -1651,6 +1642,9 @@
 									{onedit}
 								/>
 							{/if}
+						{/if}
+						{#if previewPlaybackSettings.safeArea}
+							<SafeAreaOverlay {canvasWidth} {canvasHeight} />
 						{/if}
 						{#if colorPreviewStore.activePicker}
 							<button
@@ -1708,20 +1702,28 @@
 						{candidate.trackName}
 					</span>
 					{#if candidate.item.id === selectedItemId}
-						<span class="text-[oklch(0.72_0.15_50)]" aria-hidden="true">✓</span>
+						<span class="text-[var(--video-editor-accent)]" aria-hidden="true">✓</span>
 					{/if}
 				</ContextMenu.Item>
 			{/each}
+			{#if canvasContextLayers.length > 0}
+				<ContextMenu.Separator />
+			{/if}
+			<ContextMenu.Item onclick={() => runFrameCommand('preview.saveFrame', { format: 'png' })}>
+				{m.video_editor_save_frame_png()}
+			</ContextMenu.Item>
+			<ContextMenu.Item onclick={() => runFrameCommand('preview.saveFrame', { format: 'jpeg' })}>
+				{m.video_editor_save_frame_jpeg()}
+			</ContextMenu.Item>
+			<ContextMenu.Item onclick={() => runFrameCommand('preview.copyFrame')}>
+				{m.video_editor_copy_frame()}
+			</ContextMenu.Item>
 		</ContextMenu.Content>
 	</ContextMenu.Root>
-	{#each timelineStore.items.filter((item) => {
-		const mediaEntry = item.mediaId ? mediaPool.entry(item.mediaId) : null;
-		const owner = resolveAudioOwner( { item, tracks: timelineStore.tracks, allItems: timelineStore.items, mediaEntry, usesSeparateProxyAudio: false, usesProcessedAudio: requiresProcessedPreviewAudioForTimeline(item, timelineStore.tracks, timelineStore.busAudioEq) } );
-		return (owner === 'processed' || (owner === 'embedded' && item.type === 'audio')) && isAudioTransitionParticipantAtFrame(item, timelineStore.currentFrame, transitionsStore.list, timelineStore.itemById, editorSession.fps);
-	}) as item (item.id)}
+	{#each activeAudioItems as item (item.id)}
 		<PreviewAudioLayer {item} url={urls[item.mediaId ?? '']} duckWindows={previewDuckWindows} />
 	{/each}
-	{#each nestedMixEntries.filter((entry) => timelineStore.currentFrame / editorSession.fps >= entry.whenSeconds && timelineStore.currentFrame / editorSession.fps < entry.whenSeconds + entry.durationSeconds) as entry (entry.itemId)}
+	{#each activeNestedMixEntries as entry (entry.itemId)}
 		<PreviewMixEntryLayer {entry} url={urls[entry.mediaId]} duckWindows={previewDuckWindows} />
 	{/each}
 </div>

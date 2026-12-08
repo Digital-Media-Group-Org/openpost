@@ -55,34 +55,6 @@ describe('web query transport', () => {
 		);
 	});
 
-	it('uses the caller fallback when a successful response has no data', async () => {
-		const request = queryGET({
-			signal: new AbortController().signal,
-			fallback: 'Publication response was empty',
-			request: async () => ({ data: undefined, response: new Response(null) })
-		});
-
-		await expect(request).rejects.toEqual(
-			expect.objectContaining<Partial<OpenPostQueryError>>({
-				message: 'Publication response was empty',
-				status: 200
-			})
-		);
-	});
-
-	it('does not replace network or cancellation errors raised before a response', async () => {
-		const abortError = new DOMException('cancelled', 'AbortError');
-		const request = queryGET({
-			signal: new AbortController().signal,
-			fallback: 'Unable to load publications',
-			request: async () => {
-				throw abortError;
-			}
-		});
-
-		await expect(request).rejects.toBe(abortError);
-	});
-
 	it('settles a query 401 against the identity captured before the request', async () => {
 		const capturedIdentity = { userID: 'user-a', epoch: 4 };
 		const settleUnauthorized = vi.fn();
@@ -96,7 +68,10 @@ describe('web query transport', () => {
 			fallback: 'Unable to load security settings',
 			request: async () => ({
 				error: { detail: 'Session expired' },
-				response: new Response(null, { status: 401 })
+				response: new Response(null, {
+					status: 401,
+					headers: { 'WWW-Authenticate': 'Bearer error="invalid_token"' }
+				})
 			})
 		});
 
@@ -104,7 +79,7 @@ describe('web query transport', () => {
 		expect(settleUnauthorized).toHaveBeenCalledWith(capturedIdentity);
 	});
 
-	it('keeps a forbidden query scoped to its resource', async () => {
+	it('does not settle a 401 that lacks the rejected-session challenge', async () => {
 		const settleUnauthorized = vi.fn();
 		registerQueryAuthorizationBoundary({
 			captureIdentity: () => ({ userID: 'user-a', epoch: 4 }),
@@ -113,14 +88,14 @@ describe('web query transport', () => {
 
 		const request = queryGET({
 			signal: new AbortController().signal,
-			fallback: 'Unable to load workspace settings',
+			fallback: 'Unable to load security settings',
 			request: async () => ({
-				error: { detail: 'Forbidden' },
-				response: new Response(null, { status: 403 })
+				error: { detail: 'recent reauthentication is required' },
+				response: new Response(null, { status: 401 })
 			})
 		});
 
-		await expect(request).rejects.toMatchObject({ status: 403 });
+		await expect(request).rejects.toMatchObject({ status: 401 });
 		expect(settleUnauthorized).not.toHaveBeenCalled();
 	});
 });

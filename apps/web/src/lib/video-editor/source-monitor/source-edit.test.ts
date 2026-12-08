@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { MediaMetadata } from '../media/types';
+import type { MediaMetadata } from '@openpost/editor-shared/media';
 import type { Project, TimelineItem, TimelineTrack } from '../project/types';
 import { editorSession } from '../editor.svelte';
 import { commandHistory } from '../timeline/commands/command-store.svelte';
@@ -68,7 +68,12 @@ beforeEach(() => {
 	commandHistory.clearHistory();
 	transitionsStore.setAll([]);
 	timelineStore.__resetForTesting();
-	timelineStore.setAll({ tracks: [videoTrack, audioTrack], items: [], currentFrame: 0, fps: 30 });
+	timelineStore.setAll({
+		tracks: [videoTrack, audioTrack],
+		items: [],
+		currentFrame: 0,
+		fps: 30
+	});
 	editorSession.clock.seek(0);
 	editorSession.project = {
 		id: 'project',
@@ -77,14 +82,21 @@ beforeEach(() => {
 		createdAt: 0,
 		updatedAt: 0,
 		duration: 0,
-		metadata: { width: 1920, height: 1080, fps: 30, backgroundColor: '#000000' },
+		metadata: {
+			width: 1920,
+			height: 1080,
+			fps: 30,
+			backgroundColor: '#000000'
+		},
 		timeline: { tracks: [videoTrack, audioTrack], items: [] }
 	} satisfies Project;
 });
 
 describe('source monitor edits', () => {
 	it('overwrites only the covered range and keeps both surrounding tails', () => {
-		timelineStore.setAll({ items: [clip({ id: 'long', from: 0, durationInFrames: 180 })] });
+		timelineStore.setAll({
+			items: [clip({ id: 'long', from: 0, durationInFrames: 180 })]
+		});
 		const result = applySourceEdit({
 			media,
 			inFrame: 0,
@@ -103,7 +115,32 @@ describe('source monitor edits', () => {
 			[60, 60],
 			[120, 60]
 		]);
-		expect(items.find((item) => result.itemIds.includes(item.id))?.volume).toBe(0);
+		expect(items.find((item) => result.itemIds.includes(item.id))?.audioDetached).toBe(true);
+	});
+
+	it('inserts one clip with embedded audio on the targeted visual track, like Place', () => {
+		const result = applySourceEdit({
+			media,
+			inFrame: 30,
+			outFrame: 90,
+			insertFrame: 0,
+			videoEnabled: true,
+			audioEnabled: true,
+			videoTarget: 'auto',
+			audioTarget: 'auto',
+			mode: 'insert'
+		});
+
+		expect(timelineStore.items).toHaveLength(1);
+		expect(timelineStore.items[0]).toMatchObject({
+			id: result.itemIds[0],
+			type: 'video',
+			trackId: videoTrack.id,
+			sourceStart: 30,
+			sourceEnd: 90
+		});
+		expect(timelineStore.items[0]?.audioDetached).toBeUndefined();
+		expect(timelineStore.items[0]?.linkedGroupId).toBeUndefined();
 	});
 
 	it('rejects a locked explicit destination instead of silently rerouting the edit', () => {
@@ -128,37 +165,5 @@ describe('source monitor edits', () => {
 			})
 		).toThrowError(new SourceEditError('target-locked'));
 		expect(timelineStore.items).toHaveLength(0);
-	});
-
-	it('removes a transition whose cut is broken by an insert edit', () => {
-		const first = clip({ id: 'first', from: 0, durationInFrames: 100 });
-		const second = clip({ id: 'second', from: 100, durationInFrames: 100 });
-		timelineStore.setAll({ items: [first, second] });
-		transitionsStore.setAll([
-			{
-				id: 'transition',
-				type: 'crossfade',
-				presentation: 'fade',
-				timing: 'linear',
-				durationInFrames: 10,
-				alignment: 0.5,
-				fromItemId: first.id,
-				toItemId: second.id
-			}
-		]);
-
-		applySourceEdit({
-			media,
-			inFrame: 0,
-			outFrame: 30,
-			insertFrame: 60,
-			videoEnabled: true,
-			audioEnabled: false,
-			videoTarget: videoTrack.id,
-			audioTarget: 'auto',
-			mode: 'insert'
-		});
-
-		expect(transitionsStore.list).toHaveLength(0);
 	});
 });

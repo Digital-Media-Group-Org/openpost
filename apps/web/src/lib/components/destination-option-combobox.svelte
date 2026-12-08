@@ -1,14 +1,17 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { Button } from '$lib/components/ui/button';
-	import * as Command from '$lib/components/ui/command';
-	import * as Popover from '$lib/components/ui/popover';
-	import { cn } from '$lib/utils';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Command from '#lib/components/ui/command/index.ts';
+	import * as Popover from '#lib/components/ui/popover/index.ts';
+	import { cn } from '#lib/utils.ts';
 
 	interface Option {
 		value: string;
 		label: string;
+		disabled?: boolean;
+		/** Why a disabled option cannot be chosen, shown under its label. */
+		reason?: string;
 	}
 
 	let {
@@ -95,7 +98,7 @@
 				<span class={cn('truncate', !selectedLabel && 'text-muted-foreground')}>
 					{selectedLabel || placeholder}
 				</span>
-				<ThemeIcon role="chevron-down" class="ml-2 size-4 shrink-0 opacity-50" />
+				<ThemeIcon role="chevron-down" class="ms-2 size-4 shrink-0 opacity-50" />
 			</Button>
 		{/snippet}
 	</Popover.Trigger>
@@ -116,7 +119,10 @@
 					<div
 						class="flex min-h-16 items-center justify-center gap-2 px-3 text-xs text-muted-foreground"
 					>
-						<ProtectedIcon icon="loading" class="size-3.5 animate-spin" />
+						<ProtectedIcon
+							icon="loading"
+							class="size-3.5 animate-spin motion-reduce:animate-none"
+						/>
 						{loadingLabel}
 					</div>
 				{:else}
@@ -126,9 +132,18 @@
 							<Command.Item
 								value={`${option.label} ${option.value}`}
 								data-checked={option.value === value}
+								disabled={option.disabled}
+								aria-disabled={option.disabled || undefined}
 								onSelect={() => selectOption(option.value)}
 							>
-								<span class="truncate">{option.label}</span>
+								{#if option.reason}
+									<div class="flex min-w-0 flex-col">
+										<span class="truncate">{option.label}</span>
+										<span class="text-xs text-muted-foreground">{option.reason}</span>
+									</div>
+								{:else}
+									<span class="truncate">{option.label}</span>
+								{/if}
 							</Command.Item>
 						{/each}
 					</Command.Group>

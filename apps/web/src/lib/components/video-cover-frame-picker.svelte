@@ -1,16 +1,16 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { Slider } from '$lib/components/ui/slider';
-	import { getAuthenticatedMediaByID } from '$lib/media-url';
-	import { m } from '$lib/paraglide/messages';
-	import { ProtectedIcon } from '$lib/themes/icons';
-	import type { ComposerSettingValue } from '$lib/components/compose/modes';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Slider } from '#lib/components/ui/slider/index.ts';
+	import { getAuthenticatedMediaByID } from '#lib/media-url.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ProtectedIcon } from '#lib/themes/icons/index.ts';
+	import type { ComposerSettingValue } from '#lib/components/compose/modes.ts';
 	import {
 		captureVideoFrame,
 		clampCoverFrameTimestamp,
 		formatCoverFrameTimestamp
-	} from '$lib/video/cover-frame';
+	} from '#lib/video/cover-frame.ts';
 
 	export interface GeneratedCoverFrame {
 		sourceMediaId: string;
@@ -178,7 +178,6 @@
 		preload="metadata"
 		onloadedmetadata={loadCandidates}
 	></video>
-	<p class="text-xs text-muted-foreground">{m.compose_cover_frame_help()}</p>
 
 	<div class="overflow-hidden rounded-md bg-black">
 		<video
@@ -253,7 +252,7 @@
 			onclick={applyFrame}
 		>
 			{#if applying}
-				<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+				<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
 				{m.compose_cover_frame_applying()}
 			{:else}
 				{m.compose_cover_frame_use()}
@@ -264,11 +263,14 @@
 				type="button"
 				variant="outline"
 				size="sm"
-				class="min-h-11 w-full sm:ml-2 sm:w-auto"
+				class="min-h-11 w-full sm:ms-2 sm:w-auto"
 				disabled={applying || editing}
 				onclick={editFrame}
 			>
-				{#if editing}<ProtectedIcon icon="loading" class="size-4 animate-spin" />{/if}
+				{#if editing}<ProtectedIcon
+						icon="loading"
+						class="size-4 animate-spin motion-reduce:animate-none"
+					/>{/if}
 				{m.compose_cover_frame_edit()}
 			</Button>
 		{/if}

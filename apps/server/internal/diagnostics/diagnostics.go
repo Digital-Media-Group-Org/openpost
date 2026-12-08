@@ -21,7 +21,6 @@ package diagnostics
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -92,7 +91,7 @@ var allowedSurfaces = map[string]struct{}{
 // allowedProviders mirrors the first-party platform allowlist used for
 // product telemetry. Only these values may appear in a report.
 var allowedProviders = map[string]struct{}{
-	"bluesky": {}, "discord": {}, "facebook": {}, "instagram": {},
+	"bluesky": {}, "devnull": {}, "discord": {}, "facebook": {}, "instagram": {},
 	"lemmy": {}, "linkedin": {}, "mastodon": {}, "peertube": {},
 	"piefed": {}, "pinterest": {}, "pixelfed": {}, "telegram": {},
 	"threads": {}, "tiktok": {}, "x": {}, "youtube": {},
@@ -101,7 +100,7 @@ var allowedProviders = map[string]struct{}{
 // allowedDBDrivers and allowedStorageDrivers keep driver identification
 // low-cardinality. Unknown drivers are normalized to "other".
 var allowedDBDrivers = map[string]struct{}{
-	"sqlite": {}, "postgres": {}, "other": {},
+	"postgres": {}, "other": {},
 }
 
 var allowedStorageDrivers = map[string]struct{}{
@@ -531,23 +530,4 @@ func LoadOrCreateInstallationID(path string) (string, error) {
 		return "", fmt.Errorf("persist diagnostics installation ID: %w", err)
 	}
 	return id, nil
-}
-
-// DecodeStrictReport decodes a report payload while rejecting unknown JSON
-// fields, oversized bodies, and trailing data. Unknown fields are rejected
-// because the receiver treats them as untrusted.
-func DecodeStrictReport(data []byte, limit int64) (Report, error) {
-	var report Report
-	if int64(len(data)) > limit {
-		return report, fmt.Errorf("diagnostics report exceeds %d bytes", limit)
-	}
-	decoder := json.NewDecoder(strings.NewReader(string(data)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&report); err != nil {
-		return report, fmt.Errorf("decode diagnostics report: %w", err)
-	}
-	if decoder.More() {
-		return report, fmt.Errorf("diagnostics report has trailing data")
-	}
-	return report, nil
 }

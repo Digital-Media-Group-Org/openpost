@@ -2,19 +2,18 @@ package providerwrite
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
+	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/platform"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/sqlitedialect"
 )
 
 func TestAcceptedCheckpointPreventsReplayAfterLocalFailure(t *testing.T) {
@@ -67,12 +66,126 @@ func TestAmbiguousWriteIsTerminalWithoutReconciliation(t *testing.T) {
 	require.Empty(t, attempt.SafeErrorCode)
 }
 
+func TestClassifiedRejectionOverridesPendingCheckpoint(t *testing.T) {
+	db := newProviderWriteTestDB(t)
+	service := New(db)
+	input := providerWriteTestInput(t, "rejected-after-checkpoint")
+	pending := platform.PublishResult{
+		SubmissionState:   platform.PublishSubmissionPending,
+		ProviderState:     "instagram:v1:story_container_create_started",
+		ProviderReference: "ig1:u:0:-:-",
+		RetrySafety:       platform.PublishRetryReconcileOnly,
+		ReconcileAfter:    time.Minute,
+	}
+	_, err := service.Execute(t.Context(), input, func(_ context.Context, control *Control) (platform.PublishResult, error) {
+		require.NoError(t, control.Begin(pending))
+		require.NoError(t, control.Checkpoint(pending))
+		rejected := pending
+		rejected.SubmissionState = platform.PublishSubmissionRejected
+		rejected.RetrySafety = platform.PublishRetryNever
+		return rejected, &platform.HTTPError{StatusCode: http.StatusBadRequest, Code: "100"}
+	}, nil)
+	require.Error(t, err)
+
+	attempt := latestProviderWriteAttempt(t, db, input.OperationID)
+	require.Equal(t, StatusDefiniteFailure, attempt.Status)
+	require.Equal(t, string(platform.PublishSubmissionRejected), attempt.SubmissionState)
+	require.Equal(t, "provider_rejected", attempt.SafeErrorClass)
+	require.Equal(t, "100", attempt.SafeErrorCode)
+	require.Equal(t, http.StatusBadRequest, attempt.ErrorHTTPStatus)
+}
+
+func TestStoredMetaFailureReconstructsCodeAndSubcodeForReplay(t *testing.T) {
+	db := newProviderWriteTestDB(t)
+	service := New(db)
+	input := providerWriteTestInput(t, "stored-meta-subcode")
+	pending := platform.PublishResult{
+		SubmissionState:   platform.PublishSubmissionPending,
+		ProviderState:     "publish",
+		ProviderReference: "meta-write-1",
+		RetrySafety:       platform.PublishRetryReconcileOnly,
+	}
+	sendCalls := 0
+	send := func(_ context.Context, control *Control) (platform.PublishResult, error) {
+		sendCalls++
+		require.NoError(t, control.Begin(pending))
+		require.NoError(t, control.Checkpoint(pending))
+		return pending, nil
+	}
+	_, err := service.Execute(t.Context(), input, send, nil)
+	require.Error(t, err)
+
+	metaFailure := &platform.HTTPError{
+		StatusCode: http.StatusBadRequest,
+		Code:       "meta:nonexistent:100:33",
+		Subcode:    "33",
+	}
+	_, err = service.Execute(t.Context(), input, send, func(context.Context, string) (platform.PublishResult, error) {
+		return platform.PublishResult{SubmissionState: platform.PublishSubmissionRejected}, metaFailure
+	})
+	require.Error(t, err)
+	attempt := latestProviderWriteAttempt(t, db, input.OperationID)
+	require.Equal(t, StatusDefiniteFailure, attempt.Status)
+	require.Equal(t, "meta:nonexistent:100:33:subcode:33", attempt.SafeErrorCode)
+
+	_, err = service.Execute(t.Context(), input, func(context.Context, *Control) (platform.PublishResult, error) {
+		sendCalls++
+		return platform.PublishResult{}, nil
+	}, nil)
+	var replayed *platform.HTTPError
+	require.ErrorAs(t, err, &replayed)
+	require.Equal(t, "meta:nonexistent:100:33", replayed.Code)
+	require.Equal(t, "33", replayed.Subcode)
+	require.Equal(t, http.StatusBadRequest, replayed.StatusCode)
+	require.Equal(t, 1, sendCalls, "a never-retry Meta rejection must not be sent again")
+}
+
+func TestSplitStoredProviderErrorCodeLeavesUnboundedOrAmbiguousLegacyValuesOpaque(t *testing.T) {
+	for _, value := range []string{
+		"legacy:provider:code",
+		"meta:subcode:old:subcode:33",
+		strings.Repeat("x", 97) + ":subcode:33",
+		"meta:nonexistent:100:33:subcode:bad value",
+	} {
+		code, subcode := splitStoredProviderErrorCode(value)
+		require.Equal(t, value, code)
+		require.Empty(t, subcode)
+	}
+}
+
+func TestAcceptedCheckpointSurvivesLaterMeta10033ErrorWithoutReplay(t *testing.T) {
+	db := newProviderWriteTestDB(t)
+	service := New(db)
+	input := providerWriteTestInput(t, "accepted-meta-error")
+	var calls atomic.Int32
+	result, err := service.Execute(t.Context(), input, func(_ context.Context, control *Control) (platform.PublishResult, error) {
+		calls.Add(1)
+		require.NoError(t, control.Begin(platform.PublishResult{ProviderState: "publish", RetrySafety: platform.PublishRetryNever}))
+		accepted := platform.AcceptedPublishResult("external-accepted")
+		require.NoError(t, control.Checkpoint(accepted))
+		return accepted, &platform.HTTPError{StatusCode: http.StatusBadRequest, Code: "meta:nonexistent:100:33", Subcode: "33"}
+	}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "external-accepted", result.ExternalID)
+
+	result, err = service.Execute(t.Context(), input, func(context.Context, *Control) (platform.PublishResult, error) {
+		calls.Add(1)
+		return platform.PublishResult{}, nil
+	}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "external-accepted", result.ExternalID)
+	require.Equal(t, int32(1), calls.Load())
+	require.Equal(t, StatusAccepted, latestProviderWriteAttempt(t, db, input.OperationID).Status)
+}
+
 func TestAcceptedWriteWithoutNativeIDFailsAmbiguousForManualResolution(t *testing.T) {
 	db := newProviderWriteTestDB(t)
 	service := New(db)
 	input := providerWriteTestInput(t, "accepted-without-id")
 
+	var calls atomic.Int32
 	send := func(_ context.Context, control *Control) (platform.PublishResult, error) {
+		calls.Add(1)
 		require.NoError(t, control.Begin(platform.PublishResult{ProviderState: "create_post", RetrySafety: platform.PublishRetryNever}))
 		accepted := platform.AcceptedPublishResult("")
 		require.NoError(t, control.Checkpoint(accepted))
@@ -81,6 +194,7 @@ func TestAcceptedWriteWithoutNativeIDFailsAmbiguousForManualResolution(t *testin
 	_, err := service.Execute(t.Context(), input, send, nil)
 	require.Error(t, err)
 	require.True(t, IsAmbiguous(err), "expected a terminal ambiguous error, got %v", err)
+	require.Equal(t, int32(1), calls.Load())
 
 	attempt := latestProviderWriteAttempt(t, db, input.OperationID)
 	require.Equal(t, StatusAmbiguous, attempt.Status)
@@ -93,6 +207,7 @@ func TestAcceptedWriteWithoutNativeIDFailsAmbiguousForManualResolution(t *testin
 	_, err = service.Execute(t.Context(), input, send, nil)
 	require.Error(t, err)
 	require.True(t, IsAmbiguous(err), "an id-less acceptance must never be replayed, got %v", err)
+	require.Equal(t, int32(1), calls.Load(), "an id-less acceptance must never be replayed")
 }
 
 func TestAcceptedWriteWithoutIDButWithReferenceStaysAccepted(t *testing.T) {
@@ -196,16 +311,7 @@ func TestStaleWorkerAttemptBecomesAmbiguousBeforeJobRecovery(t *testing.T) {
 
 func newProviderWriteTestDB(t *testing.T) *bun.DB {
 	t.Helper()
-	sqlDB, err := sql.Open("sqlite3", fmt.Sprintf("file:%s?mode=memory&cache=shared&_busy_timeout=5000", uuid.NewString()))
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(8)
-	db := bun.NewDB(sqlDB, sqlitedialect.New())
-	for _, model := range []interface{}{(*models.ProviderWriteAttempt)(nil), (*models.Job)(nil)} {
-		_, err = db.NewCreateTable().Model(model).IfNotExists().Exec(t.Context())
-		require.NoError(t, err)
-	}
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	return db
+	return testdb.NewNoFK(t)
 }
 
 func providerWriteTestInput(t *testing.T, operationID string) Input {
@@ -226,4 +332,169 @@ func latestProviderWriteAttempt(t *testing.T, db *bun.DB, operationID string) mo
 		Where("operation_id = ?", operationID).
 		Order("attempt_number DESC").Limit(1).Scan(t.Context()))
 	return attempt
+}
+
+func TestTikTokInboxReceiptRetainsUserActionAcrossReconciliation(t *testing.T) {
+	service := New(newProviderWriteTestDB(t))
+	input := providerWriteTestInput(t, "tiktok-inbox")
+	input.Provider = "tiktok"
+	pending := platform.PublishResult{SubmissionState: platform.PublishSubmissionPending, ProviderState: "inbox_delivered", ProviderReference: "receipt-1", RetrySafety: platform.PublishRetryReconcileOnly, ReconcileAfter: 15 * time.Minute}
+	_, err := service.Execute(t.Context(), input, func(_ context.Context, control *Control) (platform.PublishResult, error) {
+		require.NoError(t, control.Begin(pending))
+		return pending, nil
+	}, nil)
+	var outcome *OutcomeError
+	require.ErrorAs(t, err, &outcome)
+	require.Equal(t, "inbox_delivered", outcome.ProviderState)
+	attempt := latestProviderWriteAttempt(t, service.db, input.OperationID)
+	require.Equal(t, DeliveryAwaitingUser, deliveryState(attempt))
+	_, updateErr := service.db.NewUpdate().Model((*models.ProviderWriteAttempt)(nil)).Set("reconcile_after = ?", time.Now().UTC().Add(-time.Minute)).Where("operation_id = ?", input.OperationID).Exec(t.Context())
+	require.NoError(t, updateErr)
+	result, err := service.Execute(t.Context(), input, func(context.Context, *Control) (platform.PublishResult, error) {
+		t.Fatal("inbox upload must not be repeated")
+		return platform.PublishResult{}, nil
+	}, func(_ context.Context, reference string) (platform.PublishResult, error) {
+		require.Equal(t, "receipt-1", reference)
+		return platform.AcceptedPublishResult("741234"), nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, "741234", result.ExternalID)
+	require.Equal(t, DeliveryLive, deliveryState(latestProviderWriteAttempt(t, service.db, input.OperationID)))
+}
+
+func TestProviderWriteFenceAcceptsHeartbeatButRejectsAReclaimedLease(t *testing.T) {
+	for _, reclaimed := range []bool{false, true} {
+		t.Run(fmt.Sprint(reclaimed), func(t *testing.T) {
+			db := newProviderWriteTestDB(t)
+			input := providerWriteTestInput(t, "lease")
+			input.JobID = "lease-job"
+			started := time.Now().UTC().Add(-6 * time.Minute)
+			_, err := db.NewInsert().Model(&models.Job{ID: input.JobID, Type: "publish_publication", Status: "processing", LockedAt: started, LockedBy: "worker", LeaseGeneration: 1}).Exec(t.Context())
+			require.NoError(t, err)
+			ctx := WithJobExecution(t.Context(), input.JobID, 0, started, 1)
+			generation := 1
+			if reclaimed {
+				generation = 2
+			}
+			_, err = db.NewUpdate().Model((*models.Job)(nil)).Set("locked_at=?", time.Now().UTC()).Set("lease_generation=?", generation).Where("id=?", input.JobID).Exec(t.Context())
+			require.NoError(t, err)
+			calls := 0
+			_, err = New(db).Execute(ctx, input, func(_ context.Context, control *Control) (platform.PublishResult, error) {
+				if err := control.Begin(platform.PublishResult{RetrySafety: platform.PublishRetryNever}); err != nil {
+					return platform.PublishResult{}, err
+				}
+				calls++
+				return platform.AcceptedPublishResult("native-id"), nil
+			}, nil)
+			if reclaimed {
+				require.Error(t, err)
+				require.Zero(t, calls)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, 1, calls)
+			}
+		})
+	}
+}
+
+func TestGuardedWriteRejectsNativeCancellationBeforeDispatch(t *testing.T) {
+	db := newProviderWriteTestDB(t)
+	input := providerWriteTestInput(t, "native-cancelled")
+	calls := 0
+	_, err := New(db).Execute(t.Context(), input, func(_ context.Context, control *Control) (platform.PublishResult, error) {
+		err := control.BeginGuarded(platform.PublishResult{RetrySafety: platform.PublishRetryNever}, func(_ context.Context, _ bun.Tx) error {
+			// The owning service checks current native state within the write fence.
+			return fmt.Errorf("automatic reply stopped before sending")
+		})
+		if err != nil {
+			return platform.PublishResult{}, err
+		}
+		calls++
+		return platform.AcceptedPublishResult("should-not-send"), nil
+	}, nil)
+	require.ErrorContains(t, err, "stopped before sending")
+	require.Zero(t, calls)
+	require.NotEqual(t, StatusSending, latestProviderWriteAttempt(t, db, input.OperationID).Status)
+}
+
+func TestConfirmedSendSurvivesConcurrentStaleRecoveryMarker(t *testing.T) {
+	db := newProviderWriteTestDB(t)
+	service := New(db)
+	now := time.Now().UTC()
+	_, err := db.NewInsert().Model(&models.Job{
+		ID: "job-slow", Type: "publish_publication", Status: "processing",
+		Payload: `{}`, LockedAt: now.Add(-20 * time.Minute), RunAt: now,
+	}).Exec(t.Context())
+	require.NoError(t, err)
+	input := providerWriteTestInput(t, "slow-send")
+	input.JobID = "job-slow"
+
+	result, err := service.Execute(t.Context(), input, func(_ context.Context, control *Control) (platform.PublishResult, error) {
+		require.NoError(t, control.Begin(platform.PublishResult{ProviderState: "create_post", RetrySafety: platform.PublishRetryNever}))
+		// Stale recovery runs while the provider request is still in flight.
+		marked, markErr := service.MarkStaleJobAttempts(t.Context(), now.Add(-15*time.Minute))
+		require.NoError(t, markErr)
+		require.Equal(t, int64(1), marked)
+		return platform.AcceptedPublishResult("live-post-1"), nil
+	}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "live-post-1", result.ExternalID)
+	stored := latestProviderWriteAttempt(t, db, input.OperationID)
+	require.Equal(t, StatusAccepted, stored.Status)
+	require.Equal(t, "live-post-1", stored.ExternalID)
+}
+
+func TestFenceLoserLeavesTheOwnersInFlightAttemptUntouched(t *testing.T) {
+	db := newProviderWriteTestDB(t)
+	service := New(db)
+	input := providerWriteTestInput(t, "fence-loser")
+	_, err := service.Execute(t.Context(), input, func(_ context.Context, control *Control) (platform.PublishResult, error) {
+		// Another caller holding the same prepared attempt enters the fence first.
+		owner := &Control{service: service, attempt: &models.ProviderWriteAttempt{ID: control.attempt.ID, JobID: control.attempt.JobID}, ctx: t.Context()}
+		require.NoError(t, owner.Begin(platform.PublishResult{ProviderState: "create_post", RetrySafety: platform.PublishRetryNever}))
+		if beginErr := control.Begin(platform.PublishResult{ProviderState: "create_post", RetrySafety: platform.PublishRetryNever}); beginErr != nil {
+			return platform.PublishResult{}, beginErr
+		}
+		return platform.AcceptedPublishResult("duplicate"), nil
+	}, nil)
+	require.ErrorIs(t, err, ErrWriteInProgress)
+	stored := latestProviderWriteAttempt(t, db, input.OperationID)
+	require.Equal(t, StatusSending, stored.Status, "the owner's send must stay in flight")
+	require.Equal(t, string(platform.PublishSubmissionUnknown), stored.SubmissionState)
+}
+
+func TestCreateNextAttemptReportsNonConflictInsertFailure(t *testing.T) {
+	db := newProviderWriteTestDB(t)
+	service := New(db)
+	input := providerWriteTestInput(t, "insert-failure")
+	_, err := service.Execute(t.Context(), input, func(context.Context, *Control) (platform.PublishResult, error) {
+		return platform.PublishResult{}, fmt.Errorf("adapter failed before sending")
+	}, nil)
+	require.Error(t, err)
+	require.Equal(t, StatusDefiniteFailure, latestProviderWriteAttempt(t, db, input.OperationID).Status)
+
+	// A check violation is an insert failure that is not a concurrent claim
+	// of the same attempt number.
+	invalid := input
+	invalid.PayloadFingerprint = "not-a-fingerprint"
+	next, err := service.createNextAttempt(t.Context(), invalid, 2)
+	require.ErrorContains(t, err, "provider_write_attempts_payload_fingerprint_check")
+	require.Nil(t, next)
+	require.Equal(t, 1, latestProviderWriteAttempt(t, db, input.OperationID).AttemptNumber)
+}
+
+func TestPreSendFailureWithoutFenceLeavesOwnersInFlightAttemptUntouched(t *testing.T) {
+	db := newProviderWriteTestDB(t)
+	service := New(db)
+	input := providerWriteTestInput(t, "pre-send-failure-owner-sending")
+	_, err := service.Execute(t.Context(), input, func(_ context.Context, control *Control) (platform.PublishResult, error) {
+		owner := &Control{service: service, attempt: &models.ProviderWriteAttempt{ID: control.attempt.ID, JobID: control.attempt.JobID}, ctx: t.Context()}
+		require.NoError(t, owner.Begin(platform.PublishResult{ProviderState: "create_post", RetrySafety: platform.PublishRetrySafe}))
+		// Non-owner fails readiness before calling Begin.
+		return platform.PublishResult{}, fmt.Errorf("account readiness check failed")
+	}, nil)
+	require.ErrorContains(t, err, "account readiness check failed")
+	stored := latestProviderWriteAttempt(t, db, input.OperationID)
+	require.Equal(t, StatusSending, stored.Status, "non-owner pre-send failure must not overwrite owner's sending attempt")
+	require.Equal(t, string(platform.PublishRetrySafe), stored.RetrySafety)
 }

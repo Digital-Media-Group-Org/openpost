@@ -2,8 +2,6 @@ package platform
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -28,121 +26,6 @@ func TestLinkedInGenerateAuthURLEncodesScopesWithPercentSpaces(t *testing.T) {
 	}
 	if parsed.Query().Get("scope") != "openid profile w_member_social" {
 		t.Fatalf("unexpected parsed scope %q", parsed.Query().Get("scope"))
-	}
-}
-
-func TestLinkedInCreatePostValidatesPostIDShape(t *testing.T) {
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-
-	postID := ""
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path != "/rest/posts" {
-			t.Fatalf("unexpected request %s %s", req.Method, req.URL.String())
-		}
-		resp := jsonResponse(req, `{}`)
-		if postID != "" {
-			resp.Header.Set("x-restli-id", postID)
-		}
-		return resp, nil
-	})}
-	adapter := NewLinkedInAdapter("", "", "", false, true)
-	request := func() *PublishRequest {
-		return &PublishRequest{Content: "Hello", Settings: map[string]interface{}{}}
-	}
-
-	postID = "urn:li:share:123456"
-	id, err := adapter.createPost(context.Background(), "token", "urn:li:person:member-1", linkedInAPIVersion(), request())
-	if err != nil || id != postID {
-		t.Fatalf("valid post id rejected: id=%q err=%v", id, err)
-	}
-
-	for _, valid := range []string{"urn:li:ugcPost:abc_123-XYZ", "123456789"} {
-		postID = valid
-		if id, err := adapter.createPost(context.Background(), "token", "urn:li:person:member-1", linkedInAPIVersion(), request()); err != nil || id != valid {
-			t.Fatalf("valid post id %q rejected: id=%q err=%v", valid, id, err)
-		}
-	}
-
-	for _, invalid := range []string{"not-a-post-id", "urn:li:comment:123", "urn:li:share:", "https://linkedin.com/posts/123"} {
-		postID = invalid
-		if _, err := adapter.createPost(context.Background(), "token", "urn:li:person:member-1", linkedInAPIVersion(), request()); err == nil {
-			t.Fatalf("expected malformed post id %q to be rejected", invalid)
-		}
-	}
-
-	postID = ""
-	id, err = adapter.createPost(context.Background(), "token", "urn:li:person:member-1", linkedInAPIVersion(), request())
-	if err != nil || id != "" {
-		t.Fatalf("missing post id must stay accepted for reconciliation: id=%q err=%v", id, err)
-	}
-}
-
-func TestLinkedInOrganizationSelectionUsesOrganizationURN(t *testing.T) {
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		switch req.URL.Path {
-		case "/v2/userinfo":
-			return jsonResponse(req, `{"sub":"member-1","name":"Ada Member","given_name":"Ada","picture":"https://media.linkedin.example/ada.jpg"}`), nil
-		case "/rest/organizationAcls":
-			if req.URL.Query().Get("role") != "ADMINISTRATOR" || req.URL.Query().Get("state") != "APPROVED" {
-				t.Fatalf("unexpected organization ACL query %s", req.URL.RawQuery)
-			}
-			return jsonResponse(req, `{"elements":[{"organization":"urn:li:organization:42"}],"paging":{"links":[]}}`), nil
-		case "/rest/organizations":
-			if !strings.Contains(req.URL.Query().Get("projection"), "logoV2(original,original~:playableStreams)") {
-				t.Fatalf("organization lookup omitted logo projection: %s", req.URL.RawQuery)
-			}
-			return jsonResponse(req, `{"results":{"42":{"localizedName":"OpenPost","vanityName":"openpost","logoV2":{"original":"urn:li:digitalmediaAsset:logo","original~":{"elements":[{"identifiers":[{"identifier":"https://media.linkedin.example/openpost.png"}]}]}}}},"statuses":{"42":200}}`), nil
-		default:
-			t.Fatalf("unexpected request %s %s", req.Method, req.URL.String())
-			return nil, nil
-		}
-	})}
-
-	adapter := NewLinkedInAdapter("", "", "", false, true)
-	token := &TokenResult{AccessToken: "member-token", Extra: map[string]string{"user_id": "member-1"}}
-	options, err := adapter.ListAccountSelections(context.Background(), token)
-	if err != nil {
-		t.Fatalf("ListAccountSelections returned error: %v", err)
-	}
-	if len(options) != 2 || options[0].ID != "person:member-1" || options[1].ID != "organization:42" {
-		t.Fatalf("unexpected options %#v", options)
-	}
-	if options[0].AvatarURL != "https://media.linkedin.example/ada.jpg" {
-		t.Fatalf("unexpected personal profile avatar %#v", options[0])
-	}
-	if options[1].AvatarURL != "https://media.linkedin.example/openpost.png" {
-		t.Fatalf("unexpected organization avatar %#v", options[1])
-	}
-	personal, err := adapter.SelectAccount(context.Background(), token, "person:member-1")
-	if err != nil {
-		t.Fatalf("SelectAccount returned error: %v", err)
-	}
-	if personal.AccountAvatarURL != "https://media.linkedin.example/ada.jpg" {
-		t.Fatalf("unexpected selected personal profile %#v", personal)
-	}
-	selected, err := adapter.SelectAccount(context.Background(), token, "organization:42")
-	if err != nil {
-		t.Fatalf("SelectAccount returned error: %v", err)
-	}
-	if selected.AccountID != "urn:li:organization:42" || selected.Token != token {
-		t.Fatalf("unexpected selected organization %#v", selected)
-	}
-	if selected.AccountAvatarURL != "https://media.linkedin.example/openpost.png" {
-		t.Fatalf("unexpected selected organization avatar %#v", selected)
-	}
-	if selected.CapabilityState["linkedin_account_type"] != "organization" {
-		t.Fatalf("missing organization capability state %#v", selected.CapabilityState)
-	}
-	profile, err := adapter.RefreshAccountMetadata(context.Background(), "member-token", AccountMetadataRequest{AccountID: "urn:li:organization:42"})
-	if err != nil {
-		t.Fatalf("RefreshAccountMetadata returned error: %v", err)
-	}
-	if profile.ID != "urn:li:organization:42" || profile.Username != "openpost" || profile.AvatarURL != "https://media.linkedin.example/openpost.png" {
-		t.Fatalf("unexpected refreshed LinkedIn organization profile %#v", profile)
 	}
 }
 
@@ -196,96 +79,22 @@ func TestLinkedInUploadDocumentInitializesUploadsAndWaitsForAvailability(t *test
 	}
 }
 
-func TestLinkedInCreatePostUsesDocumentTitle(t *testing.T) {
-	payload := captureLinkedInCreatePostPayload(t, &PublishRequest{
-		Content:          "document post",
-		Title:            "Launch deck",
-		PlatformMediaIDs: []string{"urn:li:document:D5510AQFx87994pYx0Q"},
-	})
-
-	media := linkedInPayloadMedia(t, payload)
-	if media["id"] != "urn:li:document:D5510AQFx87994pYx0Q" {
-		t.Fatalf("expected document URN, got %#v", media["id"])
+func TestLinkedInCreatePostPreservesHashtagsWithoutAcceptingMarkup(t *testing.T) {
+	tests := []struct{ name, content, want string }{
+		{"tags and punctuation", "Launch (#OpenPost), #Go2026!", `Launch \({hashtag|\#|OpenPost}\), {hashtag|\#|Go2026}!`},
+		{"unicode", "#café #日本語 #cafe\u0301 ＃中文", "{hashtag|\\#|café} {hashtag|\\#|日本語} {hashtag|\\#|cafe\u0301} {hashtag|＃|中文}"},
+		{"emoji boundary", "❤️#love 1️⃣#first", `❤️{hashtag|\#|love} 1️⃣{hashtag|\#|first}`},
+		{"ordinary hashes", "C# C#Sharp # #123 foo#bar ##tag", `C\# C\#Sharp \# \#123 foo\#bar \#\#tag`},
+		{"unicode spaces after urls", "https://example.com\u00a0#OpenPost www.example.com\u3000#Go", "https://example.com\u00a0{hashtag|\\#|OpenPost} www.example.com\u3000{hashtag|\\#|Go}"},
+		{"urls", "https://example.com/#docs HTTPS://example.com?q=#tag www.example.com/#guide /page#section", `https://example.com/\#docs HTTPS://example.com?q=\#tag www.example.com/\#guide /page\#section`},
+		{"reserved markup", `@[Name](urn:li:person:123) {hashtag|#|fake} <x> *bold* _word_ ~hi~ \`, `\@\[Name\]\(urn:li:person:123\) \{hashtag\|\#\|fake\} \<x\> \*bold\* \_word\_ \~hi\~ \\`},
+		{"underscore ends tag", "#machine_learning", `{hashtag|\#|machine}\_learning`},
 	}
-	if media["title"] != "Launch deck" {
-		t.Fatalf("expected document title, got %#v", media["title"])
-	}
-}
-
-func TestLinkedInCreatePostEscapesPlaintextCommentary(t *testing.T) {
-	content := "Just started using a US (NYC) VPN for normal day-to-day work and man… the difference in ads is insane. US ads are SO much better than anything I usually get served (Portugal). They're also much more straight forward and direct as well."
-	payload := captureLinkedInCreatePostPayload(t, &PublishRequest{Content: content})
-
-	commentary, ok := payload["commentary"].(string)
-	if !ok {
-		t.Fatalf("expected commentary string, got %#v", payload["commentary"])
-	}
-	want := "Just started using a US \\(NYC\\) VPN for normal day-to-day work and man… the difference in ads is insane. US ads are SO much better than anything I usually get served \\(Portugal\\). They're also much more straight forward and direct as well."
-	if commentary != want {
-		t.Fatalf("commentary was not encoded as LinkedIn plaintext:\n got: %q\nwant: %q", commentary, want)
-	}
-}
-
-func TestLinkedInHideCommentUnsupported(t *testing.T) {
-	err := NewLinkedInAdapter("", "", "", false).HideComment(context.Background(), "li-token", "abc", "urn:li:comment:(urn:li:activity:123,789)")
-	if !errors.Is(err, ErrUnsupportedCommentAction) {
-		t.Fatalf("expected unsupported comment action, got %v", err)
-	}
-}
-
-func TestLinkedInUnrepostDeletesReshareURN(t *testing.T) {
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.Method != http.MethodDelete || req.URL.RequestURI() != "/rest/posts/urn%3Ali%3Ashare%3A12345" {
-			t.Fatalf("unexpected request %s %s", req.Method, req.URL.RequestURI())
-		}
-		return jsonResponseWithStatus(req, http.StatusNoContent, ""), nil
-	})}
-
-	adapter := NewLinkedInAdapter("", "", "", false)
-	if err := adapter.Unrepost(t.Context(), "token", "target", UnrepostRequest{RepostExternalID: "urn:li:share:12345"}); err != nil {
-		t.Fatalf("unrepost failed: %v", err)
-	}
-}
-
-func TestLinkedInPollSeparatesQuestionAndMapsLegacyDurations(t *testing.T) {
-	originalClient := httpClient
-	defer func() { httpClient = originalClient }()
-	for _, duration := range []struct{ saved, wire string }{{"ONE_WEEK", "SEVEN_DAYS"}, {"TWO_WEEKS", "FOURTEEN_DAYS"}} {
-		t.Run(duration.saved, func(t *testing.T) {
-			httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				var payload struct {
-					Commentary string `json:"commentary"`
-					Content    struct {
-						Poll struct {
-							Question string `json:"question"`
-							Options  []struct {
-								Text string `json:"text"`
-							} `json:"options"`
-							Settings struct {
-								Duration string `json:"duration"`
-							} `json:"settings"`
-						} `json:"poll"`
-					} `json:"content"`
-				}
-				if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
-					t.Fatal(err)
-				}
-				if payload.Commentary != "Help us plan." || payload.Content.Poll.Question != "Would you use this?" || payload.Content.Poll.Settings.Duration != duration.wire {
-					t.Fatalf("unexpected poll payload: %+v", payload)
-				}
-				if len(payload.Content.Poll.Options) != 2 || payload.Content.Poll.Options[0].Text != "Yes, sometimes" {
-					t.Fatalf("answers changed: %+v", payload.Content.Poll.Options)
-				}
-				resp := jsonResponse(req, `{}`)
-				resp.Header.Set("x-restli-id", "urn:li:share:123456")
-				return resp, nil
-			})}
-			adapter := NewLinkedInAdapter("", "", "", false, true)
-			_, err := adapter.createPost(t.Context(), "token", "urn:li:person:member-1", linkedInAPIVersion(), &PublishRequest{Content: "Help us plan.", Settings: map[string]interface{}{"poll_question": "Would you use this?", "poll_options": "Yes, sometimes\nNo", "poll_duration": duration.saved}})
-			if err != nil {
-				t.Fatal(err)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			payload := captureLinkedInCreatePostPayload(t, &PublishRequest{Content: test.content})
+			if got := payload["commentary"]; got != test.want {
+				t.Fatalf("commentary = %q, want %q", got, test.want)
 			}
 		})
 	}

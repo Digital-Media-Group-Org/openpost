@@ -8,18 +8,18 @@
 	and commit center/size atomically through `oncommitmany` (one undo step).
 -->
 <script lang="ts">
-	import { m } from '$lib/paraglide/messages';
+	import { m } from '#lib/paraglide/messages.js';
 	import type {
 		GpuParamSchema,
 		GpuParamValue,
 		GpuParamValues,
 		GpuShaderDefinition
-	} from '$lib/video-editor/effects/gpu/types';
-	import { gpuParamLabel } from '$lib/video-editor/effects/gpu/i18n';
-	import { readNumber } from '$lib/video-editor/effects/gpu/types';
-	import { powerWindowBoundaryPoints } from '$lib/video-editor/preview/power-window-outline';
+	} from '#lib/video-editor/effects/gpu/types.ts';
+	import { gpuParamLabel } from '#lib/video-editor/effects/gpu/i18n.ts';
+	import { readNumber } from '#lib/video-editor/effects/gpu/types.ts';
+	import { powerWindowBoundaryPoints } from '#lib/video-editor/preview/power-window-outline.ts';
 	import GpuParamControl from './gpu-param-control.svelte';
-	import AppSelect from '$lib/components/app-select.svelte';
+	import AppSelect from '#lib/components/app-select.svelte';
 
 	const WINDOW_KEYS = ['centerX', 'centerY', 'sizeX', 'sizeY', 'rotation', 'feather'] as const;
 	const MATTE_KEYS = ['showMask', 'invertMask'] as const;
@@ -44,11 +44,9 @@
 		ondraft: (params: GpuParamValues | null) => void;
 		keyframe: (paramName: string) =>
 			| {
-					autoEnabled: boolean;
 					hasTrack: boolean;
 					atCurrentFrame: boolean;
 					canKeyframe: boolean;
-					onToggleAuto: () => void;
 					onToggleKeyframe: () => void;
 			  }
 			| undefined;
@@ -160,11 +158,6 @@
 	}
 </script>
 
-<div
-	class="pt-1 pb-1 text-[10px] font-medium tracking-wide text-[var(--video-editor-muted)] uppercase"
->
-	{m.video_editor_power_window()}
-</div>
 <div class="pb-1" class:opacity-50={disabled}>
 	<svg
 		class="aspect-video w-full max-w-sm touch-none rounded border border-[var(--video-editor-border)] bg-black"
@@ -180,7 +173,8 @@
 	>
 		<polygon
 			points={pointsAttribute(outline.outer)}
-			fill="rgba(255,255,255,0.06)"
+			fill-opacity="0.06"
+			fill="white"
 			stroke="white"
 			stroke-width="0.6"
 			vector-effect="non-scaling-stroke"
@@ -223,9 +217,6 @@
 			<circle cx={center.x} cy={center.y} r="5" fill="transparent" pointer-events="all"></circle>
 		</g>
 	</svg>
-	<p class="pt-0.5 text-[10px] text-[var(--video-editor-muted)]">
-		{m.video_editor_power_window_gizmo_hint()}
-	</p>
 </div>
 {#if shapeParam}
 	{@const label = gpuParamLabel(shapeParam)}
@@ -239,7 +230,7 @@
 			]}
 			ariaLabel={label}
 			{disabled}
-			class="h-[22px] text-xs"
+			class="h-[var(--editor-22,22px)] text-xs"
 			onValueChange={(value) => oncommit('shape', value)}
 		/>
 	</label>
@@ -252,14 +243,13 @@
 			value={values[name]}
 			{effectLabel}
 			oncommit={(value) => oncommit(name, value)}
+			{ondraft}
 			keyframe={keyframe(name)}
 		/>
 	{/if}
 {/each}
 
-<div
-	class="pt-2 pb-1 text-[10px] font-medium tracking-wide text-[var(--video-editor-muted)] uppercase"
->
+<div class="pt-2 pb-1 text-xs font-medium text-[var(--video-editor-muted)]">
 	{m.video_editor_power_window_matte()}
 </div>
 <div class="flex gap-1 pb-1">
@@ -269,8 +259,8 @@
 		{@const label = param ? gpuParamLabel(param) : name}
 		<button
 			type="button"
-			class="flex h-[22px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded border border-[var(--video-editor-border)] px-2 text-xs focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] disabled:opacity-40 {active
-				? 'bg-[var(--video-editor-primary)] text-[var(--video-editor-primary-text)]'
+			class="flex h-[var(--editor-22,22px)] min-w-0 flex-1 items-center justify-center gap-1.5 rounded border border-[var(--video-editor-border)] px-2 text-xs focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] disabled:opacity-40 {active
+				? 'border-transparent bg-[var(--video-editor-selection)] text-[var(--video-editor-selection-text)]'
 				: 'hover:bg-[var(--video-editor-control-hover)]'}"
 			aria-pressed={active}
 			{disabled}
@@ -281,9 +271,7 @@
 	{/each}
 </div>
 
-<div
-	class="pt-2 pb-1 text-[10px] font-medium tracking-wide text-[var(--video-editor-muted)] uppercase"
->
+<div class="pt-2 pb-1 text-xs font-medium text-[var(--video-editor-muted)]">
 	{m.video_editor_power_window_correction()}
 </div>
 {#each CORRECTION_KEYS as name (name)}
@@ -294,6 +282,7 @@
 			value={values[name]}
 			{effectLabel}
 			oncommit={(value) => oncommit(name, value)}
+			{ondraft}
 			keyframe={keyframe(name)}
 		/>
 	{/if}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +15,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/openpost/backend/internal/textutil"
 )
 
 const (
@@ -34,12 +39,14 @@ func linkedInAPIVersion() string {
 }
 
 type LinkedInAdapter struct {
-	clientID             string
-	clientSecret         string
-	redirectURI          string
-	disableThreadReplies bool
-	enableOrganizations  bool
-	enableMemberReads    bool
+	authMode              string
+	clientID              string
+	clientSecret          string
+	redirectURI           string
+	disableThreadReplies  bool
+	enableOrganizations   bool
+	enableMemberReads     bool
+	enableMemberAnalytics bool
 }
 
 func NewLinkedInAdapter(clientID, clientSecret, redirectURI string, disableThreadReplies bool, enableOrganizations ...bool) *LinkedInAdapter {
@@ -62,15 +69,22 @@ func (l *LinkedInAdapter) AuthorizationGrantDescriptor() AuthorizationGrantDescr
 }
 
 func (l *LinkedInAdapter) GenerateAuthURL(state string) (string, map[string]string) {
-	scope := "openid profile w_member_social w_member_social_feed"
-	if l.disableThreadReplies {
-		scope = "openid profile w_member_social"
+	scope := "openid profile"
+	if l.authMode == "community_management" {
+		scope = "r_basicprofile"
+	}
+	scope += " w_member_social"
+	if !l.disableThreadReplies {
+		scope += " w_member_social_feed"
 	}
 	if l.enableMemberReads {
 		scope += " r_member_social"
 	}
 	if l.enableOrganizations {
-		scope += " rw_organization_admin w_organization_social r_organization_social r_member_profileAnalytics r_member_postAnalytics"
+		scope += " rw_organization_admin w_organization_social r_organization_social"
+	}
+	if l.enableMemberAnalytics {
+		scope += " r_member_profileAnalytics r_member_postAnalytics"
 	}
 
 	params := map[string]string{
@@ -164,6 +178,9 @@ func (l *LinkedInAdapter) RefreshToken(ctx context.Context, input RefreshTokenIn
 }
 
 func (l *LinkedInAdapter) GetProfile(ctx context.Context, accessToken string) (*UserProfile, error) {
+	if l.authMode == "community_management" {
+		return l.communityManagementProfile(ctx, accessToken)
+	}
 	respBody, err := DoJSON(ctx, "GET", "https://api.linkedin.com/v2/userinfo", nil, map[string]string{
 		headerAuthorization: bearerPrefix + accessToken,
 	})
@@ -186,6 +203,39 @@ func (l *LinkedInAdapter) GetProfile(ctx context.Context, accessToken string) (*
 		Username:        profile.GivenName,
 		DisplayName:     profile.Name,
 		AvatarURL:       profile.Picture,
+		CapabilityState: map[string]string{"linkedin_account_type": "person"},
+	}, nil
+}
+
+func (l *LinkedInAdapter) communityManagementProfile(ctx context.Context, accessToken string) (*UserProfile, error) {
+	projection := "(id,localizedFirstName,localizedLastName,vanityName,profilePicture(displayImage~:playableStreams))"
+	body, err := DoRequest(ctx, http.MethodGet, "https://api.linkedin.com/v2/me?projection="+url.QueryEscape(projection), nil, map[string]string{
+		headerAuthorization:         bearerPrefix + accessToken,
+		"X-Restli-Protocol-Version": "2.0.0",
+	})
+	if err != nil {
+		return nil, err
+	}
+	var profile struct {
+		ID             string `json:"id"`
+		FirstName      string `json:"localizedFirstName"`
+		LastName       string `json:"localizedLastName"`
+		VanityName     string `json:"vanityName"`
+		ProfilePicture struct {
+			DisplayImage linkedInPlayableStreams `json:"displayImage~"`
+		} `json:"profilePicture"`
+	}
+	if err := json.Unmarshal(body, &profile); err != nil {
+		return nil, fmt.Errorf("decoding linkedin member profile: %w", err)
+	}
+	if strings.TrimSpace(profile.ID) == "" {
+		return nil, fmt.Errorf("linkedin member profile has no identity")
+	}
+	return &UserProfile{
+		ID:              profile.ID,
+		Username:        textutil.FirstNonEmpty(profile.VanityName, profile.FirstName),
+		DisplayName:     strings.TrimSpace(profile.FirstName + " " + profile.LastName),
+		AvatarURL:       (linkedInOrganizationLogo{OriginalStreams: profile.ProfilePicture.DisplayImage}).avatarURL(),
 		CapabilityState: map[string]string{"linkedin_account_type": "person"},
 	}, nil
 }
@@ -215,28 +265,16 @@ func (l *LinkedInAdapter) RefreshAccountMetadata(ctx context.Context, accessToke
 }
 
 func (l *LinkedInAdapter) organizationMetadata(ctx context.Context, accessToken, accountID, organizationID string) (*UserProfile, error) {
-	endpoint := "https://api.linkedin.com/rest/organizations?ids=List(" + url.QueryEscape(organizationID) + ")&projection=" + url.QueryEscape(linkedInOrganizationLogoProjection)
-	body, err := DoRequest(ctx, http.MethodGet, endpoint, nil, linkedinHeaders(accessToken, linkedInAPIVersion()))
+	result, err := l.fetchOrganizations(ctx, accessToken, []string{organizationID})
 	if err != nil {
 		return nil, err
-	}
-	var result struct {
-		Results map[string]struct {
-			LocalizedName string                   `json:"localizedName"`
-			VanityName    string                   `json:"vanityName"`
-			LogoV2        linkedInOrganizationLogo `json:"logoV2"`
-		} `json:"results"`
-		Statuses map[string]int `json:"statuses"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("decoding linkedin organization: %w", err)
 	}
 	organization, ok := result.Results[organizationID]
 	if !ok || (result.Statuses[organizationID] != 0 && result.Statuses[organizationID] != http.StatusOK) {
 		return nil, fmt.Errorf("linkedin organization is no longer available")
 	}
 	return &UserProfile{
-		ID: accountID, Username: firstNonEmptyString(organization.VanityName, organization.LocalizedName),
+		ID: accountID, Username: textutil.FirstNonEmpty(organization.VanityName, organization.LocalizedName),
 		DisplayName: organization.LocalizedName, AvatarURL: organization.LogoV2.avatarURL(),
 	}, nil
 }
@@ -262,8 +300,17 @@ func (l *LinkedInAdapter) ListAccountSelections(ctx context.Context, token *Toke
 	}
 	organizations, err := l.administeredOrganizations(ctx, token.AccessToken)
 	if err != nil {
+		if l.authMode == "community_management" {
+			return nil, err
+		}
 		// Organization discovery depends on restricted LinkedIn products.
 		// Personal publishing remains usable when discovery is unavailable.
+		var providerErr *HTTPError
+		var diagnostics []any
+		if errors.As(err, &providerErr) {
+			diagnostics = append(diagnostics, "status", providerErr.StatusCode, "code", providerErr.Code)
+		}
+		slog.WarnContext(ctx, "LinkedIn organization discovery failed; offering personal profile only", diagnostics...)
 		return []AccountSelectionOption{personal}, nil
 	}
 	options := make([]AccountSelectionOption, 0, 1+len(organizations))
@@ -288,7 +335,7 @@ func (l *LinkedInAdapter) SelectAccount(ctx context.Context, token *TokenResult,
 		authorURN := "urn:li:" + kind + ":" + remoteID
 		return &SelectedAccount{
 			AccountID:        authorURN,
-			AccountUsername:  firstNonEmptyString(option.Username, option.DisplayName),
+			AccountUsername:  textutil.FirstNonEmpty(option.Username, option.DisplayName),
 			AccountAvatarURL: option.AvatarURL,
 			Token:            token,
 			CapabilityState: map[string]string{
@@ -300,7 +347,7 @@ func (l *LinkedInAdapter) SelectAccount(ctx context.Context, token *TokenResult,
 	return nil, fmt.Errorf("the selected LinkedIn account is no longer available")
 }
 
-//nolint:gocyclo // LinkedIn's bounded ACL pagination, deduplication, and batch lookup form one discovery flow.
+//nolint:gocyclo // LinkedIn's bounded ACL pagination, deduplication, and lookup form one discovery flow.
 func (l *LinkedInAdapter) administeredOrganizations(ctx context.Context, accessToken string) ([]AccountSelectionOption, error) {
 	const maxPages = 20
 	headers := linkedinHeaders(accessToken, linkedInAPIVersion())
@@ -328,7 +375,7 @@ func (l *LinkedInAdapter) administeredOrganizations(ctx context.Context, accessT
 			return nil, fmt.Errorf("decoding linkedin organization access: %w", err)
 		}
 		for _, item := range response.Elements {
-			urn := firstNonEmptyString(item.OrganizationTarget, item.Organization)
+			urn := textutil.FirstNonEmpty(item.OrganizationTarget, item.Organization)
 			if urn == "" {
 				continue
 			}
@@ -354,21 +401,9 @@ func (l *LinkedInAdapter) administeredOrganizations(ctx context.Context, accessT
 	for _, urn := range urns {
 		ids = append(ids, urn[strings.LastIndex(urn, ":")+1:])
 	}
-	endpoint := "https://api.linkedin.com/rest/organizations?ids=List(" + strings.Join(ids, ",") + ")&projection=" + url.QueryEscape(linkedInOrganizationLogoProjection)
-	body, err := DoRequest(ctx, http.MethodGet, endpoint, nil, headers)
+	result, err := l.fetchOrganizations(ctx, accessToken, ids)
 	if err != nil {
 		return nil, err
-	}
-	var result struct {
-		Results map[string]struct {
-			LocalizedName string                   `json:"localizedName"`
-			VanityName    string                   `json:"vanityName"`
-			LogoV2        linkedInOrganizationLogo `json:"logoV2"`
-		} `json:"results"`
-		Statuses map[string]int `json:"statuses"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("decoding linkedin organizations: %w", err)
 	}
 	options := make([]AccountSelectionOption, 0, len(ids))
 	for _, id := range ids {
@@ -379,7 +414,7 @@ func (l *LinkedInAdapter) administeredOrganizations(ctx context.Context, accessT
 		options = append(options, AccountSelectionOption{
 			ID:          "organization:" + id,
 			Username:    org.VanityName,
-			DisplayName: firstNonEmptyString(org.LocalizedName, org.VanityName, id),
+			DisplayName: textutil.FirstNonEmpty(org.LocalizedName, org.VanityName, id),
 			AvatarURL:   org.LogoV2.avatarURL(),
 			Kind:        "Organization Page",
 			Description: "Publish and manage engagement as this LinkedIn Page.",
@@ -388,9 +423,115 @@ func (l *LinkedInAdapter) administeredOrganizations(ctx context.Context, accessT
 	return options, nil
 }
 
+type linkedInOrganizations struct {
+	Results  map[string]linkedInOrganization `json:"results"`
+	Statuses map[string]int                  `json:"statuses"`
+}
+
+type linkedInOrganization struct {
+	LocalizedName string                   `json:"localizedName"`
+	VanityName    string                   `json:"vanityName"`
+	LogoV2        linkedInOrganizationLogo `json:"logoV2"`
+}
+
+func (l *LinkedInAdapter) fetchOrganizations(ctx context.Context, accessToken string, ids []string) (*linkedInOrganizations, error) {
+	if l.authMode != "community_management" {
+		result, err := fetchLinkedInOrganizations(ctx, accessToken, ids)
+		if err != nil {
+			return nil, err
+		}
+		resolveLinkedInOrganizationLogos(ctx, accessToken, result)
+		return result, nil
+	}
+	// Community Management Development Tier does not grant BATCH_GET access.
+	result := &linkedInOrganizations{Results: make(map[string]linkedInOrganization), Statuses: make(map[string]int)}
+	for _, id := range ids {
+		if id == "" || strings.Trim(id, "0123456789") != "" {
+			return nil, fmt.Errorf("invalid linkedin organization identity")
+		}
+		endpoint := "https://api.linkedin.com/rest/organizations/" + id
+		body, err := DoRequest(ctx, http.MethodGet, endpoint+"?projection="+url.QueryEscape(linkedInOrganizationLogoProjection), nil, linkedinHeaders(accessToken, linkedInAPIVersion()))
+		var providerErr *HTTPError
+		if errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusBadRequest && providerErr.Code == "ILLEGAL_ARGUMENT" {
+			body, err = DoRequest(ctx, http.MethodGet, endpoint, nil, linkedinHeaders(accessToken, linkedInAPIVersion()))
+		}
+		if err != nil {
+			return nil, err
+		}
+		var organization linkedInOrganization
+		if err := json.Unmarshal(body, &organization); err != nil {
+			return nil, fmt.Errorf("decoding linkedin organization: %w", err)
+		}
+		result.Results[id] = organization
+		result.Statuses[id] = http.StatusOK
+	}
+	resolveLinkedInOrganizationLogos(ctx, accessToken, result)
+	return result, nil
+}
+
+func resolveLinkedInOrganizationLogos(ctx context.Context, accessToken string, organizations *linkedInOrganizations) {
+	for id, organization := range organizations.Results {
+		if organization.LogoV2.avatarURL() != "" {
+			continue
+		}
+		organization.LogoV2.resolvedURL = linkedInLogoDownloadURL(ctx, accessToken, textutil.FirstNonEmpty(organization.LogoV2.Cropped, organization.LogoV2.Original))
+		organizations.Results[id] = organization
+	}
+}
+
+func linkedInLogoDownloadURL(ctx context.Context, accessToken, assetURN string) string {
+	assetID := strings.TrimPrefix(assetURN, "urn:li:digitalmediaAsset:")
+	if assetID == assetURN {
+		assetID = strings.TrimPrefix(assetURN, "urn:li:image:")
+	}
+	if assetID == assetURN || assetID == "" || strings.Trim(assetID, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != "" {
+		return ""
+	}
+	// Organization Lookup directs logoV2 to the Images API. LinkedIn's Comments
+	// API documents using the same asset identifier in an image URN.
+	endpoint := "https://api.linkedin.com/rest/images/" + url.QueryEscape("urn:li:image:"+assetID)
+	body, err := DoRequest(ctx, http.MethodGet, endpoint, nil, linkedinHeaders(accessToken, linkedInAPIVersion()))
+	if err != nil {
+		return ""
+	}
+	var image struct {
+		DownloadURL string `json:"downloadUrl"`
+	}
+	if json.Unmarshal(body, &image) != nil || !IsSafeContentURL(image.DownloadURL) {
+		return ""
+	}
+	return strings.TrimSpace(image.DownloadURL)
+}
+
+func fetchLinkedInOrganizations(ctx context.Context, accessToken string, ids []string) (*linkedInOrganizations, error) {
+	escapedIDs := make([]string, len(ids))
+	for i, id := range ids {
+		escapedIDs[i] = url.QueryEscape(id)
+	}
+	endpoint := "https://api.linkedin.com/rest/organizations?ids=List(" + strings.Join(escapedIDs, ",") + ")"
+	headers := linkedinHeaders(accessToken, linkedInAPIVersion())
+	body, err := DoRequest(ctx, http.MethodGet, endpoint+"&projection="+url.QueryEscape(linkedInOrganizationLogoProjection), nil, headers)
+	var providerErr *HTTPError
+	if errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusBadRequest && providerErr.Code == "ILLEGAL_ARGUMENT" {
+		// Some LinkedIn apps can read organizations but cannot use projections.
+		// The optional logo expansion must not prevent connecting or refreshing a Page.
+		body, err = DoRequest(ctx, http.MethodGet, endpoint, nil, headers)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var result linkedInOrganizations
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("decoding linkedin organizations: %w", err)
+	}
+	return &result, nil
+}
+
 type linkedInOrganizationLogo struct {
 	Original        string                  `json:"original"`
+	Cropped         string                  `json:"cropped"`
 	OriginalStreams linkedInPlayableStreams `json:"original~"`
+	resolvedURL     string
 }
 
 type linkedInPlayableStreams struct {
@@ -413,7 +554,7 @@ func (logo linkedInOrganizationLogo) avatarURL() string {
 	if candidate := strings.TrimSpace(logo.Original); IsSafeContentURL(candidate) {
 		return candidate
 	}
-	return ""
+	return logo.resolvedURL
 }
 
 func (l *LinkedInAdapter) UploadMedia(ctx context.Context, accessToken, accountID, mimeType string, reader io.Reader) (string, error) {
@@ -698,13 +839,17 @@ func (l *LinkedInAdapter) Unrepost(ctx context.Context, accessToken, _ string, r
 
 //nolint:gocyclo
 func (l *LinkedInAdapter) createPost(ctx context.Context, accessToken, authorURN, apiVersion string, req *PublishRequest) (string, error) {
-	visibility := firstNonEmptyString(settingString(req.Settings, "visibility"), "PUBLIC")
+	visibility := textutil.FirstNonEmpty(settingString(req.Settings, "visibility"), "PUBLIC")
 	if visibility != "PUBLIC" && visibility != "CONNECTIONS" {
 		return "", fmt.Errorf("linkedin visibility %q is not supported", visibility)
 	}
+	commentary, err := encodeLinkedInCommentary(req.Content, req.Settings)
+	if err != nil {
+		return "", err
+	}
 	payload := map[string]interface{}{
 		"author":     authorURN,
-		"commentary": encodeLinkedInPlaintext(req.Content),
+		"commentary": commentary,
 		"visibility": visibility,
 		"distribution": map[string]interface{}{
 			"feedDistribution":               "MAIN_FEED",
@@ -723,7 +868,7 @@ func (l *LinkedInAdapter) createPost(ctx context.Context, accessToken, authorURN
 		for _, option := range pollOptions {
 			options = append(options, map[string]string{"text": option})
 		}
-		duration := firstNonEmptyString(settingString(req.Settings, "poll_duration"), "ONE_DAY")
+		duration := textutil.FirstNonEmpty(settingString(req.Settings, "poll_duration"), "ONE_DAY")
 		switch duration {
 		case "ONE_WEEK":
 			duration = "SEVEN_DAYS"
@@ -732,7 +877,7 @@ func (l *LinkedInAdapter) createPost(ctx context.Context, accessToken, authorURN
 		}
 		payload["content"] = map[string]interface{}{
 			"poll": map[string]interface{}{
-				"question": firstNonEmptyString(strings.TrimSpace(settingString(req.Settings, "poll_question")), strings.TrimSpace(req.Content)),
+				"question": textutil.FirstNonEmpty(strings.TrimSpace(settingString(req.Settings, "poll_question")), strings.TrimSpace(req.Content)),
 				"options":  options,
 				"settings": map[string]string{"duration": duration},
 			},
@@ -778,7 +923,7 @@ func (l *LinkedInAdapter) createPost(ctx context.Context, accessToken, authorURN
 		}
 	}
 
-	respHeaders, err := DoJSONWithHeaders(ctx, "POST", "https://api.linkedin.com/rest/posts", payload, linkedinHeaders(accessToken, apiVersion))
+	respHeaders, err := doLinkedInCreatePost(ctx, payload, linkedinHeaders(accessToken, apiVersion))
 	if err != nil {
 		return "", fmt.Errorf("posting to linkedin: %w", err)
 	}
@@ -794,6 +939,62 @@ func (l *LinkedInAdapter) createPost(ctx context.Context, accessToken, authorURN
 	}
 
 	return postID, nil
+}
+
+func doLinkedInCreatePost(ctx context.Context, payload map[string]interface{}, headers map[string]string) (http.Header, error) {
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling JSON: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.linkedin.com/rest/posts", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("creating request: %w", err)
+	}
+	req.Header.Set(headerContentType, contentTypeJSON)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, sanitizeTransportError(err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := readProviderBody(resp)
+	if err != nil {
+		if isResponseTooLarge(err) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("reading response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		httpErr := NewHTTPError(resp.StatusCode, resp.Header, respBody)
+		if resp.StatusCode == http.StatusUnprocessableEntity && isLinkedInDuplicateContentResponse(respBody) {
+			if providerErr, ok := httpErr.(*HTTPError); ok {
+				providerErr.Code = "linkedin:duplicate_content"
+				return nil, providerErr
+			}
+		}
+		return nil, httpErr
+	}
+	return resp.Header, nil
+}
+
+// isLinkedInDuplicateContentResponse detects LinkedIn's HTTP 422 duplicate
+// rejection (which names a share/ugcPost URN in the message without a code
+// field) without retaining raw response text or blindly adopting the URN.
+func isLinkedInDuplicateContentResponse(body []byte) bool {
+	if len(body) == 0 || len(body) > 256*1024 {
+		return false
+	}
+	var payload struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return false
+	}
+	lower := strings.ToLower(payload.Message)
+	return strings.Contains(lower, "duplicate") && strings.Contains(lower, "urn:li:")
 }
 
 var linkedInPostIDPattern = regexp.MustCompile(`^(urn:li:(share|ugcPost):[A-Za-z0-9_-]+|[0-9]+)$`)
@@ -828,10 +1029,54 @@ var linkedInPlaintextEscaper = strings.NewReplacer(
 	`~`, `\~`,
 )
 
-// encodeLinkedInPlaintext prevents LinkedIn's little text parser from treating
-// ordinary post content as mentions, templates, or other markup.
+var linkedInTextToken = regexp.MustCompile(`(?i)https?://[^\s\p{Z}\x{0085}]+|www\.[^\s\p{Z}\x{0085}]+|[#＃][\p{L}\p{M}\p{N}]+`)
+
+// encodeLinkedInPlaintext escapes ordinary text and emits native hashtags.
+// URLs and user-supplied mention/template syntax remain plaintext.
 func encodeLinkedInPlaintext(content string) string {
-	return linkedInPlaintextEscaper.Replace(content)
+	return encodeLinkedInPlaintextAt(content, 0, content)
+}
+
+func encodeLinkedInPlaintextAt(content string, offset int, authored string) string {
+	var encoded strings.Builder
+	previous := 0
+	for _, match := range linkedInTextToken.FindAllStringIndex(content, -1) {
+		start, end := match[0], match[1]
+		encoded.WriteString(linkedInPlaintextEscaper.Replace(content[previous:start]))
+		token := content[start:end]
+		if linkedInHashtag(authored, start+offset, token) {
+			sign, size := utf8.DecodeRuneInString(token)
+			encoded.WriteString("{hashtag|")
+			encoded.WriteString(linkedInPlaintextEscaper.Replace(string(sign)))
+			encoded.WriteByte('|')
+			encoded.WriteString(token[size:])
+			encoded.WriteByte('}')
+		} else {
+			encoded.WriteString(linkedInPlaintextEscaper.Replace(token))
+		}
+		previous = end
+	}
+	encoded.WriteString(linkedInPlaintextEscaper.Replace(content[previous:]))
+	return encoded.String()
+}
+
+func linkedInHashtag(content string, start int, token string) bool {
+	sign, _ := utf8.DecodeRuneInString(token)
+	if sign != '#' && sign != '＃' {
+		return false
+	}
+	if start > 0 {
+		preceding, _ := utf8.DecodeLastRuneInString(content[:start])
+		if unicode.IsLetter(preceding) || unicode.IsNumber(preceding) || (unicode.IsMark(preceding) && preceding != '\ufe0f' && preceding != '\u20e3') || strings.ContainsRune("/=&＃#\\", preceding) {
+			return false
+		}
+	}
+	for _, char := range token {
+		if unicode.IsLetter(char) {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *LinkedInAdapter) postComment(ctx context.Context, accessToken, actorURN, activityURN, content string) (string, error) {
@@ -869,13 +1114,23 @@ func (l *LinkedInAdapter) postComment(ctx context.Context, accessToken, actorURN
 
 	// Later segments reply to this comment, which LinkedIn only accepts as a
 	// comment URN.
-	return firstNonEmptyString(result.CommentURN, result.ID), nil
+	return textutil.FirstNonEmpty(result.CommentURN, result.ID), nil
 }
 
 type linkedinGraphComment struct {
-	ID            string `json:"id"`
-	CommentURN    string `json:"commentUrn"`
-	Actor         string `json:"actor"`
+	ID           string `json:"id"`
+	CommentURN   string `json:"commentUrn"`
+	Actor        string `json:"actor"`
+	ActorProfile struct {
+		FirstName      string                   `json:"localizedFirstName"`
+		LastName       string                   `json:"localizedLastName"`
+		VanityName     string                   `json:"vanityName"`
+		Name           string                   `json:"localizedName"`
+		Logo           linkedInOrganizationLogo `json:"logoV2"`
+		ProfilePicture struct {
+			DisplayImage linkedInPlayableStreams `json:"displayImage~"`
+		} `json:"profilePicture"`
+	} `json:"actor~"`
 	ParentComment string `json:"parentComment"`
 	Created       struct {
 		Time int64 `json:"time"`
@@ -889,26 +1144,46 @@ type linkedinGraphComment struct {
 }
 
 func linkedInCommentFromGraph(item linkedinGraphComment, actorURN, parentID string) Comment {
-	id := firstNonEmptyString(item.CommentURN, item.ID)
+	id := textutil.FirstNonEmpty(item.CommentURN, item.ID)
 	isOurs := actorURN != "" && item.Actor == actorURN
 	if parentID == "" {
 		parentID = item.ParentComment
 	}
+	profile := item.ActorProfile
+	avatar := (linkedInOrganizationLogo{OriginalStreams: profile.ProfilePicture.DisplayImage}).avatarURL()
+	handle := ""
+	if profile.VanityName != "" {
+		handle = prefixHandle(profile.VanityName)
+	}
 	return Comment{
-		ID:        id,
-		ParentID:  parentID,
-		AuthorID:  item.Actor,
-		Text:      item.Message.Text,
-		CreatedAt: linkedInTimestamp(item.Created.Time),
-		CanReply:  true,
-		CanDelete: isOurs,
-		IsOurs:    isOurs,
+		ID:              id,
+		ParentID:        parentID,
+		AuthorID:        item.Actor,
+		AuthorName:      textutil.FirstNonEmpty(strings.TrimSpace(profile.FirstName+" "+profile.LastName), profile.Name),
+		AuthorHandle:    handle,
+		AuthorAvatarURL: textutil.FirstNonEmpty(avatar, profile.Logo.avatarURL()),
+		Text:            item.Message.Text,
+		CreatedAt:       linkedInTimestamp(item.Created.Time),
+		CanReply:        true,
+		CanDelete:       isOurs,
+		IsOurs:          isOurs,
 	}
 }
 
+// linkedInCommentActorProjection decorates each comment's actor URN with the
+// commenter's name and picture (person) or name and logo (organization).
+const linkedInCommentActorProjection = "(paging,elements*(*,actor~(localizedFirstName,localizedLastName,vanityName,localizedName,profilePicture(displayImage~:playableStreams),logoV2(original~:playableStreams))))"
+
 func fetchLinkedInComments(ctx context.Context, accessToken, objectURN string) ([]linkedinGraphComment, error) {
 	endpoint := "https://api.linkedin.com/rest/socialActions/" + url.QueryEscape(objectURN) + "/comments"
-	respBody, err := DoRequest(ctx, http.MethodGet, endpoint, nil, linkedinHeaders(accessToken, linkedInAPIVersion()))
+	headers := linkedinHeaders(accessToken, linkedInAPIVersion())
+	respBody, err := DoRequest(ctx, http.MethodGet, endpoint+"?projection="+url.QueryEscape(linkedInCommentActorProjection), nil, headers)
+	var providerErr *HTTPError
+	if errors.As(err, &providerErr) && (providerErr.StatusCode == http.StatusBadRequest || providerErr.StatusCode == http.StatusForbidden) {
+		// Commenter names are optional. An app LinkedIn refuses the actor
+		// decoration for must still list the comments.
+		respBody, err = DoRequest(ctx, http.MethodGet, endpoint, nil, headers)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("linkedin comments: %w", err)
 	}
@@ -982,7 +1257,7 @@ func (l *LinkedInAdapter) ReplyToComment(ctx context.Context, accessToken, accou
 	// Replies stay addressable as comment URNs, the same order ListComments
 	// and postComment use: LinkedIn only accepts a comment URN for nested
 	// targets and comment management.
-	return firstNonEmptyString(result.CommentURN, result.ID), nil
+	return textutil.FirstNonEmpty(result.CommentURN, result.ID), nil
 }
 
 func (l *LinkedInAdapter) HideComment(context.Context, string, string, string) error {
@@ -1220,8 +1495,13 @@ func doRequestWithHeaders(ctx context.Context, method, url string, body io.Reade
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	// Response bodies are small JSON payloads; only headers are used.
+	// Bound the read with the shared 16 MB cap.
+	respBody, err := readProviderBody(resp)
 	if err != nil {
+		if isResponseTooLarge(err) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("reading response: %w", err)
 	}
 
@@ -1230,62 +1510,4 @@ func doRequestWithHeaders(ctx context.Context, method, url string, body io.Reade
 	}
 
 	return resp.Header, nil
-}
-
-func validateLinkedInMedia(media []MediaItem) []MediaValidationIssue {
-	if len(media) == 0 {
-		return nil
-	}
-	if len(media) > 20 {
-		return []MediaValidationIssue{{
-			Provider: providerLinkedIn,
-			Severity: severityError,
-			Message:  "LinkedIn multi-image posts support 2-20 images.",
-		}}
-	}
-	if len(media) > 1 {
-		for _, item := range media {
-			if isLinkedInImageMime(item.MimeType) {
-				continue
-			}
-			return []MediaValidationIssue{{
-				Provider: providerLinkedIn,
-				MediaID:  item.ID,
-				Severity: severityError,
-				Message:  "LinkedIn multi-image posts support JPEG, PNG, or GIF images only.",
-			}}
-		}
-		return nil
-	}
-	item := media[0]
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(item.MimeType)), "image/") && !isLinkedInImageMime(item.MimeType) {
-		return []MediaValidationIssue{{
-			Provider: providerLinkedIn,
-			MediaID:  item.ID,
-			Severity: severityError,
-			Message:  "LinkedIn image posts support JPEG, PNG, or GIF images.",
-		}}
-	}
-	if isVideoMime(item.MimeType) && !isLinkedInVideoMime(item.MimeType) {
-		return []MediaValidationIssue{{
-			Provider: providerLinkedIn,
-			MediaID:  item.ID,
-			Severity: severityWarning,
-			Message:  "LinkedIn video publishing is most reliable with MP4 video.",
-		}}
-	}
-	return nil
-}
-
-func isLinkedInImageMime(mimeType string) bool {
-	switch strings.ToLower(strings.TrimSpace(mimeType)) {
-	case "image/jpeg", "image/png", "image/gif":
-		return true
-	default:
-		return false
-	}
-}
-
-func isLinkedInVideoMime(mimeType string) bool {
-	return strings.EqualFold(mimeType, videoTypeMP4)
 }

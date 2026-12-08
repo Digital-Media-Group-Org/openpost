@@ -1,12 +1,12 @@
 <script lang="ts">
-	import type { SocialAccount } from '$lib/api/client';
-	import { accountContextLabel } from '$lib/components/account-presentation';
-	import type { components } from '$lib/api/types';
-	import PlatformIcon from '$lib/components/platform-icon.svelte';
-	import MediaPreviewImage from '$lib/components/media-preview-image.svelte';
-	import { getAuthenticatedMediaURL } from '$lib/media-url';
-	import { getPlatformName } from '$lib/utils';
-	import { m } from '$lib/paraglide/messages';
+	import type { SocialAccount } from '#lib/api/client.ts';
+	import { accountContextLabel } from '#lib/components/account-presentation.ts';
+	import type { components } from '#lib/api/types.js';
+	import SocialAccountAvatar from '#lib/components/social-account-avatar.svelte';
+	import MediaPreviewImage from '#lib/components/media-preview-image.svelte';
+	import { getAuthenticatedMediaURL } from '#lib/media-url.ts';
+	import { getPlatformName } from '#lib/utils.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	let {
 		publication,
 		accounts
@@ -43,6 +43,7 @@
 			<figure class="overflow-hidden rounded-md border">
 				{#if media.mime_type.startsWith('image/')}<MediaPreviewImage
 						mediaId={media.id}
+						thumbnailSize="original"
 						alt={media.alt_text || media.original_filename}
 						class="max-h-64 w-full object-contain"
 					/>
@@ -75,22 +76,29 @@
 			{@const account = accounts.find((account) => account.id === rendition.social_account_id)}
 			<article class="space-y-3 border-t pt-3">
 				<h5 class="flex items-center gap-2 text-sm font-medium">
-					<PlatformIcon platform={rendition.platform} class="size-4 shrink-0" /><span
-						class="min-w-0 break-words"
-						>{account
-							? accountContextLabel(account, [])
-							: getPlatformName(rendition.platform)}</span
+					<SocialAccountAvatar
+						name={rendition.account?.display_name ??
+							account?.account_username ??
+							rendition.platform}
+						platform={rendition.account?.platform ?? rendition.platform}
+						avatarUrl={rendition.account?.avatar_url ?? account?.account_avatar_url ?? ''}
+						size="sm"
+					/><span class="min-w-0 break-words"
+						>{rendition.account?.display_name ??
+							(account
+								? accountContextLabel(account, [])
+								: getPlatformName(rendition.platform))}</span
 					>
 				</h5>
 				{#if rendition.segments?.length}
-					{#each rendition.segments as segment (segment.id)}<div class="border-l-2 pl-3">
+					{#each rendition.segments as segment (segment.id)}<div class="border-s-2 ps-3">
 							{@render content(segment)}
 						</div>{/each}
 				{:else}{@render content(rendition)}{/if}
 			</article>
 		{/each}
 	{:else if publication.segments?.length}
-		{#each publication.segments as segment (segment.id)}<div class="border-l-2 pl-3">
+		{#each publication.segments as segment (segment.id)}<div class="border-s-2 ps-3">
 				{@render content(segment)}
 			</div>{/each}
 	{:else}{@render content({

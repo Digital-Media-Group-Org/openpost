@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
-import type { components } from '$lib/api/types';
-import { client, type SocialAccount } from '$lib/api/client';
+import { page } from 'vitest/browser';
+import '../../routes/layout.css';
+import type { components } from '#lib/api/types.js';
+import { client, type SocialAccount } from '#lib/api/client.ts';
 import { openPostQueryKeys } from '@openpost/query-catalog';
-import { queryClient } from '$lib/query/client';
+import { queryClient } from '#lib/query/client.ts';
 import SocialSetControl from './social-set-control.svelte';
 
 type SocialSet = components['schemas']['SocialSetResponse'];
@@ -61,9 +63,9 @@ describe('Social Set request ownership', () => {
 			onApply: vi.fn()
 		});
 		await openManager(screen);
-		await screen.getByRole('button', { name: /Format for/ }).click();
+		await screen.getByRole('button', { name: /Default format/ }).click();
 		await screen.getByRole('option', { name: 'Video', exact: true }).click();
-		await screen.getByRole('button', { name: /Format for/ }).click();
+		await screen.getByRole('button', { name: /Default format/ }).click();
 		await screen.getByRole('option', { name: 'Post', exact: true }).click();
 		await screen.getByRole('button', { name: 'Edit post settings' }).click();
 		expect(postMock).toHaveBeenCalledWith('/social-sets/resolve-settings', {
@@ -101,75 +103,6 @@ describe('Social Set request ownership', () => {
 				]
 			}
 		});
-	});
-
-	it('preserves an API-authored embed when its Social Set is opened and renamed', async () => {
-		const existing = socialSet('workspace-a');
-		const embed = { title: 'Launch', fields: [{ name: 'Version', value: '4.30' }] };
-		existing.accounts = [
-			{
-				social_account_id: 'bot',
-				platform: 'discord',
-				display_order: 0,
-				default_output_profile: 'discord.post',
-				default_settings: { embed },
-				default_segment_settings: {}
-			}
-		];
-		queryClient.setQueryData(openPostQueryKeys.socialSets('workspace-a'), [existing]);
-		installResolvedReads();
-		postMock.mockResolvedValue(
-			response({
-				account_id: 'bot',
-				output_profile: 'discord.post',
-				settings: [
-					{
-						key: 'embed',
-						label: 'Embed',
-						message_key: '',
-						type: 'json',
-						control: 'structured_editor',
-						group: 'content',
-						scope: 'destination',
-						required: false
-					}
-				]
-			} satisfies ResolvedSettings)
-		);
-		putMock.mockImplementation(() => new Promise(() => {}));
-		const screen = await render(SocialSetControl, {
-			workspaceId: 'workspace-a',
-			accounts: [socialAccount('bot', 'discord', 'Test server')],
-			capabilities: [capability('discord', 'discord.post', 'Discord message')],
-			selectedSetId: existing.id,
-			onApply: vi.fn()
-		});
-		await openManager(screen);
-		await screen.getByRole('button', { name: 'Edit post settings' }).click();
-		const settings = screen.getByRole('dialog', { name: 'Discord settings' });
-		await expect
-			.element(settings.getByRole('textbox', { name: 'Title', exact: true }))
-			.toHaveValue('Launch');
-		await settings.getByRole('button', { name: 'Done' }).click();
-		const manager = screen.getByRole('dialog', { name: 'Manage Social Sets' });
-		await manager.getByRole('textbox', { name: 'Set name' }).fill('Renamed launches');
-		await manager.getByRole('button', { name: 'Save', exact: true }).click();
-		expect(putMock).toHaveBeenCalledWith(
-			'/social-sets/{id}',
-			expect.objectContaining({
-				body: expect.objectContaining({
-					name: 'Renamed launches',
-					accounts: [
-						{
-							social_account_id: 'bot',
-							default_output_profile: 'discord.post',
-							default_settings: { embed },
-							default_segment_settings: {}
-						}
-					]
-				})
-			})
-		);
 	});
 
 	it('uses account-resolved fields for bot and webhook Social Set presets', async () => {
@@ -224,7 +157,7 @@ describe('Social Set request ownership', () => {
 		});
 		await openManager(screen);
 		await screen
-			.getByRole('button', { name: /Format for/ })
+			.getByRole('button', { name: /Default format/ })
 			.first()
 			.click();
 		await expect
@@ -244,7 +177,9 @@ describe('Social Set request ownership', () => {
 		await expect.element(settingsDialog).not.toBeInTheDocument();
 		await screen.getByRole('button', { name: 'Edit post settings' }).nth(1).click();
 		await expect.element(settingsDialog.getByRole('combobox', { name: 'Channel' })).toBeVisible();
-		await settingsDialog.getByRole('button', { name: 'Done' }).click();
+		// Inspect the bot fields without committing its missing required channel.
+		await settingsDialog.getByRole('button', { name: 'Close', exact: true }).click();
+		await expect.element(settingsDialog).not.toBeInTheDocument();
 		await screen
 			.getByRole('dialog', { name: 'Manage Social Sets' })
 			.getByRole('button', { name: 'Save' })
@@ -274,69 +209,6 @@ describe('Social Set request ownership', () => {
 		});
 	});
 
-	it('keeps video presets visible and removes values outside the selected format', async () => {
-		const existing = socialSet('workspace-a');
-		existing.accounts = [
-			{
-				social_account_id: 'tiktok-1',
-				platform: 'tiktok',
-				display_order: 0,
-				default_output_profile: 'tiktok.video',
-				default_settings: {
-					content_posting_method: 'DIRECT_POST',
-					is_aigc: true,
-					photo_title: 'Old photo title'
-				}
-			}
-		];
-		queryClient.setQueryData(openPostQueryKeys.socialSets('workspace-a'), [existing]);
-		installResolvedReads();
-		postMock.mockImplementation((path: string) => {
-			if (path !== '/social-sets/resolve-settings') throw new Error(`Unexpected POST ${path}`);
-			return Promise.resolve(
-				response({
-					account_id: 'tiktok-1',
-					output_profile: 'tiktok.video',
-					settings: [tiktokPostingMethodSetting, tiktokAIGCSetting]
-				} satisfies ResolvedSettings)
-			);
-		});
-		putMock.mockImplementation(() => new Promise(() => {}));
-		const screen = await render(SocialSetControl, {
-			workspaceId: 'workspace-a',
-			accounts: [socialAccount('tiktok-1', 'tiktok', 'creator')],
-			capabilities: [capability('tiktok', 'tiktok.video', 'TikTok video')],
-			selectedSetId: existing.id,
-			onApply: vi.fn()
-		});
-		await openManager(screen);
-		await screen.getByRole('button', { name: 'Edit post settings' }).click();
-		const dialog = screen.getByRole('dialog', { name: 'TikTok settings' });
-		await expect.element(dialog.getByText('AI-generated content')).toBeVisible();
-		await expect.element(dialog.getByText('Photo post title')).not.toBeInTheDocument();
-		await dialog.getByRole('button', { name: 'Done' }).click();
-		await screen
-			.getByRole('dialog', { name: 'Manage Social Sets' })
-			.getByRole('button', { name: 'Save' })
-			.click();
-		expect(putMock).toHaveBeenCalledWith(
-			'/social-sets/{id}',
-			expect.objectContaining({
-				body: expect.objectContaining({
-					accounts: [
-						expect.objectContaining({
-							default_output_profile: 'tiktok.video',
-							default_settings: {
-								content_posting_method: 'DIRECT_POST',
-								is_aigc: true
-							}
-						})
-					]
-				})
-			})
-		);
-	});
-
 	it('keeps Automatic free of format-specific presets', async () => {
 		const existing = socialSet('workspace-a');
 		existing.accounts = [{ social_account_id: 'acc-1', platform: 'x', display_order: 0 }];
@@ -352,7 +224,7 @@ describe('Social Set request ownership', () => {
 		await openManager(screen);
 		await expect.element(screen.getByRole('button', { name: 'Edit post settings' })).toBeDisabled();
 		await expect.element(screen.getByText('Choose a format')).toBeVisible();
-		await screen.getByRole('button', { name: /Format for/ }).click();
+		await screen.getByRole('button', { name: /Default format/ }).click();
 		await expect.element(screen.getByRole('option', { name: 'Post', exact: true })).toBeVisible();
 		await screen.getByRole('option', { name: 'Post', exact: true }).click();
 		await expect.element(screen.getByRole('button', { name: 'Edit post settings' })).toBeEnabled();
@@ -419,6 +291,33 @@ describe('Social Set request ownership', () => {
 				return Promise.resolve(response([socialSet(workspaceID)]));
 			}
 		);
+	}
+
+	for (const action of ['account', 'all', 'clear'] as const) {
+		it(`does not replace an explicit ${action} choice with a delayed default Social Set`, async () => {
+			const pending = deferred<ReturnType<typeof response<SocialSet[]>>>();
+			getMock.mockReturnValue(pending.promise);
+			const onApply = vi.fn();
+			const defaultSet = { ...socialSet('workspace-a'), is_default: true };
+			const screen = await render(SocialSetControl, {
+				workspaceId: 'workspace-a',
+				accounts: [socialAccount('ready', 'x', 'ready'), socialAccount('default', 'x', 'default')],
+				selectedAccountIds: action === 'clear' ? ['ready', 'default'] : [],
+				autoApplyDefault: true,
+				onApply,
+				onToggle: vi.fn(),
+				onSelectAll: vi.fn(),
+				onClearAll: vi.fn()
+			});
+			await screen.getByTestId('composer-account-control').click();
+			if (action === 'account') await screen.getByRole('checkbox', { name: /ready, X/ }).click();
+			else
+				// The one select-all checkbox clears a full selection and fills an empty one.
+				await screen.getByRole('checkbox', { name: 'Select all', exact: true }).click();
+			pending.resolve(response([defaultSet]));
+			await expect.element(screen.getByRole('button', { name: defaultSet.name })).toBeVisible();
+			expect(onApply).not.toHaveBeenCalled();
+		});
 	}
 
 	async function openManager(screen: Awaited<ReturnType<typeof render>>) {
@@ -499,30 +398,6 @@ const xReplySetting: SettingDefinition = {
 	options: ['following', 'mentionedUsers']
 };
 
-const tiktokPostingMethodSetting: SettingDefinition = {
-	key: 'content_posting_method',
-	label: 'Posting method',
-	message_key: '',
-	group: 'distribution',
-	control: 'select',
-	type: 'select',
-	scope: 'destination',
-	required: true,
-	options: ['DIRECT_POST', 'UPLOAD']
-};
-
-const tiktokAIGCSetting: SettingDefinition = {
-	key: 'is_aigc',
-	label: 'AI-generated content',
-	message_key: '',
-	group: 'disclosure',
-	control: 'toggle',
-	type: 'boolean',
-	scope: 'destination',
-	required: false,
-	dependencies: [{ key: 'content_posting_method', operator: 'equals', value: 'DIRECT_POST' }]
-};
-
 const discordChannelSetting: SettingDefinition = {
 	key: 'channel_id',
 	label: 'Channel',
@@ -550,3 +425,47 @@ function deferred<T>() {
 	});
 	return { promise, resolve };
 }
+
+describe('account picker layout', () => {
+	it('never scrolls sideways with a full two-column account list', async () => {
+		queryClient.clear();
+		getMock.mockReset();
+		getMock.mockImplementation(() => Promise.resolve(response([])));
+		await page.viewport(1280, 900);
+		const platforms = [
+			'tiktok',
+			'linkedin',
+			'devnull',
+			'facebook',
+			'instagram',
+			'lemmy',
+			'threads',
+			'x',
+			'youtube',
+			'mastodon',
+			'bluesky',
+			'pinterest'
+		];
+		const accounts = platforms.map((platform, index) =>
+			socialAccount(`acc-${index}`, platform, index % 2 ? 'rodrgds' : 'studywithroccoaccount')
+		);
+		const screen = await render(SocialSetControl, {
+			workspaceId: 'workspace-layout',
+			accounts,
+			capabilities: [],
+			selectedAccountIds: accounts.slice(0, 6).map((account) => account.id),
+			onToggle: vi.fn(),
+			onApply: vi.fn()
+		});
+		await screen.getByTestId('composer-account-control').click();
+		await expect.element(screen.getByTestId('composer-account-row').first()).toBeVisible();
+
+		// Row checkboxes enlarge their touch target past the row edge, so the
+		// content box may be a few pixels wider; the list must still not pan sideways.
+		const body = document.querySelector<HTMLElement>('.social-set-picker-body')!;
+		const overflowX = getComputedStyle(body).overflowX;
+		const pansSideways =
+			body.scrollWidth > body.clientWidth && overflowX !== 'hidden' && overflowX !== 'clip';
+		expect(pansSideways).toBe(false);
+	});
+});

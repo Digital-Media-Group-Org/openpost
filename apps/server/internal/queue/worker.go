@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	databasemigrations "github.com/openpost/backend/internal/database/migrations"
 	"github.com/openpost/backend/internal/diagnostics"
 	"github.com/openpost/backend/internal/jobregistry"
 	"github.com/openpost/backend/internal/models"
+	"github.com/openpost/backend/internal/pgnotify"
 	accountpreflightservice "github.com/openpost/backend/internal/services/accountpreflight"
 	analyticsservice "github.com/openpost/backend/internal/services/analytics"
 	billingservice "github.com/openpost/backend/internal/services/billing"
@@ -24,6 +24,7 @@ import (
 	"github.com/openpost/backend/internal/services/externalwebhooks"
 	"github.com/openpost/backend/internal/services/feedback"
 	growthservice "github.com/openpost/backend/internal/services/growth"
+	"github.com/openpost/backend/internal/services/imagegeneration"
 	"github.com/openpost/backend/internal/services/medialifecycle"
 	"github.com/openpost/backend/internal/services/mediastore"
 	messagingservice "github.com/openpost/backend/internal/services/messaging"
@@ -33,41 +34,65 @@ import (
 	"github.com/openpost/backend/internal/services/providerwrite"
 	"github.com/openpost/backend/internal/services/publicationbuilder"
 	"github.com/openpost/backend/internal/services/publisher"
+	"github.com/openpost/backend/internal/services/publishrecovery"
 	repostservice "github.com/openpost/backend/internal/services/reposts"
 	"github.com/openpost/backend/internal/services/repurpose"
 	"github.com/openpost/backend/internal/services/tokenmanager"
 	"github.com/openpost/backend/internal/services/videoprocessing"
 	"github.com/openpost/backend/internal/services/waitlist"
 	"github.com/openpost/backend/internal/services/workflows"
+	"github.com/openpost/backend/internal/services/youtubeprofile"
 	"github.com/openpost/backend/internal/telemetry"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect"
 )
 
 const (
 	// StorageDeleteMaxKeys is the largest storage deletion payload the worker accepts.
-	StorageDeleteMaxKeys               = jobregistry.StorageDeleteMaxKeys
-	jobTypePublishPublication          = jobregistry.TypePublishPublication
-	jobTypeMediaCleanup                = jobregistry.TypeMediaCleanup
-	jobTypeStorageDelete               = jobregistry.TypeStorageDelete
-	jobTypeRefreshToken                = jobregistry.TypeRefreshToken
-	jobStatusPending                   = jobregistry.StatusPending
-	jobStatusProcessing                = jobregistry.StatusProcessing
-	jobStatusFailed                    = jobregistry.StatusFailed
-	jobStatusCompleted                 = jobregistry.StatusCompleted
-	staleProcessingJobAge              = 15 * time.Minute
-	processingHeartbeat                = staleProcessingJobAge / 3
+	StorageDeleteMaxKeys      = jobregistry.StorageDeleteMaxKeys
+	jobTypePublishPublication = jobregistry.TypePublishPublication
+	jobTypeMediaCleanup       = jobregistry.TypeMediaCleanup
+	jobTypeStorageDelete      = jobregistry.TypeStorageDelete
+	jobTypeRefreshToken       = jobregistry.TypeRefreshToken
+	jobStatusPending          = jobregistry.StatusPending
+	jobStatusProcessing       = jobregistry.StatusProcessing
+	jobStatusFailed           = jobregistry.StatusFailed
+	jobStatusCompleted        = jobregistry.StatusCompleted
+
+	processingHeartbeat   = jobregistry.StaleProcessingAge / 3
+	staleRecoveryInterval = 30 * time.Second
+	// IdleSafetyPoll is the longest an idle lane sleeps without a jobs
+	// notification. Notifications wake lanes at once; this covers a process
+	// without a listener and anything a reconnect could miss.
+	IdleSafetyPoll                     = 30 * time.Second
+	jobRetentionInterval               = time.Hour
 	publicationBuilderUnavailableRetry = time.Minute
-	jobFinalizationTimeout             = 3 * time.Second
-	postImportSweepInterval            = 15 * time.Minute
+	// jobFinalizationTimeout lets a finished job be recorded after its run
+	// context ends, so a brief database stall cannot strand it in processing.
+	jobFinalizationTimeout  = 15 * time.Second
+	jobAbandonGrace         = time.Minute
+	postImportSweepInterval = 15 * time.Minute
+	// heartbeatFailureBudget is how long a worker keeps running without a
+	// confirmed heartbeat. Past it, recovery may already treat the lease as
+	// stale, so the worker stops rather than run beside a new owner.
+	heartbeatFailureBudget = jobregistry.StaleProcessingAge - processingHeartbeat
 )
 
-// BackgroundWorker polls the configured database for pending jobs.
+// terminalPublishFailureMarker clears a publication's retry projection in
+// the same transaction that fences the job's terminal failure.
+type terminalPublishFailureMarker interface {
+	MarkTerminalPublishFailure(ctx context.Context, db bun.IDB, jobID, jobType, jobPayload string) error
+}
+
+// BackgroundWorker claims pending jobs of its lane. It wakes on the jobs
+// notification, at its earliest scheduled job, and at least every interval.
 type BackgroundWorker struct {
+	jobTypes              []string
+	excludedJobTypes      []string
 	db                    *bun.DB
 	workerID              string
 	interval              time.Duration
 	publisher             *publisher.Service
+	terminalPublishMarker terminalPublishFailureMarker
 	tokens                *tokenmanager.TokenManager
 	storage               mediastore.BlobStorage
 	feedback              *feedback.Service
@@ -83,15 +108,25 @@ type BackgroundWorker struct {
 	growth                *growthservice.Service
 	publicationBuilder    *publicationbuilder.Application
 	repurposeSuggestions  *repurpose.Service
+	imageGeneration       *imagegeneration.Service
 	postImports           *postimportservice.Service
 	accountPreflight      *accountpreflightservice.Service
 	externalWebhooks      *externalwebhooks.Service
 	telemetry             telemetry.Recorder
 	diagnostics           *diagnostics.Reporter
 	executors             map[jobregistry.ExecutionKind]jobExecutor
-	done                  chan struct{}
-	quiesce               chan struct{}
-	quiesceOnce           sync.Once
+	// jobTimeout returns the execution deadline of a job kind.
+	jobTimeout func(string) time.Duration
+	// abandonGrace is how long a job past its deadline or lease may take to
+	// return before the lane stops waiting for it.
+	abandonGrace time.Duration
+	// heartbeatTick replaces the heartbeat ticker when set.
+	heartbeatTick <-chan time.Time
+	// heartbeatInterval replaces processingHeartbeat when positive.
+	heartbeatInterval time.Duration
+	done              chan struct{}
+	quiesce           chan struct{}
+	quiesceOnce       sync.Once
 }
 
 type jobExecutor func(context.Context, *models.Job) error
@@ -104,6 +139,10 @@ func (w *BackgroundWorker) SetFeedbackService(service *feedback.Service) {
 		}
 		return w.feedback.HandleDeliveryJob(ctx, job.Payload)
 	}
+}
+
+func (w *BackgroundWorker) SetYouTubeProfileService(service *youtubeprofile.Service) {
+	w.executors[jobregistry.ExecuteYouTubeProfile] = func(ctx context.Context, job *models.Job) error { return service.HandleJob(ctx, job.Type, job.Payload) }
 }
 
 func (w *BackgroundWorker) SetAnalyticsService(service *analyticsservice.Service) {
@@ -222,6 +261,11 @@ func (w *BackgroundWorker) SetPublicationBuilderService(service *publicationbuil
 	}
 }
 
+func (w *BackgroundWorker) SetImageGenerationService(service *imagegeneration.Service) {
+	w.imageGeneration = service
+	w.executors[jobregistry.ExecuteImageGeneration] = func(ctx context.Context, job *models.Job) error { return service.HandleJob(ctx, job.Payload) }
+}
+
 func (w *BackgroundWorker) SetRepurposeSuggestionsService(service *repurpose.Service) {
 	w.repurposeSuggestions = service
 	w.executors[jobregistry.ExecuteRepurposeSuggestions] = func(ctx context.Context, job *models.Job) error {
@@ -253,25 +297,13 @@ func (w *BackgroundWorker) SetDiagnosticsReporter(reporter *diagnostics.Reporter
 	w.diagnostics = reporter
 }
 
-// workerPanicError carries a recovered worker panic through the normal
-// failure path so panicking jobs fail durably instead of crashing the
-// worker, and are reported once with their original stack.
-type workerPanicError struct {
-	recovered any
-	frames    []diagnostics.Frame
-}
-
-func (e *workerPanicError) Error() string {
-	return fmt.Sprintf("worker panic: %v", e.recovered)
-}
-
 // executeJobGuarded runs one job, converting panics into durable failures.
 // Without this boundary a panicking job would take down the worker before
 // any failure — or diagnostic — could be recorded.
 func (w *BackgroundWorker) executeJobGuarded(ctx context.Context, job *models.Job) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			err = &workerPanicError{recovered: recovered, frames: diagnostics.CaptureFrames(2)}
+			err = &diagnostics.PanicError{Recovered: recovered, Frames: diagnostics.CaptureFrames(2)}
 		}
 	}()
 	return w.executeJob(ctx, job)
@@ -307,8 +339,8 @@ func (w *BackgroundWorker) reportWorkerDiagnostic(job *models.Job, processErr er
 		FirstSeen:    time.Now().UTC(),
 		LastSeen:     time.Now().UTC(),
 	}
-	if panicErr := (*workerPanicError)(nil); errors.As(processErr, &panicErr) {
-		report.Frames = panicErr.frames
+	if panicErr := (*diagnostics.PanicError)(nil); errors.As(processErr, &panicErr) {
+		report.Frames = panicErr.Frames
 	} else if !expected {
 		report.Frames = diagnostics.CaptureFrames(2)
 	}
@@ -319,7 +351,7 @@ func (w *BackgroundWorker) reportWorkerDiagnostic(job *models.Job, processErr er
 // code. The second return reports whether the failure is an expected
 // condition (counted, not alerted). Empty code means "do not report".
 func classifyWorkerDiagnostic(processErr error, jobType string) (string, bool) {
-	if panicErr := (*workerPanicError)(nil); errors.As(processErr, &panicErr) {
+	if panicErr := (*diagnostics.PanicError)(nil); errors.As(processErr, &panicErr) {
 		return diagnostics.CodeWorkerPanic, false
 	}
 	if directed := (*publisher.RetryableError)(nil); errors.As(processErr, &directed) {
@@ -413,15 +445,20 @@ func (w *BackgroundWorker) SetExternalWebhookService(service *externalwebhooks.S
 
 func NewWorker(db *bun.DB, id string, interval time.Duration, pub *publisher.Service, tokens *tokenmanager.TokenManager, storage mediastore.BlobStorage) *BackgroundWorker {
 	w := &BackgroundWorker{
-		db:        db,
-		workerID:  id,
-		interval:  interval,
-		publisher: pub,
-		tokens:    tokens,
-		storage:   storage,
-		executors: map[jobregistry.ExecutionKind]jobExecutor{},
-		done:      make(chan struct{}),
-		quiesce:   make(chan struct{}),
+		db:           db,
+		workerID:     id,
+		interval:     interval,
+		publisher:    pub,
+		tokens:       tokens,
+		storage:      storage,
+		executors:    map[jobregistry.ExecutionKind]jobExecutor{},
+		jobTimeout:   jobregistry.Timeout,
+		abandonGrace: jobAbandonGrace,
+		done:         make(chan struct{}),
+		quiesce:      make(chan struct{}),
+	}
+	if pub != nil {
+		w.terminalPublishMarker = pub
 	}
 	w.executors[jobregistry.ExecutePublishPublication] = func(ctx context.Context, job *models.Job) error {
 		if w.publisher == nil {
@@ -442,35 +479,70 @@ func NewWorker(db *bun.DB, id string, interval time.Duration, pub *publisher.Ser
 }
 
 func (w *BackgroundWorker) Start(ctx context.Context) {
-	ticker := time.NewTicker(w.interval)
-	defer ticker.Stop()
 	importTicker := time.NewTicker(postImportSweepInterval)
 	defer importTicker.Stop()
 	defer close(w.done)
+	// Subscribe before the first claim so a job committed in between wakes us.
+	jobs := pgnotify.Of(w.db).Subscribe(pgnotify.ChannelJobs, w.inLane)
+	defer jobs.Close()
 
-	log.Printf("Worker %s started polling every %v\n", w.workerID, w.interval)
+	log.Printf("Worker %s started; idle safety poll every %v\n", w.workerID, w.interval)
 	if w.isQuiescing() {
 		return
 	}
-	w.ensureMediaLifecycleJobs(ctx)
-	w.ensureQueueReminderSweepJob(ctx)
-	w.enqueueDuePostImports(ctx)
+	maintenanceCtx, stopMaintenance := context.WithCancel(ctx)
+	maintenanceDone := make(chan struct{})
+	go func() {
+		defer close(maintenanceDone)
+		w.runMaintenance(maintenanceCtx)
+	}()
+	defer func() {
+		stopMaintenance()
+		<-maintenanceDone
+	}()
+	if len(w.jobTypes) == 0 {
+		w.ensureMediaLifecycleJobs(ctx)
+		w.ensureQueueReminderSweepJob(ctx)
+		w.enqueueDuePostImports(ctx)
+	}
 	w.processDueJobs(ctx)
 
 	for {
+		idle := time.NewTimer(w.idleWait(ctx))
 		select {
 		case <-ctx.Done():
+			idle.Stop()
 			log.Printf("Worker %s shutting down\n", w.workerID)
 			return
 		case <-w.quiesce:
+			idle.Stop()
 			log.Printf("Worker %s drained\n", w.workerID)
 			return
-		case <-ticker.C:
-			w.processDueJobs(ctx)
+		case <-jobs.C:
+		case <-idle.C:
 		case <-importTicker.C:
 			w.enqueueDuePostImports(ctx)
 		}
+		idle.Stop()
+		w.processDueJobs(ctx)
 	}
+}
+
+// idleWait is how long an idle lane sleeps when no notification arrives: until
+// its earliest scheduled job, capped by the safety poll that covers a missing
+// listener. A due job this lane could not claim (row-locked elsewhere, or a
+// database error) is retried after a second rather than in a tight loop.
+func (w *BackgroundWorker) idleWait(ctx context.Context) time.Duration {
+	var next sql.NullTime
+	query := w.db.NewSelect().Model((*models.Job)(nil)).ColumnExpr("min(run_at)").Where("status = ?", jobStatusPending)
+	if err := scopeToLane(w, query).Scan(ctx, &next); err != nil || !next.Valid {
+		return w.interval
+	}
+	wait := time.Until(next.Time)
+	if wait <= 0 {
+		return min(time.Second, w.interval)
+	}
+	return min(wait, w.interval)
 }
 
 func (w *BackgroundWorker) enqueueDuePostImports(ctx context.Context) {
@@ -518,11 +590,6 @@ func (w *BackgroundWorker) processDueJobs(ctx context.Context) {
 	if w.isQuiescing() {
 		return
 	}
-	requeuedPublicationJobIDs := w.requeueStaleProcessingJobs(ctx)
-	if err := databasemigrations.ReconcileActiveLegacyPublicationJobs(ctx, w.db, requeuedPublicationJobIDs); err != nil {
-		log.Printf("[Worker %s] failed to reconcile requeued publication jobs: %v\n", w.workerID, err)
-		return
-	}
 	for {
 		if w.isQuiescing() {
 			return
@@ -533,8 +600,110 @@ func (w *BackgroundWorker) processDueJobs(ctx context.Context) {
 	}
 }
 
+// inLane reports whether this worker claims jobs of the given type.
+func (w *BackgroundWorker) inLane(jobType string) bool {
+	for _, excluded := range w.excludedJobTypes {
+		if excluded == jobType {
+			return false
+		}
+	}
+	if len(w.jobTypes) == 0 {
+		return true
+	}
+	for _, included := range w.jobTypes {
+		if included == jobType {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *BackgroundWorker) laneTypes(jobTypes []string) []string {
+	scoped := make([]string, 0, len(jobTypes))
+	for _, jobType := range jobTypes {
+		if w.inLane(jobType) {
+			scoped = append(scoped, jobType)
+		}
+	}
+	return scoped
+}
+
+type typeFilteredQuery[Q any] interface {
+	Where(string, ...any) Q
+}
+
+// scopeToLane limits a jobs query to the types this worker claims, so a lane
+// worker recovers its own stale leases and never another lane's.
+func scopeToLane[Q typeFilteredQuery[Q]](w *BackgroundWorker, query Q) Q {
+	if len(w.jobTypes) > 0 {
+		query = query.Where("type IN (?)", bun.List(w.jobTypes))
+	}
+	if len(w.excludedJobTypes) > 0 {
+		query = query.Where("type NOT IN (?)", bun.List(w.excludedJobTypes))
+	}
+	return query
+}
+
+// runMaintenance recovers this lane's stale leases beside the lane, so a long
+// job cannot delay the recovery of a crashed one. The general lane also owns
+// retention of finished jobs.
+func (w *BackgroundWorker) runMaintenance(ctx context.Context) {
+	recovery := time.NewTicker(staleRecoveryInterval)
+	defer recovery.Stop()
+	ownsRetention := len(w.jobTypes) == 0
+	var retentionTicks <-chan time.Time
+	if ownsRetention {
+		retention := time.NewTicker(jobRetentionInterval)
+		defer retention.Stop()
+		retentionTicks = retention.C
+	}
+	w.recoverStaleJobs(ctx)
+	if ownsRetention {
+		w.pruneFinishedJobs(ctx)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.quiesce:
+			return
+		case <-recovery.C:
+			w.recoverStaleJobs(ctx)
+		case <-retentionTicks:
+			w.pruneFinishedJobs(ctx)
+		}
+	}
+}
+
+func (w *BackgroundWorker) pruneFinishedJobs(ctx context.Context) {
+	pruned, err := jobregistry.PruneFinishedJobs(ctx, w.db, time.Now().UTC())
+	if err != nil && ctx.Err() == nil {
+		log.Printf("[Worker %s] failed to prune finished jobs: %v\n", w.workerID, err)
+	}
+	if pruned > 0 {
+		log.Printf("[Worker %s] pruned %d finished job(s) past retention\n", w.workerID, pruned)
+	}
+}
+
+// recoverStaleJobs applies each job kind's recovery policy to this lane's jobs
+// whose lease was last renewed more than jobregistry.StaleProcessingAge ago.
+// Recovery isolates each publication job; one it could not recover stays
+// processing for the next sweep without blocking unrelated work.
+func (w *BackgroundWorker) recoverStaleJobs(ctx context.Context) {
+	publicationJobIDs := w.requeueStaleProcessingJobs(ctx)
+	if len(publicationJobIDs) == 0 {
+		return
+	}
+	cutoff := time.Now().UTC().Add(-jobregistry.StaleProcessingAge)
+	if err := publishrecovery.Recover(ctx, w.db, publicationJobIDs, cutoff); err != nil {
+		log.Printf("[Worker %s] failed to recover stale publication jobs: %v\n", w.workerID, err)
+	}
+}
+
+// requeueStaleProcessingJobs fences and requeues stale jobs and returns the
+// stale publication jobs, which recover through their owner.
 func (w *BackgroundWorker) requeueStaleProcessingJobs(ctx context.Context) []string {
-	cutoff := time.Now().UTC().Add(-staleProcessingJobAge)
+	cutoff := time.Now().UTC().Add(-jobregistry.StaleProcessingAge)
 	protected, err := providerwrite.New(w.db).MarkStaleJobAttempts(ctx, cutoff)
 	if err != nil {
 		log.Printf("[Worker %s] failed to fence stale provider writes: %v\n", w.workerID, err)
@@ -547,7 +716,7 @@ func (w *BackgroundWorker) requeueStaleProcessingJobs(ctx context.Context) []str
 		log.Printf("[Worker %s] failed to fence ambiguous stale jobs: %v\n", w.workerID, err)
 		return nil
 	}
-	for _, jobType := range jobregistry.TypesByRecovery(jobregistry.RecoverySupersedeSweep) {
+	for _, jobType := range w.laneTypes(jobregistry.TypesByRecovery(jobregistry.RecoverySupersedeSweep)) {
 		definition, _ := jobregistry.Lookup(jobType)
 		result, supersedeErr := w.db.NewUpdate().
 			Model((*models.Job)(nil)).
@@ -569,20 +738,16 @@ func (w *BackgroundWorker) requeueStaleProcessingJobs(ctx context.Context) []str
 	}
 
 	var requeuedPublicationJobIDs []string
-	if err := w.db.NewSelect().Model((*models.Job)(nil)).
-		Column("id").
-		Where("type IN (?)", bun.List(jobregistry.TypesByRecovery(jobregistry.RecoveryReconcilePublication))).
-		Where("status = ?", jobStatusProcessing).
-		Where("locked_at IS NOT NULL").
-		Where("locked_at <= ?", cutoff).
-		Order("id ASC").
-		Scan(ctx, &requeuedPublicationJobIDs); err != nil {
-		log.Printf("[Worker %s] failed to identify stale publication jobs: %v\n", w.workerID, err)
-		return nil
+	if len(w.laneTypes(jobregistry.TypesByRecovery(jobregistry.RecoveryReconcilePublication))) > 0 {
+		requeuedPublicationJobIDs, err = publishrecovery.StaleJobIDs(ctx, w.db, cutoff)
+		if err != nil {
+			log.Printf("[Worker %s] failed to identify stale publication jobs: %v\n", w.workerID, err)
+			return nil
+		}
 	}
 
-	result, err := w.db.NewUpdate().
-		Model((*models.Job)(nil)).
+	result, err := scopeToLane(w, w.db.NewUpdate().
+		Model((*models.Job)(nil))).
 		Set("status = ?", jobStatusPending).
 		Set("locked_at = NULL").
 		Set("locked_by = ''").
@@ -606,7 +771,7 @@ func (w *BackgroundWorker) requeueStaleProcessingJobs(ctx context.Context) []str
 }
 
 func (w *BackgroundWorker) failAmbiguousStaleJobs(ctx context.Context, cutoff time.Time) error {
-	for _, jobType := range jobregistry.TypesByRecovery(jobregistry.RecoveryFailAmbiguous) {
+	for _, jobType := range w.laneTypes(jobregistry.TypesByRecovery(jobregistry.RecoveryFailAmbiguous)) {
 		definition, _ := jobregistry.Lookup(jobType)
 		var jobs []models.Job
 		if err := w.db.NewSelect().Model(&jobs).
@@ -621,6 +786,7 @@ func (w *BackgroundWorker) failAmbiguousStaleJobs(ctx context.Context, cutoff ti
 				Set("locked_at = NULL").
 				Set("locked_by = ''").
 				Where("id = ? AND status = ? AND locked_by = ?", job.ID, jobStatusProcessing, job.LockedBy).
+				Where("lease_generation=?", job.LeaseGeneration).
 				Where("locked_at IS NOT NULL AND locked_at <= ?", cutoff).
 				Exec(ctx)
 			if err != nil {
@@ -641,39 +807,24 @@ func (w *BackgroundWorker) failAmbiguousStaleJobs(ctx context.Context, cutoff ti
 func (w *BackgroundWorker) processNextJobIfAvailable(ctx context.Context) bool {
 	job := new(models.Job)
 
-	var err error
-	if w.db.Dialect().Name() == dialect.PG {
-		err = w.db.NewRaw(`
-			WITH next_job AS (
-				SELECT id
-				FROM jobs
-				WHERE status = ? AND run_at <= CURRENT_TIMESTAMP
-				ORDER BY run_at ASC, id ASC
-				FOR UPDATE SKIP LOCKED
-				LIMIT 1
-			)
-			UPDATE jobs
-			SET status = ?, locked_at = CURRENT_TIMESTAMP, locked_by = ?
-			FROM next_job
-			WHERE jobs.id = next_job.id AND jobs.status = ?
-			RETURNING jobs.*
-		`, jobStatusPending, jobStatusProcessing, w.workerID, jobStatusPending).Scan(ctx, job)
-	} else {
-		err = w.db.NewRaw(`
-		UPDATE jobs
-		SET status = ?, locked_at = CURRENT_TIMESTAMP, locked_by = ?
-		WHERE status = ? AND id = (
-			SELECT id FROM jobs
-			WHERE status = ? AND run_at <= CURRENT_TIMESTAMP
+	err := w.db.NewRaw(`
+		WITH next_job AS (
+			SELECT id
+			FROM jobs
+			WHERE status = ? AND run_at <= CURRENT_TIMESTAMP AND (? OR type IN (?)) AND (? OR type NOT IN (?))
 			ORDER BY run_at ASC, id ASC
+			FOR UPDATE SKIP LOCKED
 			LIMIT 1
 		)
-		RETURNING *
-		`, jobStatusProcessing, w.workerID, jobStatusPending, jobStatusPending).Scan(ctx, job)
-	}
+		UPDATE jobs
+		SET status = ?, locked_at = CURRENT_TIMESTAMP, locked_by = ?, lease_generation = lease_generation + 1
+		FROM next_job
+		WHERE jobs.id = next_job.id AND jobs.status = ?
+		RETURNING jobs.*
+	`, jobStatusPending, len(w.jobTypes) == 0, bun.List(w.jobTypes), len(w.excludedJobTypes) == 0, bun.List(w.excludedJobTypes), jobStatusProcessing, w.workerID, jobStatusPending).Scan(ctx, job)
 
 	if err != nil {
-		if err.Error() != "sql: no rows in result set" {
+		if !errors.Is(err, sql.ErrNoRows) {
 			log.Printf("[Worker %s] database error polling for jobs: %v\n", w.workerID, err)
 		}
 		return false
@@ -686,15 +837,10 @@ func (w *BackgroundWorker) processNextJobIfAvailable(ctx context.Context) bool {
 func (w *BackgroundWorker) handleLockedJob(ctx context.Context, job *models.Job) {
 	log.Printf("[Worker %s] processing job: %s (Type: %s)\n", w.workerID, job.ID, job.Type)
 
-	heartbeatCtx, cancelHeartbeat := context.WithCancel(ctx)
-	heartbeatDone := make(chan struct{})
-	go func() {
-		defer close(heartbeatDone)
-		w.heartbeatJobLock(heartbeatCtx, job.ID)
-	}()
-	processErr := w.executeJobGuarded(ctx, job)
-	cancelHeartbeat()
-	<-heartbeatDone
+	owned, processErr := w.runLeasedJob(ctx, job)
+	if !owned {
+		return
+	}
 	finalizeCtx, cancelFinalize := workerFinalizationContext(ctx)
 	defer cancelFinalize()
 
@@ -704,7 +850,7 @@ func (w *BackgroundWorker) handleLockedJob(ctx context.Context, job *models.Job)
 	}
 	if definition, ok := jobregistry.Lookup(job.Type); ok && definition.Recurrence > 0 {
 		nextRun := time.Now().UTC().Add(definition.Recurrence)
-		if _, dbErr := w.db.NewUpdate().Model((*models.Job)(nil)).
+		result, dbErr := w.db.NewUpdate().Model((*models.Job)(nil)).
 			Set("status = ?", jobStatusPending).
 			Set("attempts = 0").
 			Set("last_error = ''").
@@ -712,10 +858,17 @@ func (w *BackgroundWorker) handleLockedJob(ctx context.Context, job *models.Job)
 			Set("locked_at = NULL").
 			Set("locked_by = ''").
 			Where("id = ? AND status = ? AND locked_by = ?", job.ID, jobStatusProcessing, w.workerID).
-			Exec(finalizeCtx); dbErr != nil {
+			Where("lease_generation=?", job.LeaseGeneration).
+			Exec(finalizeCtx)
+		if dbErr != nil {
 			log.Printf("[Worker %s] failed to reschedule recurring job %s: %v\n", w.workerID, job.ID, dbErr)
+			return
 		}
-		log.Printf("[Worker %s] recurring job %s scheduled for %s\n", w.workerID, job.ID, nextRun.Format(time.RFC3339))
+		if rows, rowsErr := result.RowsAffected(); rowsErr != nil {
+			log.Printf("[Worker %s] failed to inspect reschedule of recurring job %s: %v\n", w.workerID, job.ID, rowsErr)
+		} else if rows == 1 {
+			log.Printf("[Worker %s] recurring job %s scheduled for %s\n", w.workerID, job.ID, nextRun.Format(time.RFC3339))
+		}
 		return
 	}
 
@@ -724,6 +877,7 @@ func (w *BackgroundWorker) handleLockedJob(ctx context.Context, job *models.Job)
 		Set("locked_at = NULL").
 		Set("locked_by = ''").
 		Where("id = ? AND status = ? AND locked_by = ?", job.ID, jobStatusProcessing, w.workerID).
+		Where("lease_generation=?", job.LeaseGeneration).
 		Exec(finalizeCtx)
 	if dbErr != nil {
 		log.Printf("[Worker %s] failed to mark job %s as completed: %v\n", w.workerID, job.ID, dbErr)
@@ -734,6 +888,56 @@ func (w *BackgroundWorker) handleLockedJob(ctx context.Context, job *models.Job)
 	} else if rows == 1 {
 		log.Printf("[Worker %s] job %s completed successfully\n", w.workerID, job.ID)
 	}
+}
+
+// runLeasedJob executes one claimed job under its registered deadline while a
+// heartbeat renews its lease. The heartbeat stops at the deadline, so a job
+// that outlives it lets its lease expire for recovery. owned is false when the
+// attempt must not be finalized: its lease moved to another worker, or it
+// ignored cancellation and the lane stopped waiting for it.
+func (w *BackgroundWorker) runLeasedJob(ctx context.Context, job *models.Job) (owned bool, processErr error) {
+	timeout := w.jobTimeout(job.Type)
+	deadlineCtx, cancelDeadline := context.WithTimeoutCause(ctx, timeout, errJobDeadline)
+	defer cancelDeadline()
+	jobCtx, cancelJob := context.WithCancelCause(deadlineCtx)
+	defer cancelJob(nil)
+
+	heartbeatCtx, stopHeartbeat := context.WithCancel(jobCtx)
+	defer stopHeartbeat()
+	heartbeatDone := make(chan struct{})
+	go func() {
+		defer close(heartbeatDone)
+		w.heartbeatJobLock(heartbeatCtx, job, cancelJob)
+	}()
+	result := make(chan error, 1)
+	go func() { result <- w.executeJobGuarded(jobCtx, job) }()
+
+	select {
+	case processErr = <-result:
+	case <-jobCtx.Done():
+		grace := time.NewTimer(w.abandonGrace)
+		select {
+		case processErr = <-result:
+			grace.Stop()
+		case <-grace.C:
+			stopHeartbeat()
+			<-heartbeatDone
+			log.Printf("[Worker %s] job %s did not stop within %s of %v; leaving its lease to expire\n",
+				w.workerID, job.ID, w.abandonGrace, context.Cause(jobCtx))
+			return false, nil
+		}
+	}
+	stopHeartbeat()
+	<-heartbeatDone
+
+	switch cause := context.Cause(jobCtx); {
+	case errors.Is(cause, errJobLeaseLost):
+		log.Printf("[Worker %s] job %s lost its lease; the new owner finalizes it\n", w.workerID, job.ID)
+		return false, nil
+	case processErr != nil && errors.Is(cause, errJobDeadline):
+		processErr = fmt.Errorf("%w (%s): %w", errJobDeadline, timeout, processErr)
+	}
+	return true, processErr
 }
 
 func workerFinalizationContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -767,11 +971,6 @@ func (w *BackgroundWorker) finishFailedJob(ctx context.Context, job *models.Job,
 		jitter := float64((time.Now().UnixNano()%401)-200) / 1000
 		backoff := publisher.RetryDelay(job.Attempts, failure.retryAfter, jitter)
 		job.RunAt = time.Now().Add(backoff).UTC()
-		if registered && definition.Failure == jobregistry.FailurePublish && w.publisher != nil {
-			if retryErr := w.publisher.UpdateJobRetryAt(ctx, job.Type, job.Payload, job.RunAt); retryErr != nil {
-				log.Printf("[Worker %s] failed to align publish retry time for job %s: %v\n", w.workerID, job.ID, retryErr)
-			}
-		}
 	}
 	job.LastError = failure.message
 
@@ -784,6 +983,7 @@ func (w *BackgroundWorker) finishFailedJob(ctx context.Context, job *models.Job,
 			Set("locked_at = NULL").
 			Set("locked_by = ''").
 			Where("id = ? AND status = ? AND locked_by = ?", job.ID, jobStatusProcessing, w.workerID).
+			Where("lease_generation=?", job.LeaseGeneration).
 			Exec(ctx)
 		if err != nil {
 			return 0, err
@@ -793,21 +993,39 @@ func (w *BackgroundWorker) finishFailedJob(ctx context.Context, job *models.Job,
 
 	var rows int64
 	var dbErr error
-	var markTerminalFailure func(context.Context, bun.IDB, string) error
+	// Domain projections of this failure commit with the lease-fenced job
+	// write, so an attempt that lost its lease cannot change them.
+	var projectFailure func(context.Context, bun.IDB) error
 	switch {
 	case job.Status == jobStatusFailed && job.Type == jobregistry.TypePublicationBuild && w.publicationBuilder != nil:
-		markTerminalFailure = w.publicationBuilder.MarkTerminalJobFailure
+		projectFailure = func(txCtx context.Context, tx bun.IDB) error {
+			return w.publicationBuilder.MarkTerminalJobFailure(txCtx, tx, job.Payload)
+		}
 	case job.Status == jobStatusFailed && job.Type == jobregistry.TypeRepurposeSuggestions && w.repurposeSuggestions != nil:
-		markTerminalFailure = w.repurposeSuggestions.MarkTerminalJobFailure
+		projectFailure = func(txCtx context.Context, tx bun.IDB) error {
+			return w.repurposeSuggestions.MarkTerminalJobFailure(txCtx, tx, job.Payload)
+		}
+	case job.Status == jobStatusFailed && job.Type == jobregistry.TypeImageGeneration && w.imageGeneration != nil:
+		projectFailure = func(txCtx context.Context, tx bun.IDB) error {
+			return w.imageGeneration.MarkTerminalJobFailure(txCtx, tx, job.Payload)
+		}
+	case job.Status == jobStatusFailed && job.Type == jobregistry.TypePublishPublication && w.terminalPublishMarker != nil:
+		projectFailure = func(txCtx context.Context, tx bun.IDB) error {
+			return w.terminalPublishMarker.MarkTerminalPublishFailure(txCtx, tx, job.ID, job.Type, job.Payload)
+		}
+	case job.Status == jobStatusPending && !failure.preserveAttempts && registered && definition.Failure == jobregistry.FailurePublish && w.publisher != nil:
+		projectFailure = func(txCtx context.Context, tx bun.IDB) error {
+			return w.publisher.UpdateJobRetryAt(txCtx, tx, job.ID, job.Type, job.Payload, job.RunAt)
+		}
 	}
-	if markTerminalFailure != nil {
+	if projectFailure != nil {
 		dbErr = w.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
 			var err error
 			rows, err = persistFailure(tx)
 			if err != nil || rows == 0 {
 				return err
 			}
-			return markTerminalFailure(txCtx, tx, job.Payload)
+			return projectFailure(txCtx, tx)
 		})
 	} else {
 		rows, dbErr = persistFailure(w.db)
@@ -817,12 +1035,20 @@ func (w *BackgroundWorker) finishFailedJob(ctx context.Context, job *models.Job,
 		return
 	}
 	if rows == 0 {
+		// Another worker owns this job now; its outcome is not ours to report.
+		log.Printf("[Worker %s] job %s lease was lost before its failure was recorded\n", w.workerID, job.ID)
 		return
 	}
-	if job.Status != jobStatusFailed {
-		return
+	if job.Status == jobStatusFailed {
+		w.recordTerminalFailure(ctx, job, processErr, failure)
 	}
-	w.recordTerminalFailure(ctx, job, processErr, failure)
+	w.observeCommittedJobFailure(ctx, job)
+}
+
+func (w *BackgroundWorker) observeCommittedJobFailure(ctx context.Context, job *models.Job) {
+	if job.Status == jobStatusFailed && job.Type == jobregistry.TypePublicationBuild && w.publicationBuilder != nil {
+		w.publicationBuilder.ObserveTerminalJobFailure(ctx, job.Payload)
+	}
 }
 
 func (w *BackgroundWorker) recordTerminalFailure(ctx context.Context, job *models.Job, processErr error, failure classifiedJobFailure) {
@@ -854,7 +1080,7 @@ func (w *BackgroundWorker) recordTerminalFailure(ctx context.Context, job *model
 		DistinctID:  "job:" + job.ID,
 		WorkspaceID: w.jobErrorWorkspaceID(ctx, job),
 		Title:       "OpenPost " + job.Type + " job failed",
-		Description: "A durable background job reached a terminal failure",
+		Description: "Durable background processing reached a terminal failure",
 		Properties:  properties,
 	})
 	if captureErr != nil {
@@ -1025,6 +1251,19 @@ func classifyRepurposeFailure(err error) classifiedJobFailure {
 }
 
 func classifyJobContinuation(processErr error) (classifiedJobFailure, bool) {
+	if retryAfter, pending := providerwrite.IsPending(processErr); pending {
+		return classifiedJobFailure{retryable: true, retryAfter: retryAfter, message: "The provider write is awaiting reconciliation. OpenPost will check its outcome before sending again.", preserveAttempts: true}, true
+	}
+	if errors.Is(processErr, imagegeneration.ErrBillingPending) || errors.Is(processErr, imagegeneration.ErrUnavailable) {
+		return classifiedJobFailure{retryable: true, retryAfter: 5 * time.Minute, message: "Image generation is waiting for configuration or billing.", preserveAttempts: true}, true
+	}
+	if errors.Is(processErr, imagegeneration.ErrPending) {
+		return classifiedJobFailure{retryable: true, retryAfter: 15 * time.Second, message: "Image generation is waiting for the provider.", preserveAttempts: true}, true
+	}
+	var directed *publisher.RetryableError
+	if errors.As(processErr, &directed) && (directed.Failure.Code == "provider_submission_pending" || directed.Failure.Code == "tiktok_inbox_delivered") {
+		return classifiedJobFailure{retryable: true, retryAfter: directed.Failure.RetryAfter, message: directed.Failure.Message, preserveAttempts: true}, true
+	}
 	if retryAfter, continuation := repostservice.IsExecutionContinuation(processErr); continuation {
 		return classifiedJobFailure{
 			retryable: true, retryAfter: retryAfter,
@@ -1047,27 +1286,74 @@ func (w *BackgroundWorker) hasPendingSuccessor(ctx context.Context, jobType, exc
 	return exists
 }
 
-func (w *BackgroundWorker) heartbeatJobLock(ctx context.Context, jobID string) {
-	ticker := time.NewTicker(processingHeartbeat)
-	defer ticker.Stop()
+// heartbeatJobLock renews the job's lease until ctx ends. When the fenced
+// renewal finds no row, another worker owns the job, so it cancels the running
+// attempt instead of letting it repeat side effects the new owner performs.
+// It also cancels the attempt once the lease has gone unconfirmed long enough
+// that recovery may hand the job to another worker.
+func (w *BackgroundWorker) heartbeatJobLock(ctx context.Context, job *models.Job, loseLease context.CancelCauseFunc) {
+	interval := w.heartbeatInterval
+	if interval <= 0 {
+		interval = processingHeartbeat
+	}
+	ticks := w.heartbeatTick
+	if ticks == nil {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		ticks = ticker.C
+	}
+	// Enforce the unconfirmed-lease budget independently of heartbeat ticks so
+	// a stalled DB call or tick alignment cannot let execution run past the
+	// stale-recovery cutoff.
+	budget := heartbeatFailureBudget
+	if budget <= 0 || budget >= jobregistry.StaleProcessingAge {
+		budget = jobregistry.StaleProcessingAge - interval
+	}
+	deadline := time.AfterFunc(budget, func() {
+		log.Printf("[Worker %s] stopping job %s: lease renewal budget (%s) elapsed\n", w.workerID, job.ID, budget)
+		loseLease(errJobLeaseUnrenewed)
+	})
+	defer deadline.Stop()
+	lastRenewed := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			if _, err := w.db.NewUpdate().
+		case <-ticks:
+			result, err := w.db.NewUpdate().
 				Model((*models.Job)(nil)).
 				Set("locked_at = ?", time.Now().UTC()).
-				Where("id = ? AND status = ? AND locked_by = ?", jobID, jobStatusProcessing, w.workerID).
-				Exec(ctx); err != nil && ctx.Err() == nil {
-				log.Printf("[Worker %s] failed to heartbeat job %s: %v\n", w.workerID, jobID, err)
+				Where("id = ? AND status = ? AND locked_by = ?", job.ID, jobStatusProcessing, w.workerID).
+				Where("lease_generation=?", job.LeaseGeneration).
+				Exec(ctx)
+			var affected int64
+			if err == nil {
+				affected, err = result.RowsAffected()
 			}
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				log.Printf("[Worker %s] failed to heartbeat job %s: %v\n", w.workerID, job.ID, err)
+				if time.Since(lastRenewed) >= budget {
+					log.Printf("[Worker %s] stopping job %s: its lease has not been renewed for %s\n", w.workerID, job.ID, time.Since(lastRenewed).Round(time.Second))
+					loseLease(errJobLeaseUnrenewed)
+					return
+				}
+				continue
+			}
+			if affected == 0 {
+				loseLease(errJobLeaseLost)
+				return
+			}
+			lastRenewed = time.Now()
+			deadline.Reset(budget)
 		}
 	}
 }
 
 func (w *BackgroundWorker) executeJob(ctx context.Context, job *models.Job) error {
-	ctx = publisher.WithJobExecution(ctx, job.ID, job.Attempts, job.LockedAt)
+	ctx = publisher.WithJobExecution(ctx, job.ID, job.Attempts, job.LockedAt, job.LeaseGeneration)
 	definition, ok := jobregistry.Lookup(job.Type)
 	if !ok {
 		return fmt.Errorf("unsupported job type %q", job.Type)
@@ -1166,4 +1452,28 @@ func (w *BackgroundWorker) SetWorkflowService(service *workflows.Service) {
 		}
 		return service.HandleJob(ctx, job.Type, job.Payload)
 	}
+}
+
+var (
+	errJobLeaseLost      = errors.New("job lease was lost to another worker")
+	errJobLeaseUnrenewed = errors.New("job lease renewal budget elapsed")
+	errJobDeadline       = errors.New("job exceeded its execution deadline")
+)
+
+// SetLane dedicates this worker to the registered Job kinds of one lane.
+func (w *BackgroundWorker) SetLane(lane jobregistry.Lane) {
+	if lane == jobregistry.LaneGeneral {
+		w.jobTypes = nil
+		w.ExcludeJobTypes(jobregistry.TypesOutsideLane(lane)...)
+		return
+	}
+	w.SetJobTypes(jobregistry.TypesByLane(lane)...)
+	w.excludedJobTypes = nil
+}
+
+// SetJobTypes dedicates this worker to a bounded latency-sensitive lane.
+// The ordinary worker excludes those types; claims remain database-atomic.
+func (w *BackgroundWorker) SetJobTypes(types ...string) { w.jobTypes = append([]string(nil), types...) }
+func (w *BackgroundWorker) ExcludeJobTypes(types ...string) {
+	w.excludedJobTypes = append([]string(nil), types...)
 }

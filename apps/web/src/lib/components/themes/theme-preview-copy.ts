@@ -1,6 +1,6 @@
-import { m } from '$lib/paraglide/messages';
-import { getLocale, type Locale } from '$lib/paraglide/runtime';
-import type { ThemeIconRole } from '$lib/themes';
+import { m } from '#lib/paraglide/messages.js';
+import { getLocale, type Locale } from '#lib/paraglide/runtime.js';
+import type { ThemeIconRole } from '#lib/themes/index.ts';
 import type { ThemePreviewScene } from './theme-preview-types.js';
 
 interface NavigationItem {
@@ -144,7 +144,6 @@ export function themePreviewCopy(locale: Locale = getLocale()): ThemePreviewCopy
 			}
 		},
 		desktopNavigation: [
-			{ label: m.theme_preview_navigation_home({}, options), role: 'home' },
 			{ label: m.theme_preview_navigation_compose({}, options), role: 'compose' },
 			{ label: m.theme_preview_navigation_calendar({}, options), role: 'calendar' },
 			{ label: m.theme_preview_navigation_media({}, options), role: 'media' }

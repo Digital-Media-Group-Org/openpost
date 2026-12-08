@@ -1,4 +1,4 @@
-import type { EngineTranscriptWord } from '../types';
+import type { EngineTranscriptWord } from '@openpost/editor-shared/transcript';
 
 export interface RawWhisperWord {
 	text: string;
@@ -68,7 +68,7 @@ export function resolveWhisperWordTimings(
 
 		previousEnd = end;
 		const word: EngineTranscriptWord = {
-			text: rawWord.text,
+			text: rawWord.text.trim(),
 			start: start + chunkTimestamp,
 			end: end + chunkTimestamp
 		};

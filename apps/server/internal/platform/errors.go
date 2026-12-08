@@ -23,6 +23,20 @@ type HTTPError struct {
 	Subcode    string
 	TraceID    string
 	RetryAfter time.Duration
+
+	// providerStatus is the status before a Meta mapping replaced StatusCode
+	// with a recovery status. It is zero while no mapping replaced it, and
+	// survives repeated classification. Errors embedded in an HTTP 200 body
+	// start as 400.
+	providerStatus int
+}
+
+// providerHTTPStatus returns the status before Meta recovery mapping.
+func (e *HTTPError) providerHTTPStatus() int {
+	if e.providerStatus != 0 {
+		return e.providerStatus
+	}
+	return e.StatusCode
 }
 
 func (e *HTTPError) Error() string {
@@ -41,12 +55,16 @@ func (e *HTTPError) Error() string {
 
 func NewHTTPError(statusCode int, headers http.Header, responseBody []byte) error {
 	code, subcode, traceID := providerErrorMetadata(responseBody)
+	retryAfter := parseRetryAfter(headers.Get("Retry-After"), time.Now().UTC())
+	if metaDelay := parseMetaUsageRetryAfter(headers); metaDelay > retryAfter {
+		retryAfter = metaDelay
+	}
 	return &HTTPError{
 		StatusCode: statusCode,
 		Code:       code,
 		Subcode:    subcode,
 		TraceID:    traceID,
-		RetryAfter: parseRetryAfter(headers.Get("Retry-After"), time.Now().UTC()),
+		RetryAfter: retryAfter,
 	}
 }
 
@@ -59,7 +77,7 @@ func providerErrorMetadata(body []byte) (string, string, string) {
 		return "", "", ""
 	}
 	candidates := []any{payload["code"], payload["error_code"], payload["type"], payload["error"]}
-	var subcodeCandidates []any
+	subcodeCandidates := []any{payload["error_subtype"]}
 	traceCandidates := []any{payload["fbtrace_id"], payload["trace_id"]}
 	if nested, ok := payload["error"].(map[string]any); ok {
 		candidates = append(candidates, nested["code"], nested["type"])
@@ -111,6 +129,12 @@ func normalizeMetaPublishError(err error) error {
 		applyMetaMapping(providerErr, mapping)
 		return err
 	}
+	if subcode != "" {
+		if mapping, ok := metaSubcodeMappings[subcode]; ok {
+			applyMetaMapping(providerErr, mapping)
+			return err
+		}
+	}
 	if mapping, ok := metaCodeMappings[code]; ok {
 		applyMetaMapping(providerErr, mapping)
 		return err
@@ -147,19 +171,42 @@ type metaCodeKey struct {
 type metaMapping struct {
 	status int
 	code   string
+	// serverErrorCode names the outcome when Meta answered with HTTP 5xx or
+	// 408. The mapping then keeps the provider's status instead of forcing
+	// mapping.status: a write that Meta may already have accepted must not
+	// become a definite client-error rejection that is safe to repeat.
+	serverErrorCode string
 }
 
 func applyMetaMapping(providerErr *HTTPError, mapping metaMapping) {
+	if mapping.serverErrorCode != "" && isMetaServerStatus(providerErr.StatusCode) {
+		providerErr.Code = mapping.serverErrorCode
+		return
+	}
 	if mapping.status != 0 {
+		if providerErr.providerStatus == 0 {
+			providerErr.providerStatus = providerErr.StatusCode
+		}
 		providerErr.StatusCode = mapping.status
 	}
 	providerErr.Code = mapping.code
 }
 
+// isMetaServerStatus reports a status that leaves the outcome of a write
+// unknown, which downstream write tracking treats as ambiguous.
+func isMetaServerStatus(status int) bool {
+	return status >= http.StatusInternalServerError || status == http.StatusRequestTimeout
+}
+
 // metaExactMappings classifies {code, subcode} pairs where the subcode
 // changes the recovery action (Postiz #2127).
 var metaExactMappings = map[metaCodeKey]metaMapping{
-	{code: "368", subcode: "1390008"}: {status: http.StatusTooManyRequests, code: "meta:rate_limit:368:1390008"},
+	{code: "9007", subcode: "2207027"}: {status: http.StatusServiceUnavailable, code: "meta:media_not_ready:9007:2207027"},
+	{code: "9004", subcode: "2207052"}: {status: http.StatusBadRequest, code: "meta:media_not_ready:9004:2207052"},
+	{code: "110", subcode: "2207018"}:  {status: http.StatusBadRequest, code: "meta:invalid_collaborator:110:2207018"},
+	{code: "20", subcode: "1772107"}:   {status: http.StatusBadRequest, code: "meta:first_comment_rejected:20:1772107"},
+	{code: "9", subcode: "2207078"}:    {status: http.StatusTooManyRequests, code: "meta:trial_reel_limit:2207078"},
+	{code: "368", subcode: "1390008"}:  {status: http.StatusTooManyRequests, code: "meta:rate_limit:368:1390008"},
 	// Meta put the account behind a security checkpoint. The token is still
 	// valid, so a refresh cannot help; the user must log in at facebook.com,
 	// complete the check, then reconnect.
@@ -167,15 +214,25 @@ var metaExactMappings = map[metaCodeKey]metaMapping{
 	// The Facebook user no longer has a role on the Page. Only a Page admin
 	// granting a role plus a reconnect can fix it.
 	{code: "190", subcode: "492"}: {status: http.StatusForbidden, code: "meta:missing_page_role:190:492"},
-	// The targeted Page or post no longer exists. Terminal: retrying the
-	// same publish can never succeed.
+	// Graph cannot access this object or perform the requested operation.
+	// This can reflect permissions or object availability, not only deletion.
 	{code: "100", subcode: "33"}: {status: http.StatusBadRequest, code: metaUnavailableTargetCode},
+	// Meta timed out fetching the media URL during container creation; retrying
+	// container creation is safe and transient.
+	{code: "-2", subcode: "2207003"}: {status: http.StatusServiceUnavailable, code: "meta:media_download_timeout:2207003"},
+}
+
+var metaSubcodeMappings = map[string]metaMapping{
+	// Threads rejects some text posts with an invalid link attachment under
+	// subcode 4279047 (is_transient: false). Terminal: the link must change.
+	"4279047": {status: http.StatusBadRequest, code: "meta:invalid_link_attachment:4279047"},
 }
 
 // metaCodeMappings classifies by code alone. 2207082/2207085 come from
 // Postiz #2137/#2152: silent-audio processing failures may succeed on
 // retry, while format failures need new media.
 var metaCodeMappings = map[string]metaMapping{
+	"2207078": {status: http.StatusTooManyRequests, code: "meta:trial_reel_limit:2207078"},
 	"190":     {status: http.StatusUnauthorized, code: "meta:token_expired:190"},
 	"2207082": {code: "meta:media_silent_audio:2207082"},
 	"2207085": {status: http.StatusBadRequest, code: "meta:media_format:2207085"},
@@ -183,10 +240,19 @@ var metaCodeMappings = map[string]metaMapping{
 	"200":     {status: http.StatusForbidden, code: "meta:permission:200"},
 	"4":       {status: http.StatusTooManyRequests, code: "meta:rate_limit:4"},
 	"17":      {status: http.StatusTooManyRequests, code: "meta:rate_limit:17"},
+	"32":      {status: http.StatusTooManyRequests, code: "meta:rate_limit:32"},
+	"613":     {status: http.StatusTooManyRequests, code: "meta:rate_limit:613"},
+	"80000":   {status: http.StatusTooManyRequests, code: "meta:rate_limit:80000"},
 	"80001":   {status: http.StatusTooManyRequests, code: "meta:rate_limit:80001"},
 	"80002":   {status: http.StatusTooManyRequests, code: "meta:rate_limit:80002"},
-	"1":       {status: http.StatusBadRequest, code: "meta:rejected:1"},
-	"2":       {status: http.StatusServiceUnavailable, code: "meta:transient:2"},
+	"80003":   {status: http.StatusTooManyRequests, code: "meta:rate_limit:80003"},
+	"80004":   {status: http.StatusTooManyRequests, code: "meta:rate_limit:80004"},
+	"80006":   {status: http.StatusTooManyRequests, code: "meta:rate_limit:80006"},
+	// Code 1 is Meta's generic "unknown error". It is a rejection only when
+	// Meta answers with a client error; after a 5xx or 408 the write may
+	// already have been accepted.
+	"1": {status: http.StatusBadRequest, code: "meta:rejected:1", serverErrorCode: "meta:transient:1"},
+	"2": {status: http.StatusServiceUnavailable, code: "meta:transient:2"},
 }
 
 // isMetaTerminalMediaCode reports whether a numeric Meta code is a known
@@ -194,7 +260,7 @@ var metaCodeMappings = map[string]metaMapping{
 func isMetaTerminalMediaCode(code string) bool {
 	switch code {
 	case "2207001", "2207005", "2207009", "2207023", "2207027",
-		"2207042", "2207051", "2207077", "36001", "36003":
+		"2207042", "2207051", "2207053", "2207077", "36001", "36003":
 		return true
 	default:
 		return false
@@ -219,13 +285,19 @@ func MetaFailureMessage(code string) string {
 }
 
 var metaFailureMessages = map[string]string{
-	"meta:rate_limit:368:1390008":     "Facebook temporarily limited posting for this account. OpenPost will retry later.",
-	"meta:checkpoint:190:459":         "Facebook asked for a security check. Log in at facebook.com, complete it, then reconnect this account and try again.",
-	"meta:checkpoint:instagram":       "Instagram asked for a login check. Log in at instagram.com, follow its instructions, then reconnect this account.",
-	"meta:missing_page_role:190:492":  "Your Facebook user no longer has a role on this Page. Ask a Page admin to grant you a role, then reconnect this account.",
-	metaUnavailableTargetCode:         "The Facebook Page or post this was targeting no longer exists. Reconnect this account and schedule again.",
-	"meta:media_silent_audio:2207082": "Instagram could not process this video. If you attached audio to a video that has no sound track, set the original video volume to 0 and try again.",
-	"meta:media_format:2207085":       "Instagram could not process the video. Check the video format, duration, and resolution, then try again.",
+	"meta:trial_reel_limit:2207078":          "Instagram has temporarily limited Trial Reels for this account. Wait for the limit to reset or turn off Trial Reel before publishing again.",
+	"meta:rate_limit:368:1390008":            "Facebook temporarily limited posting for this account. OpenPost will retry later.",
+	"meta:checkpoint:190:459":                "Facebook asked for a security check. Log in at facebook.com, complete it, then reconnect this account and try again.",
+	"meta:checkpoint:instagram":              "Instagram asked for a login check. Log in at instagram.com, follow its instructions, then reconnect this account.",
+	"meta:missing_page_role:190:492":         "Your Facebook user no longer has a role on this Page. Ask a Page admin to grant you a role, then reconnect this account.",
+	metaUnavailableTargetCode:                "Meta cannot access this object or perform this action. Check the account permissions and the object in Instagram or Facebook. If the post is already live, do not publish it again.",
+	"meta:media_silent_audio:2207082":        "Instagram could not process this video. If you attached audio to a video that has no sound track, set the original video volume to 0 and try again.",
+	"meta:media_format:2207085":              "Instagram could not process the video. Check the video format, duration, and resolution, then try again.",
+	"meta:media_not_ready:9004:2207052":      "Instagram did not finish preparing the media container. OpenPost retried the safe creation step. You can try again later.",
+	"meta:invalid_collaborator:110:2207018":  "Instagram rejected a collaborator. Check that each collaborator is eligible and accepts collaboration invites, then edit the post.",
+	"meta:first_comment_rejected:20:1772107": "Instagram published the post but rejected its first comment. Review the comment and add it manually.",
+	"meta:invalid_link_attachment:4279047":   "Threads rejected the link in this post as an invalid link attachment. Check the link and try again.",
+	"meta:media_url_blocked_by_robots":       "Meta's media crawler was blocked by robots.txt when fetching your media URL. Allow meta-externalfetcher on your public media host (for example, disable Cloudflare managed AI crawler blocking on the media path), then try again.",
 }
 
 var metaMediaRejectedMessages = map[string]string{
@@ -236,6 +308,7 @@ var metaMediaRejectedMessages = map[string]string{
 	"2207027": "Instagram could not process the media. Try again later or contact support.",
 	"2207042": "You have reached the maximum of 25 posts per day for this account.",
 	"2207051": "Instagram blocked this request.",
+	"2207053": "Instagram rejected this video because it exceeded one or more video limits. Check the file size, resolution, bitrate, and format, then try again.",
 	"2207077": "Instagram video download failed.",
 	"36001":   "Invalid Instagram image resolution, max 1920x1080px.",
 	"36003":   "Aspect ratio not supported, must be between 4:5 and 1.91:1.",
@@ -253,4 +326,67 @@ func parseRetryAfter(value string, now time.Time) time.Duration {
 		return retryAt.Sub(now)
 	}
 	return 0
+}
+
+const maxMetaUsageRetryAfter = 60 * time.Minute
+
+// parseMetaUsageRetryAfter extracts estimated_time_to_regain_access (in minutes)
+// from Meta's X-Business-Use-Case-Usage response header so rate-limited calls
+// respect Meta's advertised cooldown window.
+func parseMetaUsageRetryAfter(headers http.Header) time.Duration {
+	if headers == nil {
+		return 0
+	}
+	raw := strings.TrimSpace(headers.Get("X-Business-Use-Case-Usage"))
+	if raw == "" || len(raw) > 64*1024 {
+		return 0
+	}
+	var buckets map[string][]struct {
+		EstimatedTimeToRegainAccess int `json:"estimated_time_to_regain_access"`
+	}
+	if json.Unmarshal([]byte(raw), &buckets) != nil {
+		return 0
+	}
+	maxMinutes := 0
+	for _, entries := range buckets {
+		for _, entry := range entries {
+			if entry.EstimatedTimeToRegainAccess > maxMinutes {
+				maxMinutes = entry.EstimatedTimeToRegainAccess
+			}
+		}
+	}
+	if maxMinutes <= 0 {
+		return 0
+	}
+	delay := time.Duration(maxMinutes) * time.Minute
+	if delay > maxMetaUsageRetryAfter {
+		return maxMetaUsageRetryAfter
+	}
+	return delay
+}
+
+// OAuth steps a connection failure can name without exposing provider text.
+const (
+	OAuthStepCodeExchange           = "code_exchange"
+	OAuthStepLongLivedTokenExchange = "long_lived_token_exchange"
+)
+
+// OAuthStepError records which request of a multi-request OAuth exchange
+// failed, so a diagnostic can tell a rejected code apart from a rejected
+// token upgrade.
+type OAuthStepError struct {
+	Step string
+	Err  error
+}
+
+func (e *OAuthStepError) Error() string { return e.Err.Error() }
+func (e *OAuthStepError) Unwrap() error { return e.Err }
+
+// OAuthFailedStep returns the failing OAuth step recorded in err, if any.
+func OAuthFailedStep(err error) string {
+	var stepErr *OAuthStepError
+	if errors.As(err, &stepErr) {
+		return stepErr.Step
+	}
+	return ""
 }

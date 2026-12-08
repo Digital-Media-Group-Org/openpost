@@ -1,28 +1,21 @@
 <script lang="ts">
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
 	import ToolFamilyButton from './tool-family-button.svelte';
 
-	let {
-		onactivate,
-		layout = 'rail'
-	}: {
-		onactivate: () => void;
-		layout?: 'rail' | 'bottom';
-	} = $props();
+	let { onselect }: { onselect: (tool: string) => void } = $props();
 	let active = $state(false);
-
-	function activate(): void {
-		active = true;
-		onactivate();
-	}
 </script>
 
-<ToolFamilyButton label="Pixel select" {active} {layout} onclick={activate}>
-	{#snippet icon()}
-		<span aria-hidden="true">□</span>
-		{#if layout === 'bottom'}<span>Pixel select</span>{/if}
-	{/snippet}
+<ToolFamilyButton
+	label="Brush"
+	{active}
+	onclick={() => {
+		active = true;
+		onselect('brush');
+	}}
+>
+	{#snippet icon()}B{/snippet}
 	{#snippet menu()}
-		<button type="button" role="menuitem">Rectangle select</button>
-		<button type="button" role="menuitem">Ellipse select</button>
+		<DropdownMenu.Item onSelect={() => onselect('pencil')}>Pencil</DropdownMenu.Item>
 	{/snippet}
 </ToolFamilyButton>

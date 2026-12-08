@@ -1,8 +1,13 @@
 import type { TimelineTrack } from '../project/types';
 
-export const MIN_TRACK_HEIGHT = 48;
+export const MIN_TRACK_HEIGHT = 44;
 export const MAX_TRACK_HEIGHT = 140;
 
+/** Track height presets offered as S, M and L in the track and timeline menus. */
+export const TRACK_HEIGHT_PRESETS = { s: 44, m: 64, l: 96 } as const;
+/** Visual tracks show a filmstrip above the waveform band, so they start taller. */
+export const DEFAULT_VIDEO_TRACK_HEIGHT = TRACK_HEIGHT_PRESETS.m;
+export const DEFAULT_AUDIO_TRACK_HEIGHT = TRACK_HEIGHT_PRESETS.s;
 const TRACK_HEIGHT_ARROW_STEP = 4;
 const TRACK_HEIGHT_SHIFT_STEP = 12;
 const TRACK_HEIGHT_PAGE_STEP = 24;
@@ -44,8 +49,8 @@ export function clampTrackHeight(height: number): number {
 	return Math.max(MIN_TRACK_HEIGHT, Math.min(MAX_TRACK_HEIGHT, Math.round(height)));
 }
 
-export function defaultTrackHeight(track: Pick<TimelineTrack, 'kind'>): number {
-	return track.kind === 'audio' ? 72 : 96;
+function defaultTrackHeight(track: Pick<TimelineTrack, 'kind'>): number {
+	return track.kind === 'audio' ? DEFAULT_AUDIO_TRACK_HEIGHT : DEFAULT_VIDEO_TRACK_HEIGHT;
 }
 
 export function resizeTrackInList(

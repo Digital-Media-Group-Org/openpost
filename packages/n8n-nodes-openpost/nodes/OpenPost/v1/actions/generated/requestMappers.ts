@@ -113,6 +113,52 @@ export const generatedActionRequestMappers = [
     synthetic: false,
   },
   {
+    actionKey: "account.lookupMentions",
+    effect: "query",
+    fields: [
+      {
+        apiName: "account_id",
+        body: false,
+        location: "path",
+        name: "accountId",
+      },
+      {
+        apiName: "query",
+        body: false,
+        location: "query",
+        name: "query",
+      },
+    ],
+    idempotency: "none",
+    method: "GET",
+    operationIDs: ["lookup-account-mentions"],
+    pagination: null,
+    path: "/accounts/{account_id}/mentions",
+    request: {
+      bodyRequired: false,
+      bodySchemaRef: "",
+      parameters: [
+        {
+          in: "path",
+          name: "account_id",
+          required: true,
+          type: "string",
+        },
+        {
+          in: "query",
+          name: "query",
+          required: false,
+          type: "string",
+        },
+      ],
+    },
+    result: {
+      id_path: "id",
+    },
+    retry: "transient",
+    synthetic: false,
+  },
+  {
     actionKey: "account.getProviderReadiness",
     effect: "query",
     fields: [
@@ -487,7 +533,7 @@ export const generatedActionRequestMappers = [
     synthetic: true,
   },
   {
-    actionKey: "publication.getMany",
+    actionKey: "post.getMany",
     effect: "query",
     fields: [
       {
@@ -619,7 +665,7 @@ export const generatedActionRequestMappers = [
     synthetic: false,
   },
   {
-    actionKey: "publication.create",
+    actionKey: "post.create",
     effect: "local-mutation",
     fields: [
       {
@@ -713,14 +759,14 @@ export const generatedActionRequestMappers = [
     synthetic: false,
   },
   {
-    actionKey: "publication.get",
+    actionKey: "post.get",
     effect: "query",
     fields: [
       {
         apiName: "id",
         body: false,
         location: "path",
-        name: "publicationId",
+        name: "postId",
       },
     ],
     idempotency: "none",
@@ -747,14 +793,14 @@ export const generatedActionRequestMappers = [
     synthetic: false,
   },
   {
-    actionKey: "publication.update",
+    actionKey: "post.update",
     effect: "local-mutation",
     fields: [
       {
         apiName: "id",
         body: false,
         location: "path",
-        name: "publicationId",
+        name: "postId",
       },
       {
         apiName: "expected_revision",
@@ -817,14 +863,14 @@ export const generatedActionRequestMappers = [
     synthetic: false,
   },
   {
-    actionKey: "publication.setRenditions",
+    actionKey: "post.setVariants",
     effect: "local-mutation",
     fields: [
       {
         apiName: "id",
         body: false,
         location: "path",
-        name: "publicationId",
+        name: "postId",
       },
       {
         apiName: "expected_revision",
@@ -833,10 +879,10 @@ export const generatedActionRequestMappers = [
         name: "expectedRevision",
       },
       {
-        apiName: "renditions_json",
+        apiName: "variants_json",
         body: true,
         location: "body",
-        name: "renditionsJson",
+        name: "variantsJson",
       },
     ],
     idempotency: "required",
@@ -869,14 +915,14 @@ export const generatedActionRequestMappers = [
     synthetic: false,
   },
   {
-    actionKey: "publication.validate",
+    actionKey: "post.validate",
     effect: "query",
     fields: [
       {
         apiName: "id",
         body: false,
         location: "path",
-        name: "publicationId",
+        name: "postId",
       },
     ],
     idempotency: "none",
@@ -903,14 +949,14 @@ export const generatedActionRequestMappers = [
     synthetic: false,
   },
   {
-    actionKey: "publication.schedule",
+    actionKey: "post.schedule",
     effect: "local-mutation",
     fields: [
       {
         apiName: "id",
         body: false,
         location: "path",
-        name: "publicationId",
+        name: "postId",
       },
       {
         apiName: "expected_revision",
@@ -949,14 +995,14 @@ export const generatedActionRequestMappers = [
     synthetic: false,
   },
   {
-    actionKey: "publication.cancel",
+    actionKey: "post.cancel",
     effect: "local-mutation",
     fields: [
       {
         apiName: "id",
         body: false,
         location: "path",
-        name: "publicationId",
+        name: "postId",
       },
       {
         apiName: "expected_revision",
@@ -995,14 +1041,14 @@ export const generatedActionRequestMappers = [
     synthetic: false,
   },
   {
-    actionKey: "publication.publishNow",
+    actionKey: "post.publishNow",
     effect: "external-action",
     fields: [
       {
         apiName: "id",
         body: false,
         location: "path",
-        name: "publicationId",
+        name: "postId",
       },
       {
         apiName: "expected_revision",
@@ -1041,14 +1087,14 @@ export const generatedActionRequestMappers = [
     synthetic: false,
   },
   {
-    actionKey: "publication.retryFailedRenditions",
+    actionKey: "post.retryFailedVariants",
     effect: "external-action",
     fields: [
       {
         apiName: "id",
         body: false,
         location: "path",
-        name: "publicationId",
+        name: "postId",
       },
     ],
     idempotency: "required",
@@ -1081,14 +1127,14 @@ export const generatedActionRequestMappers = [
     synthetic: false,
   },
   {
-    actionKey: "publication.getEvents",
+    actionKey: "post.getEvents",
     effect: "query",
     fields: [
       {
         apiName: "id",
         body: false,
         location: "path",
-        name: "publicationId",
+        name: "postId",
       },
       {
         apiName: "limit",
@@ -1175,9 +1221,3 @@ export const generatedActionRequestMappers = [
     synthetic: false,
   },
 ] as const;
-
-export function findGeneratedAction(resource: string, operation: string) {
-  return generatedActionRequestMappers.find(
-    (action) => action.actionKey === resource + "." + operation,
-  );
-}

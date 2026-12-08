@@ -1,10 +1,11 @@
 <script lang="ts">
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
 	import type { PollDestination } from './polls';
-	import * as Select from '$lib/components/ui/select';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import { m } from '$lib/paraglide/messages';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
 	import {
 		POLL_DURATION_ENUMS,
 		pollDurationField,
@@ -90,17 +91,24 @@
 					placeholder={m.compose_poll_option({ number: index + 1 })}
 					oninput={(event) => updateOption(option.id, event.currentTarget.value)}
 				/>
-				{#if value.options.length > (optionConstraints?.min_items ?? 2)}<Button
-						variant="ghost"
-						size="icon"
-						class="shrink-0"
-						aria-label={m.compose_poll_remove_option({ number: index + 1 })}
-						onclick={() =>
-							onChange({
-								...value,
-								options: value.options.filter((item) => item.id !== option.id)
-							})}><ThemeIcon role="remove" class="size-4" /></Button
-					>{/if}
+				{#if value.options.length > (optionConstraints?.min_items ?? 2)}<Tip
+						label={m.compose_poll_remove_option({ number: index + 1 })}
+					>
+						{#snippet trigger(tipProps)}
+							<Button
+								{...tipProps}
+								variant="ghost"
+								size="icon"
+								class="shrink-0"
+								aria-label={m.compose_poll_remove_option({ number: index + 1 })}
+								onclick={() =>
+									onChange({
+										...value,
+										options: value.options.filter((item) => item.id !== option.id)
+									})}><ThemeIcon role="remove" class="size-4" /></Button
+							>
+						{/snippet}
+					</Tip>{/if}
 			</div>
 		{/each}
 		<Button

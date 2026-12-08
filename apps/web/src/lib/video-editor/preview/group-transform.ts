@@ -1,5 +1,5 @@
 /** Pure multi-item canvas transform geometry. */
-import type { ItemTransform } from '$lib/video-editor/project/types';
+import type { ItemTransform } from '#lib/video-editor/project/types.ts';
 import {
 	applyCanvasMoveSnapping,
 	applyCanvasResizeSnapping,
@@ -50,7 +50,6 @@ export const GROUP_TRANSFORM_PROPERTIES = [
 	'anchorY',
 	'rotation'
 ] as const;
-export type GroupTransformProperty = (typeof GROUP_TRANSFORM_PROPERTIES)[number];
 export interface GroupTransformValues {
 	x?: number;
 	y?: number;
@@ -72,7 +71,7 @@ export interface GroupScaleSnapResult {
 	snapLines: CanvasSnapLine[];
 }
 
-export const MIN_GROUP_ITEM_SIZE = 20;
+const MIN_GROUP_ITEM_SIZE = 20;
 
 export function changedGroupTransformValues(
 	current: GroupTransform,

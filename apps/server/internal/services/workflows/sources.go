@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/openpost/backend/internal/services/lifecycle"
 
@@ -22,6 +21,7 @@ import (
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/netguard"
 	"github.com/openpost/backend/internal/services/workspaceaccess"
+	"github.com/openpost/backend/internal/textutil"
 	"github.com/uptrace/bun"
 )
 
@@ -35,6 +35,10 @@ const githubReleasesPerPage = 10
 var sourceURLPolicy = netguard.URLPolicy{Label: "workflow source", AllowedSchemes: []string{"https", "http"}}
 
 type WorkflowSourceItem struct {
+	Excluded      bool    `json:"-"`
+	EngagementID  string  `json:"engagement_id,omitempty"`
+	Platform      string  `json:"platform,omitempty"`
+	AuthorName    string  `json:"author_name,omitempty"`
 	ID            string  `json:"id"`
 	Title         string  `json:"title"`
 	Body          string  `json:"body"`
@@ -65,6 +69,8 @@ func (s *Service) Sample(ctx context.Context, actor workspaceaccess.ActorFacts, 
 
 func (s *Service) readSource(ctx context.Context, workspaceID string, source Source, since time.Time) ([]SourceItem, error) {
 	switch source.Kind {
+	case "comment_received":
+		return s.commentItems(ctx, workspaceID, source, since, nil)
 	case "interval":
 		return intervalItems(source, since)
 	case "publication_created":
@@ -108,10 +114,10 @@ func (s *Service) readURL(ctx context.Context, address, token string) ([]byte, e
 	// A token is sent only to api.github.com. Never forward it to a redirect.
 	client := *s.client
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return errors.New("source redirected too many times")
-		}
-		if token != "" && (next.URL.Host != remote.Host || next.URL.Scheme != "https") {
+		if err := netguard.SameHostHTTPSRedirectPolicy(next, via, maxWorkflowRedirects, token != ""); err != nil {
+			if errors.Is(err, netguard.ErrTooManyRedirects) {
+				return errors.New("source redirected too many times")
+			}
 			return errors.New("authenticated source redirected to another host")
 		}
 		return netguard.ValidateURL(next.Context(), next.URL, sourceURLPolicy)
@@ -254,15 +260,7 @@ func (s *Service) feedItems(ctx context.Context, address string) ([]SourceItem, 
 	return result, nil
 }
 func boundedText(value string) string {
-	value = strings.TrimSpace(value)
-	if len(value) <= MaxTextBytes {
-		return value
-	}
-	end := MaxTextBytes
-	for !utf8.RuneStart(value[end]) {
-		end--
-	}
-	return value[:end]
+	return textutil.TruncateUTF8Bytes(value, MaxTextBytes)
 }
 func (s *Service) publishedItems(ctx context.Context, workspaceID string, accounts []string, since time.Time, workflow *workflowRecord) ([]SourceItem, error) {
 	type row struct {
@@ -288,6 +286,7 @@ func (s *Service) publishedItems(ctx context.Context, workspaceID string, accoun
 		query = query.OrderExpr("published_at ASC, r.id ASC")
 	}
 	if workflow != nil {
+		query = query.Where("p.creation_source <> ?", "autopost")
 		query = query.Where("NOT EXISTS (SELECT 1 FROM workflow_events admitted WHERE admitted.workflow_id = ? AND admitted.source_fingerprint = ? AND admitted.event_key = r.id)", workflow.ID, workflow.SourceFingerprint)
 	}
 	if len(accounts) > 0 {

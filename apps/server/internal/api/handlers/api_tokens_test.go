@@ -44,7 +44,7 @@ func TestAPITokenHandlerCreatesWorkspaceScopedToken(t *testing.T) {
 	require.NoError(t, err)
 
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	NewAPITokenHandler(apitokens.NewService(db), testAuthenticator{}, db).RegisterRoutes(api)
 
 	resp := apiTokenRequest(t, e, map[string]any{
@@ -89,7 +89,7 @@ func TestAPITokenHandlerRejectsMissingNameAndUnsafeExpiry(t *testing.T) {
 	}).Exec(context.Background())
 	require.NoError(t, err)
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	NewAPITokenHandler(apitokens.NewService(db), testAuthenticator{}, db).RegisterRoutes(api)
 
 	missingName := apiTokenRequest(t, e, map[string]any{"scope": "api:read"})
@@ -110,7 +110,7 @@ func TestAPITokenHandlerAlignsOmittedNullAndCustomExpiry(t *testing.T) {
 	}).Exec(t.Context())
 	require.NoError(t, err)
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	NewAPITokenHandler(apitokens.NewService(db), testAuthenticator{}, db).RegisterRoutes(api)
 
 	before := time.Now().UTC()
@@ -139,12 +139,56 @@ func TestAPITokenHandlerAlignsOmittedNullAndCustomExpiry(t *testing.T) {
 	}
 }
 
-func TestAPITokenResponseDistinguishesExpiredAndRevoked(t *testing.T) {
-	now := time.Now().UTC()
-	expired := apiTokenResponse(models.APIToken{ExpiresAt: now.Add(-time.Minute)})
-	require.Equal(t, "expired", expired.Status)
-	revoked := apiTokenResponse(models.APIToken{ExpiresAt: now.Add(time.Hour), RevokedAt: now})
-	require.Equal(t, "revoked", revoked.Status)
+func TestAPITokenHandlerCreatesListsAndRevokesNeverExpiringToken(t *testing.T) {
+	t.Parallel()
+
+	db := createHandlerTestDB(t, (*models.User)(nil), (*models.APIToken)(nil))
+	_, err := db.NewInsert().Model(&models.User{
+		ID: "user-1", Email: "user@example.com", PasswordHash: "hash", CreatedAt: time.Now().UTC(),
+	}).Exec(t.Context())
+	require.NoError(t, err)
+	e := echo.New()
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	NewAPITokenHandler(apitokens.NewService(db), testAuthenticator{}, db).RegisterRoutes(api)
+
+	ambiguous := apiTokenRequest(t, e, map[string]any{
+		"name": "Ambiguous", "scope": "api:read", "never_expires": true,
+		"expires_at": time.Now().UTC().Add(time.Hour),
+	})
+	require.Equal(t, http.StatusBadRequest, ambiguous.Code, ambiguous.Body.String())
+
+	created := apiTokenRequest(t, e, map[string]any{
+		"name": "Home server", "scope": "api:read", "never_expires": true,
+	})
+	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
+	var out struct {
+		Token string         `json:"token"`
+		Item  map[string]any `json:"item"`
+	}
+	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &out))
+	require.NotEmpty(t, out.Token)
+	require.NotContains(t, out.Item, "expires_at", "a token without an expiry must not report one")
+	require.Equal(t, "active", out.Item["status"])
+	tokenID, ok := out.Item["id"].(string)
+	require.True(t, ok)
+
+	var tokens []models.APIToken
+	require.NoError(t, db.NewSelect().Model(&tokens).Scan(t.Context()))
+	require.Len(t, tokens, 1, "the ambiguous request must not create a token")
+	require.True(t, tokens[0].ExpiresAt.IsZero())
+
+	list := apiTokenMethodRequest(t, e, http.MethodGet, "/api/v1/api-tokens", "web-token")
+	require.Equal(t, http.StatusOK, list.Code, list.Body.String())
+	var listed []map[string]any
+	require.NoError(t, json.Unmarshal(list.Body.Bytes(), &listed))
+	require.Len(t, listed, 1)
+	require.NotContains(t, listed[0], "expires_at")
+	require.Equal(t, "active", listed[0]["status"])
+
+	revoke := apiTokenMethodRequest(t, e, http.MethodDelete, "/api/v1/api-tokens/"+tokenID, "web-token")
+	require.Equal(t, http.StatusOK, revoke.Code, revoke.Body.String())
+	_, err = apitokens.NewService(db).ValidateToken(t.Context(), out.Token)
+	require.ErrorIs(t, err, apitokens.ErrRevokedToken)
 }
 
 func TestAPITokenHandlerRejectsInaccessibleWorkspaceScope(t *testing.T) {
@@ -166,7 +210,7 @@ func TestAPITokenHandlerRejectsInaccessibleWorkspaceScope(t *testing.T) {
 	require.NoError(t, err)
 
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	NewAPITokenHandler(apitokens.NewService(db), testAuthenticator{}, db).RegisterRoutes(api)
 
 	resp := apiTokenRequest(t, e, map[string]any{
@@ -204,7 +248,7 @@ func TestAPITokenHandlerScopedCallerCannotMintUnscopedToken(t *testing.T) {
 	require.NoError(t, err)
 
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	NewAPITokenHandler(apitokens.NewService(db), mcpScopeAuthenticator{
 		"scoped-token": {
 			UserID:      "user-1",
@@ -237,7 +281,7 @@ func TestWorkspaceBoundCLITokenRetainsAccountLevelTokenManagement(t *testing.T) 
 	require.NoError(t, err)
 
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	NewAPITokenHandler(apitokens.NewService(db), mcpScopeAuthenticator{
 		"bound-cli-token": {
 			UserID: "user-1", Email: "user@example.com", Scope: apitokens.ScopeCLI,
@@ -245,9 +289,16 @@ func TestWorkspaceBoundCLITokenRetainsAccountLevelTokenManagement(t *testing.T) 
 		},
 	}, db).RegisterRoutes(api)
 
+	_, err = db.NewUpdate().Model((*models.APIToken)(nil)).
+		Set("expires_at = ?", time.Now().UTC().Add(-time.Minute)).Where("id = ?", "target-token").Exec(t.Context())
+	require.NoError(t, err)
 	list := apiTokenMethodRequest(t, e, http.MethodGet, "/api/v1/api-tokens", "bound-cli-token")
 	require.Equal(t, http.StatusOK, list.Code, list.Body.String())
-	require.Contains(t, list.Body.String(), "target-token")
+	var listed []APITokenResponse
+	require.NoError(t, json.Unmarshal(list.Body.Bytes(), &listed))
+	require.Len(t, listed, 1)
+	require.Equal(t, "target-token", listed[0].ID)
+	require.Equal(t, "expired", listed[0].Status)
 
 	revoke := apiTokenMethodRequest(
 		t, e, http.MethodDelete, "/api/v1/api-tokens/target-token", "bound-cli-token",
@@ -257,6 +308,12 @@ func TestWorkspaceBoundCLITokenRetainsAccountLevelTokenManagement(t *testing.T) 
 	var stored models.APIToken
 	require.NoError(t, db.NewSelect().Model(&stored).Where("id = ?", "target-token").Scan(t.Context()))
 	require.False(t, stored.RevokedAt.IsZero())
+	list = apiTokenMethodRequest(t, e, http.MethodGet, "/api/v1/api-tokens", "bound-cli-token")
+	require.Equal(t, http.StatusOK, list.Code, list.Body.String())
+	require.NoError(t, json.Unmarshal(list.Body.Bytes(), &listed))
+	require.Len(t, listed, 1)
+	require.Equal(t, "target-token", listed[0].ID)
+	require.Equal(t, "revoked", listed[0].Status)
 }
 
 func apiTokenRequest(t *testing.T, e *echo.Echo, body map[string]any) *httptest.ResponseRecorder {

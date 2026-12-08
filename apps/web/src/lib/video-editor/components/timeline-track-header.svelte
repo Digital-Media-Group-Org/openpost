@@ -1,26 +1,37 @@
+<!--
+	Track header: a V1/A1 badge that targets the track for placing, pasting and
+	source edits, an editable name, always-visible state icons (eye or mute and
+	solo, lock; sync lock only when off) and a "..." menu. States that differ
+	from the default are filled so a hidden, muted or locked track reads at a
+	glance. Every switch runs a track command.
+-->
 <script lang="ts">
-	import { tick } from 'svelte';
-	import {
-		MIN_TRACK_HEIGHT,
-		MAX_TRACK_HEIGHT,
-		formatTrackHeightText
-	} from '../timeline/track-resize';
-	import { Portal } from 'bits-ui';
-	import { m } from '$lib/paraglide/messages';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { ThemeIcon, ProtectedIcon } from '$lib/themes/icons';
-	import type { TimelineTrack } from '$lib/video-editor/project/types';
+	import { tick, type Snippet } from 'svelte';
+	import type { HTMLButtonAttributes } from 'svelte/elements';
+	import { mergeProps } from 'bits-ui';
+	import { m } from '#lib/paraglide/messages.js';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { ThemeIcon, ProtectedIcon } from '#lib/themes/icons/index.ts';
+	import type { TimelineTrack } from '#lib/video-editor/project/types.ts';
 	import {
 		eventMatchesShortcut,
-		formatShortcutAriaKey
-	} from '$lib/video-editor/settings/keyboard-shortcuts';
-	import { keyboardShortcuts } from '$lib/video-editor/settings/keyboard-shortcuts.svelte';
+		formatShortcutAriaKey,
+		formatShortcutBinding
+	} from '@openpost/editor-shared/settings';
+	import { keyboardShortcuts } from '#lib/video-editor/settings/keyboard-shortcuts.svelte.ts';
+	import { editorCommands } from '#lib/video-editor/commands/registry.ts';
+	import type { EditorCommandArguments } from '#lib/video-editor/commands/types.ts';
+	import { isTrackSyncLockActive } from '#lib/video-editor/timeline/utils/track-sync-lock.ts';
+	import { isDefaultTrackName } from '#lib/video-editor/timeline/utils/track-names.ts';
 
 	let {
 		track,
 		effectiveTrack = track,
-		itemCount,
+		badge,
+		targeted,
+		clipCount,
 		canDelete,
 		selected = false,
 		child = false,
@@ -34,21 +45,21 @@
 		ondeletegroup = () => {},
 		onmoveup = () => {},
 		onmovedown = () => {},
-		onrename = () => {},
-		onreorderpointerdown,
-		onheightpointerdown,
-		onheightkeydown,
-		onheightreset,
-		onvisibility,
-		onmute,
-		onsolo,
-		onlock,
-		onsynclock,
-		ondelete
+		ongroup = () => {},
+		canGroup = () => false,
+		canCloseGaps = () => false,
+		onclosegaps = () => {},
+		emptyTrackCount = () => 0,
+		ondeleteempty = () => {},
+		onmenuopen = () => {},
+		onreorderpointerdown
 	}: {
 		track: TimelineTrack;
-		effectiveTrack?: TimelineTrack;
-		itemCount: number;
+		effectiveTrack?: Pick<TimelineTrack, 'visible' | 'locked' | 'muted' | 'solo'>;
+		/** V1, V2, A1... from stacking; undefined for groups. */
+		badge?: string;
+		targeted: boolean;
+		clipCount: number;
 		canDelete: boolean;
 		selected?: boolean;
 		child?: boolean;
@@ -62,32 +73,42 @@
 		ondeletegroup?: () => void;
 		onmoveup?: () => void;
 		onmovedown?: () => void;
-		onrename?: (name: string) => void;
+		/** Groups this track with the other selected tracks. */
+		ongroup?: () => void;
+		/** Availability is read only while the menu is open. */
+		canGroup?: () => boolean;
+		canCloseGaps?: () => boolean;
+		onclosegaps?: () => void;
+		emptyTrackCount?: () => number;
+		ondeleteempty?: () => void;
+		/** Right-click or the "..." button opened the track menu. */
+		onmenuopen?: () => void;
 		onreorderpointerdown?: (event: PointerEvent) => void;
-		onheightpointerdown?: (event: PointerEvent) => void;
-		onheightkeydown?: (event: KeyboardEvent) => void;
-		onheightreset?: (event: MouseEvent) => void;
-		onvisibility: () => void;
-		onmute: () => void;
-		onsolo: () => void;
-		onlock: () => void;
-		onsynclock: () => void;
-		ondelete: () => void;
 	} = $props();
 
-	const controlClass =
-		'size-6 rounded text-[var(--video-editor-muted)] hover:bg-[var(--video-editor-control-hover)] hover:text-[var(--video-editor-text)] focus-visible:ring-2 focus-visible:ring-[var(--video-editor-focus)] data-[active=true]:bg-[var(--video-editor-selection)] data-[active=true]:text-[var(--video-editor-selection-text)]';
-	const menuItemClass =
-		'flex h-10 w-full items-center justify-start gap-2 rounded px-2.5 text-left text-sm hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-[oklch(0.66_0.14_45)] focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 data-[active=true]:bg-muted';
+	const audio = $derived(track.kind === 'audio');
+	// "V1 Visual 1" says the same thing twice: a default name stays for screen
+	// readers only, and a renamed track shows its name. A default name from any
+	// language counts, so a project made in English reads the same in Arabic.
+	const showName = $derived(!isDefaultTrackName(track.name, audio));
+	const syncLockOn = $derived(isTrackSyncLockActive(track));
 	let editingName = $state(false);
+	let menuOpen = $state(false);
+
+	// Right-click opens the same menu as the "..." button, so the two never differ.
+	function openMenuFromContext(event: MouseEvent): void {
+		event.preventDefault();
+		event.stopPropagation();
+		onmenuopen();
+		menuOpen = true;
+	}
 	let nameDraft = $state('');
 	let nameInput = $state<HTMLInputElement | null>(null);
-	let moreOpen = $state(false);
-	let moreMenu = $state<HTMLDivElement | null>(null);
-	let moreButton = $state<HTMLButtonElement | null>(null);
-	let moreMenuContent = $state<HTMLDivElement | null>(null);
-	let moreMenuLeft = $state(0);
-	let moreMenuTop = $state(0);
+	const renameShortcut = $derived(
+		keyboardShortcuts.bindings.TRACK_RENAME
+			? formatShortcutBinding(keyboardShortcuts.bindings.TRACK_RENAME)
+			: ''
+	);
 	const nameAriaKeyShortcuts = $derived(
 		[
 			keyboardShortcuts.bindings.TRACK_RENAME,
@@ -99,37 +120,8 @@
 			.join(' ')
 	);
 
-	function runMoreAction(action: () => void): void {
-		moreOpen = false;
-		action();
-	}
-
-	function closeMoreOnOutsideClick(event: MouseEvent): void {
-		const path = event.composedPath();
-		if (moreOpen && !path.includes(moreMenu!) && !path.includes(moreMenuContent!)) moreOpen = false;
-	}
-
-	async function toggleMore(): Promise<void> {
-		if (moreOpen) {
-			moreOpen = false;
-			return;
-		}
-		const triggerRect = moreButton?.getBoundingClientRect();
-		if (!triggerRect) return;
-		moreMenuLeft = Math.min(triggerRect.right + 4, Math.max(8, window.innerWidth - 232));
-		moreMenuTop = Math.max(8, triggerRect.top);
-		moreOpen = true;
-		await tick();
-		const menuRect = moreMenuContent?.getBoundingClientRect();
-		if (menuRect)
-			moreMenuTop = Math.min(moreMenuTop, Math.max(8, window.innerHeight - menuRect.height - 8));
-	}
-
-	function closeMoreOnEscape(event: KeyboardEvent): void {
-		if (moreOpen && event.key === 'Escape') {
-			event.preventDefault();
-			moreOpen = false;
-		}
+	function run(id: string, args: EditorCommandArguments = {}): void {
+		void editorCommands.invoke(id, { trackId: track.id, ...args });
 	}
 
 	async function startRename(): Promise<void> {
@@ -143,7 +135,8 @@
 	function finishRename(commit: boolean): void {
 		if (!editingName) return;
 		editingName = false;
-		if (commit && nameDraft.trim() && nameDraft.trim() !== track.name) onrename(nameDraft.trim());
+		const name = nameDraft.trim();
+		if (commit && name && name !== track.name) run('track.rename', { name });
 	}
 
 	async function nameKeydown(event: KeyboardEvent): Promise<void> {
@@ -165,51 +158,163 @@
 		await tick();
 		if (target instanceof HTMLElement && target.isConnected) target.focus();
 	}
+
+	// Default states sit back at reduced contrast; a state that differs from the
+	// default is filled so it reads from across the timeline.
+	// A disabled button gets no pointer events, so an inherited state shows its reason
+	// on a focusable wrapper; otherwise the tooltip props go straight onto the button.
+	type ControlProps = HTMLButtonAttributes;
+	const stateButton =
+		'inline-flex size-5 shrink-0 items-center justify-center rounded text-[var(--video-editor-muted)] opacity-60 hover:bg-[var(--video-editor-control-hover)] hover:text-[var(--video-editor-text)] hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] disabled:pointer-events-none data-[on=true]:bg-[var(--video-editor-selection)] data-[on=true]:text-[var(--video-editor-selection-text)] data-[on=true]:opacity-100 [@media(pointer:coarse)]:size-11';
 </script>
 
-<svelte:window
-	onclick={closeMoreOnOutsideClick}
-	onkeydown={closeMoreOnEscape}
-	onresize={() => (moreOpen = false)}
-	onscroll={() => (moreOpen = false)}
-/>
+{#snippet guarded(label: string, reason: string | null, control: Snippet<[ControlProps]>)}
+	<Tip label={reason ?? label}>
+		{#snippet trigger(props)}
+			{#if reason}
+				<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+				<span {...props} class="inline-flex" tabindex="0">{@render control({})}</span>
+			{:else}
+				{@render control(props)}
+			{/if}
+		{/snippet}
+	</Tip>
+{/snippet}
+
+{#snippet muteControl(props: ControlProps)}
+	<button
+		{...props}
+		type="button"
+		class={stateButton}
+		data-on={effectiveTrack.muted}
+		aria-pressed={effectiveTrack.muted}
+		disabled={inheritedMuted}
+		aria-label={effectiveTrack.muted ? m.video_editor_track_unmute() : m.video_editor_track_mute()}
+		onclick={() => run('track.set', { muted: !track.muted })}
+	>
+		<ProtectedIcon
+			icon={effectiveTrack.muted ? 'editor-volume-muted' : 'editor-volume-high'}
+			class="size-3"
+		/>
+	</button>
+{/snippet}
+
+{#snippet soloControl(props: ControlProps)}
+	<button
+		{...props}
+		type="button"
+		class="{stateButton} font-mono text-[10px] font-semibold"
+		data-on={effectiveTrack.solo}
+		aria-pressed={effectiveTrack.solo}
+		disabled={inheritedSolo}
+		aria-label={effectiveTrack.solo ? m.video_editor_track_unsolo() : m.video_editor_track_solo()}
+		onclick={() => run('track.set', { solo: !track.solo })}
+	>
+		S
+	</button>
+{/snippet}
+
+{#snippet visibleControl(props: ControlProps)}
+	<button
+		{...props}
+		type="button"
+		class={stateButton}
+		data-on={!effectiveTrack.visible}
+		aria-pressed={!effectiveTrack.visible}
+		disabled={inheritedVisible}
+		aria-label={effectiveTrack.visible ? m.video_editor_track_hide() : m.video_editor_track_show()}
+		onclick={() => run('track.set', { visible: track.visible === false })}
+	>
+		<ThemeIcon role={effectiveTrack.visible ? 'eye' : 'eye-off'} class="size-3" />
+	</button>
+{/snippet}
+
+{#snippet lockControl(props: ControlProps)}
+	<button
+		{...props}
+		type="button"
+		class={stateButton}
+		data-on={effectiveTrack.locked}
+		aria-pressed={effectiveTrack.locked}
+		disabled={inheritedLocked}
+		aria-label={effectiveTrack.locked ? m.video_editor_track_unlock() : m.video_editor_track_lock()}
+		onclick={() => run('track.set', { locked: !track.locked })}
+	>
+		{#if effectiveTrack.locked}
+			<ThemeIcon role="lock" class="size-3" />
+		{:else}
+			<ProtectedIcon icon="editor-unlock" class="size-3" />
+		{/if}
+	</button>
+{/snippet}
 
 <div
-	class="flex size-full min-w-0 flex-col justify-center gap-0.5 border-r border-[var(--video-editor-border)] bg-[var(--video-editor-panel)] px-2 [@media(pointer:coarse)]:flex-row [@media(pointer:coarse)]:items-center"
-	class:ring-1={selected}
-	class:ring-inset={selected}
-	class:ring-[oklch(0.66_0.14_45)]={selected}
+	class="group/header flex size-full min-w-0 items-center gap-1 border-e border-[var(--video-editor-border)] ps-1 pe-0.5 {selected
+		? 'bg-[var(--video-editor-selection)]'
+		: 'bg-[var(--video-editor-panel)]'}"
 	data-track-header={track.id}
+	role="group"
+	aria-label={badge ? `${badge} ${track.name}` : track.name}
+	oncontextmenu={openMenuFromContext}
 >
-	<div
-		class="flex min-w-0 items-center gap-1 [@media(pointer:coarse)]:flex-1 {child ? 'pl-3' : ''}"
-	>
-		{#if track.isGroup}
-			<Button
-				variant="ghost"
-				size="icon"
-				class="size-5 rounded"
-				data-track-primary-control
-				aria-label={track.isCollapsed
-					? m.video_editor_track_group_expand()
-					: m.video_editor_track_group_collapse()}
-				title={track.isCollapsed
-					? m.video_editor_track_group_expand()
-					: m.video_editor_track_group_collapse()}
-				onclick={oncollapse}
-			>
-				{#if track.isCollapsed}<ThemeIcon role="chevron-right" class="size-3.5" />{:else}<ThemeIcon
-						role="chevron-down"
-						class="size-3.5"
-					/>{/if}
-			</Button>
-			<ThemeIcon role="folder" class="size-3.5 shrink-0 text-[var(--video-editor-focus)]" />
-		{/if}
+	{#if track.isGroup}
+		<Tip
+			label={track.isCollapsed
+				? m.video_editor_track_group_expand()
+				: m.video_editor_track_group_collapse()}
+		>
+			{#snippet trigger(props)}
+				<button
+					{...props}
+					type="button"
+					class="inline-flex size-5 shrink-0 items-center justify-center rounded hover:bg-[var(--video-editor-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)]"
+					data-track-primary-control
+					aria-label={track.isCollapsed
+						? m.video_editor_track_group_expand()
+						: m.video_editor_track_group_collapse()}
+					onclick={oncollapse}
+				>
+					<ThemeIcon role={track.isCollapsed ? 'chevron-right' : 'chevron-down'} class="size-3.5" />
+				</button>
+			{/snippet}
+		</Tip>
+	{:else if badge}
+		<Tip
+			label={targeted
+				? m.video_editor_track_targeted({ badge })
+				: m.video_editor_track_target_hint({ badge })}
+		>
+			{#snippet trigger(props)}
+				<button
+					{...props}
+					type="button"
+					class="inline-flex h-5 w-7 shrink-0 items-center justify-center rounded border font-mono text-[10px] font-semibold focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] {child
+						? 'ms-2'
+						: ''} {targeted
+						? audio
+							? 'border-transparent bg-[var(--video-editor-clip-audio)] text-[var(--video-editor-clip-label)]'
+							: 'border-transparent bg-[var(--video-editor-clip-video)] text-[var(--video-editor-clip-label)]'
+						: 'border-[var(--video-editor-border)] text-[var(--video-editor-muted)] hover:text-[var(--video-editor-text)]'}"
+					aria-pressed={targeted}
+					aria-label={targeted
+						? m.video_editor_track_targeted({ badge })
+						: m.video_editor_track_target_hint({ badge })}
+					data-track-badge={badge}
+					data-track-primary-control
+					onclick={() => run('track.target')}
+				>
+					{badge}
+				</button>
+			{/snippet}
+		</Tip>
+	{/if}
+
+	<div class="flex min-w-0 flex-1 items-center">
 		{#if editingName}
 			<Input
 				bind:ref={nameInput}
 				bind:value={nameDraft}
-				class="h-5 min-w-0 flex-1 rounded border border-[var(--video-editor-focus-border)] bg-[var(--video-editor-field)] px-1 text-[11px] text-[var(--video-editor-field-text)] shadow-none focus-visible:ring-0"
+				class="h-5 rounded border-[var(--video-editor-focus-border)] bg-[var(--video-editor-field)] px-1 py-0 text-[11px] text-[var(--video-editor-field-text)] md:text-[11px]"
 				aria-label={m.video_editor_track_rename()}
 				onblur={() => finishRename(true)}
 				onkeydown={(event) => {
@@ -218,202 +323,173 @@
 				}}
 			/>
 		{:else}
-			<button
-				type="button"
-				class="flex min-w-0 flex-1 cursor-grab touch-none items-center gap-1 rounded-sm text-left text-[11px] font-medium text-[var(--video-editor-text)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] active:cursor-grabbing [@media(pointer:coarse)]:min-h-11"
-				aria-pressed={selected}
-				aria-keyshortcuts={nameAriaKeyShortcuts || undefined}
-				data-track-primary-control
-				title={`${m.compose_drag_to_reorder()}. ${m.video_editor_track_name_hint({ name: track.name })}`}
-				onclick={onselect}
-				onpointerdown={onreorderpointerdown}
-				ondblclick={startRename}
-				onkeydown={nameKeydown}
-				><ThemeIcon role="drag" class="size-3 shrink-0 text-[var(--video-editor-muted)]" /><span
-					class="truncate">{track.name}</span
-				></button
+			<Tip
+				label={m.video_editor_track_clip_count({ name: track.name, count: clipCount })}
+				hint={m.video_editor_track_name_tip()}
+				shortcut={renameShortcut}
 			>
-		{/if}
-		<span class="shrink-0 font-mono text-[9px] text-[var(--video-editor-muted)]">
-			{itemCount}
-		</span>
-	</div>
-	<div class="relative flex flex-nowrap items-center gap-0.5">
-		<Button
-			variant="ghost"
-			size="icon"
-			class="{controlClass} [@media(pointer:coarse)]:hidden"
-			data-track-primary-control
-			data-active={!effectiveTrack.visible}
-			disabled={inheritedVisible}
-			aria-label={effectiveTrack.visible
-				? m.video_editor_track_hide()
-				: m.video_editor_track_show()}
-			title={inheritedVisible
-				? m.video_editor_track_group_visibility_inherited()
-				: effectiveTrack.visible
-					? m.video_editor_track_hide()
-					: m.video_editor_track_show()}
-			onclick={onvisibility}
-		>
-			{#if effectiveTrack.visible}<ThemeIcon role="eye" class="size-3.5" />{:else}<ThemeIcon
-					role="eye-off"
-					class="size-3.5"
-				/>{/if}
-		</Button>
-		<Button
-			variant="ghost"
-			size="icon"
-			class="{controlClass} [@media(pointer:coarse)]:hidden"
-			data-track-primary-control
-			data-active={effectiveTrack.locked}
-			disabled={inheritedLocked}
-			aria-label={effectiveTrack.locked
-				? m.video_editor_track_unlock()
-				: m.video_editor_track_lock()}
-			title={inheritedLocked
-				? m.video_editor_track_group_lock_inherited()
-				: effectiveTrack.locked
-					? m.video_editor_track_unlock()
-					: m.video_editor_track_lock()}
-			onclick={onlock}
-		>
-			{#if effectiveTrack.locked}<ThemeIcon role="lock" class="size-3.5" />{:else}<ThemeIcon
-					role="lock"
-					class="size-3.5"
-				/>{/if}
-		</Button>
-		<div bind:this={moreMenu} class="relative size-6 shrink-0 [@media(pointer:coarse)]:size-11">
-			<button
-				bind:this={moreButton}
-				type="button"
-				class="flex size-6 cursor-pointer list-none items-center justify-center rounded text-[var(--video-editor-muted)] hover:bg-[var(--video-editor-control-hover)] hover:text-[var(--video-editor-text)] focus-visible:ring-2 focus-visible:ring-[var(--video-editor-focus)] focus-visible:outline-none [&::-webkit-details-marker]:hidden [@media(pointer:coarse)]:size-11"
-				data-track-primary-control
-				aria-expanded={moreOpen}
-				aria-haspopup="menu"
-				aria-label={m.video_editor_track_more_actions()}
-				title={m.video_editor_track_more_actions()}
-				onclick={toggleMore}
-			>
-				<ThemeIcon role="more-horizontal" class="size-3.5" />
-			</button>
-			{#if moreOpen}
-				<Portal>
-					<div
-						bind:this={moreMenuContent}
-						class="video-editor-theme fixed z-[100] min-w-56 space-y-1 rounded-md border border-border bg-popover p-1.5 text-popover-foreground shadow-md"
-						style={`left:${moreMenuLeft}px;top:${moreMenuTop}px`}
+				{#snippet trigger(props)}
+					<button
+						{...props}
+						type="button"
+						dir="auto"
+						class="min-h-5 min-w-0 flex-1 cursor-grab touch-none truncate rounded-sm px-0.5 text-start text-[11px] font-medium text-[var(--video-editor-text)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] active:cursor-grabbing [@media(pointer:coarse)]:min-h-11"
+						aria-pressed={selected}
+						aria-keyshortcuts={nameAriaKeyShortcuts || undefined}
+						data-track-primary-control
+						onclick={onselect}
+						onpointerdown={onreorderpointerdown}
+						ondblclick={startRename}
+						onkeydown={nameKeydown}
 					>
-						<div role="menu">
+						{#if showName}{track.name}{:else}<span class="sr-only">{track.name}</span>{/if}
+					</button>
+				{/snippet}
+			</Tip>
+		{/if}
+	</div>
+
+	<div class="flex shrink-0 items-center">
+		{#if !track.isGroup && !syncLockOn}
+			<Tip label={m.video_editor_track_sync_lock_off()}>
+				{#snippet trigger(props)}
+					<button
+						{...props}
+						type="button"
+						class={stateButton}
+						data-on="true"
+						aria-label={m.video_editor_track_sync_lock()}
+						onclick={() => run('track.set', { syncLock: true })}
+					>
+						<ThemeIcon role="unlink" class="size-3" />
+					</button>
+				{/snippet}
+			</Tip>
+		{/if}
+		{#if audio || track.isGroup}
+			{@render guarded(
+				effectiveTrack.muted ? m.video_editor_track_unmute() : m.video_editor_track_mute(),
+				inheritedMuted ? m.video_editor_track_group_mute_inherited() : null,
+				muteControl
+			)}
+			{@render guarded(
+				effectiveTrack.solo ? m.video_editor_track_unsolo() : m.video_editor_track_solo(),
+				inheritedSolo ? m.video_editor_track_group_solo_inherited() : null,
+				soloControl
+			)}
+		{/if}
+		{#if !audio}
+			{@render guarded(
+				effectiveTrack.visible ? m.video_editor_track_hide() : m.video_editor_track_show(),
+				inheritedVisible ? m.video_editor_track_group_visibility_inherited() : null,
+				visibleControl
+			)}
+		{/if}
+		{@render guarded(
+			effectiveTrack.locked ? m.video_editor_track_unlock() : m.video_editor_track_lock(),
+			inheritedLocked ? m.video_editor_track_group_lock_inherited() : null,
+			lockControl
+		)}
+
+		<DropdownMenu.Root
+			bind:open={menuOpen}
+			onOpenChange={(open) => {
+				if (open) onmenuopen();
+			}}
+		>
+			<DropdownMenu.Trigger>
+				{#snippet child({ props: menuProps })}
+					<Tip label={m.video_editor_track_more_actions()}>
+						{#snippet trigger(tipProps)}
 							<button
+								{...mergeProps(menuProps, tipProps)}
 								type="button"
-								role="menuitem"
-								class="{menuItemClass} hidden min-h-11 [@media(pointer:coarse)]:flex"
-								disabled={inheritedVisible}
-								onclick={() => runMoreAction(onvisibility)}
+								class="{stateButton} opacity-60"
+								data-track-primary-control
+								aria-label={m.video_editor_track_more_actions()}
 							>
-								<ThemeIcon role="eye" class="size-4" />
-								{effectiveTrack.visible ? m.video_editor_track_hide() : m.video_editor_track_show()}
+								<ThemeIcon role="more-horizontal" class="size-3" />
 							</button>
-							<button
-								type="button"
-								role="menuitem"
-								class="{menuItemClass} hidden min-h-11 [@media(pointer:coarse)]:flex"
-								disabled={inheritedLocked}
-								onclick={() => runMoreAction(onlock)}
-							>
-								<ThemeIcon role="lock" class="size-4" />
-								{effectiveTrack.locked
-									? m.video_editor_track_unlock()
-									: m.video_editor_track_lock()}
-							</button>
-							<button
-								type="button"
-								role="menuitem"
-								class={menuItemClass}
-								data-active={effectiveTrack.muted}
-								disabled={inheritedMuted}
-								title={inheritedMuted ? m.video_editor_track_group_mute_inherited() : undefined}
-								onclick={() => runMoreAction(onmute)}
-							>
-								{#if effectiveTrack.muted}<ThemeIcon role="audio" class="size-4" />{:else}<ThemeIcon
-										role="audio"
-										class="size-4"
-									/>{/if}
-								{effectiveTrack.muted ? m.video_editor_track_unmute() : m.video_editor_track_mute()}
-							</button>
-							<button
-								type="button"
-								role="menuitem"
-								class={menuItemClass}
-								data-active={effectiveTrack.solo}
-								disabled={inheritedSolo}
-								title={inheritedSolo ? m.video_editor_track_group_solo_inherited() : undefined}
-								onclick={() => runMoreAction(onsolo)}
-							>
-								<ProtectedIcon icon="editor-solo" class="size-4" />
-								{effectiveTrack.solo ? m.video_editor_track_unsolo() : m.video_editor_track_solo()}
-							</button>
-							{#if !track.isGroup}
-								<button
-									type="button"
-									role="menuitem"
-									class={menuItemClass}
-									data-active={track.syncLock !== false}
-									onclick={() => runMoreAction(onsynclock)}
-								>
-									<ThemeIcon role="link" class="size-4" />
-									{track.syncLock !== false
-										? m.video_editor_track_sync_unlock()
-										: m.video_editor_track_sync_lock()}
-								</button>
-							{:else}
-								<button
-									type="button"
-									role="menuitem"
-									class={menuItemClass}
-									onclick={() => runMoreAction(onungroup)}
-								>
-									<ProtectedIcon icon="editor-ungroup" class="size-4" />
-									{m.video_editor_track_group_ungroup_hint()}
-								</button>
-							{/if}
-							<button
-								type="button"
-								role="menuitem"
-								class="{menuItemClass} text-red-300 hover:bg-red-500/15 hover:text-red-200"
-								disabled={!canDelete}
-								title={canDelete ? undefined : m.video_editor_track_keep_one()}
-								onclick={() => runMoreAction(track.isGroup ? ondeletegroup : ondelete)}
-							>
-								<ThemeIcon role="delete" class="size-4" />
-								{track.isGroup
-									? m.video_editor_track_group_delete()
-									: m.video_editor_track_delete()}
-							</button>
-						</div>
-						{#if !track.isGroup}
-							<div
-								role="slider"
-								tabindex="0"
-								aria-orientation="vertical"
-								aria-label={m.video_editor_track_resize({ name: track.name })}
-								aria-valuemin={MIN_TRACK_HEIGHT}
-								aria-valuemax={MAX_TRACK_HEIGHT}
-								aria-valuenow={track.height}
-								aria-valuetext={formatTrackHeightText(track.height)}
-								class="{menuItemClass} hidden min-h-11 cursor-ns-resize touch-none [@media(pointer:coarse)]:flex"
-								title={m.video_editor_track_resize_hint()}
-								onpointerdown={onheightpointerdown}
-								onkeydown={onheightkeydown}
-								ondblclick={onheightreset}
-							>
-								{m.video_editor_track_resize({ name: track.name })}
-							</div>
-						{/if}
-					</div>
-				</Portal>
-			{/if}
-		</div>
+						{/snippet}
+					</Tip>
+				{/snippet}
+			</DropdownMenu.Trigger>
+			<DropdownMenu.Content
+				class="video-editor-theme w-56"
+				align="start"
+				side="right"
+				collisionPadding={8}
+			>
+				{#if track.isGroup}
+					<DropdownMenu.Item onclick={startRename}
+						>{m.video_editor_track_rename()}</DropdownMenu.Item
+					>
+					<DropdownMenu.Item onclick={onungroup}>
+						{m.video_editor_track_group_ungroup_hint()}
+					</DropdownMenu.Item>
+					<DropdownMenu.Separator />
+					<DropdownMenu.Item variant="destructive" disabled={!canDelete} onclick={ondeletegroup}>
+						{m.video_editor_track_group_delete()}
+					</DropdownMenu.Item>
+				{:else}
+					<DropdownMenu.Item onclick={startRename}>
+						{m.video_editor_track_rename()}
+						<DropdownMenu.Shortcut>{renameShortcut}</DropdownMenu.Shortcut>
+					</DropdownMenu.Item>
+					<DropdownMenu.Sub>
+						<DropdownMenu.SubTrigger>{m.video_editor_track_height()}</DropdownMenu.SubTrigger>
+						<DropdownMenu.SubContent class="video-editor-theme w-40">
+							<DropdownMenu.Item onclick={() => run('track.setHeight', { preset: 's' })}>
+								{m.video_editor_track_height_small()}
+							</DropdownMenu.Item>
+							<DropdownMenu.Item onclick={() => run('track.setHeight', { preset: 'm' })}>
+								{m.video_editor_track_height_medium()}
+							</DropdownMenu.Item>
+							<DropdownMenu.Item onclick={() => run('track.setHeight', { preset: 'l' })}>
+								{m.video_editor_track_height_large()}
+							</DropdownMenu.Item>
+						</DropdownMenu.SubContent>
+					</DropdownMenu.Sub>
+					<DropdownMenu.CheckboxItem
+						checked={syncLockOn}
+						onCheckedChange={() => run('track.set', { syncLock: !syncLockOn })}
+					>
+						{m.video_editor_track_sync_lock_label()}
+					</DropdownMenu.CheckboxItem>
+					<DropdownMenu.Separator />
+					<DropdownMenu.Item
+						onclick={() => run('track.add', { kind: audio ? 'audio' : 'video', where: 'above' })}
+					>
+						{m.video_editor_track_add_above()}
+					</DropdownMenu.Item>
+					<DropdownMenu.Item
+						onclick={() => run('track.add', { kind: audio ? 'audio' : 'video', where: 'below' })}
+					>
+						{m.video_editor_track_add_below()}
+					</DropdownMenu.Item>
+					<DropdownMenu.Item disabled={!canGroup()} onclick={ongroup}>
+						{m.video_editor_track_group_selected()}
+					</DropdownMenu.Item>
+					<DropdownMenu.Separator />
+					<DropdownMenu.Item disabled={!canCloseGaps()} onclick={onclosegaps}>
+						{m.video_editor_track_close_all_gaps()}
+					</DropdownMenu.Item>
+					<DropdownMenu.Item disabled={emptyTrackCount() === 0} onclick={ondeleteempty}>
+						{m.video_editor_track_delete_empty()}
+					</DropdownMenu.Item>
+					<DropdownMenu.Separator />
+					<DropdownMenu.Item
+						variant="destructive"
+						disabled={!canDelete}
+						reason={canDelete ? undefined : m.video_editor_track_keep_one()}
+						onclick={() => run('track.remove')}
+					>
+						{clipCount > 0
+							? m.video_editor_track_delete_with_clips({ count: clipCount })
+							: m.video_editor_track_delete_only()}
+					</DropdownMenu.Item>
+				{/if}
+			</DropdownMenu.Content>
+		</DropdownMenu.Root>
 	</div>
 </div>

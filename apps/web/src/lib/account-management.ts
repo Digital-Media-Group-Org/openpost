@@ -1,11 +1,10 @@
-import type { Workspace } from '$lib/api/client';
+import type { Workspace } from '#lib/api/client.ts';
 
 export type AccountManagementFeedback = {
 	message: string;
 	tone: 'error' | 'success' | 'warning' | 'info';
 };
 export type AccountManagementLinks = {
-	createPublicationHref: string;
 	createWorkspaceHref: string;
 	billingHref: string;
 	mastodonCallbackHref: string;
@@ -28,6 +27,7 @@ export type AccountManagementContinuation =
 
 export interface AccountManagementProps {
 	workspace: Workspace | null;
+	accountId?: string;
 	workspaces: Workspace[];
 	links: AccountManagementLinks;
 	loading?: boolean;
@@ -36,4 +36,12 @@ export interface AccountManagementProps {
 	onFeedbackDismiss?: () => void;
 	onContinue: (continuation: AccountManagementContinuation) => void;
 	onAccountsChanged: () => void;
+	/** Shows only the provider list, for connecting from another surface such as the composer. */
+	connectOnly?: boolean;
+	/**
+	 * Called with the new account IDs when a connection finishes in place. When
+	 * set, a first connection stays on the current surface instead of opening a
+	 * fresh composer.
+	 */
+	onConnected?: (accountIDs: string[]) => void;
 }

@@ -1,73 +1,76 @@
 <!-- Audio-bearing preview layer synchronized to the editor clock. -->
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import type { TimelineItem } from '$lib/video-editor/project/types';
-	import { editorSession } from '$lib/video-editor/editor.svelte';
-	import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
-	import { resolveAnimatedItemAt } from '$lib/video-editor/timeline/animated-properties';
-	import { SeekScheduler, seekDriftExceeded } from '$lib/video-editor/preview/seek-throttle';
-	import { previewPlaybackSettings } from '$lib/video-editor/preview/playback-settings.svelte';
+	import type { TimelineItem } from '#lib/video-editor/project/types.ts';
+	import { editorSession } from '#lib/video-editor/editor.svelte.ts';
+	import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
+	import { playhead } from '#lib/video-editor/preview/playhead.svelte.ts';
+	import { resolveAnimatedItemAt } from '#lib/video-editor/timeline/animated-properties.ts';
+	import { SeekScheduler, seekDriftExceeded } from '#lib/video-editor/preview/seek-throttle.ts';
+	import { previewPlaybackSettings } from '#lib/video-editor/preview/playback-settings.svelte.ts';
 	import {
 		previewItemVolume,
 		previewItemSourceVolume,
 		previewTrackGain,
 		previewItemVolumeWithFade
-	} from '$lib/video-editor/preview/playback-settings';
-	import { audioCrossfadeGainAtFrame } from '$lib/video-editor/audio/transition-crossfade';
-	import { transitionsStore } from '$lib/video-editor/timeline/actions/transitions.svelte';
-	import { frameToSourceSeconds } from '$lib/video-editor/media/render-plan';
+	} from '#lib/video-editor/preview/playback-settings.ts';
+	import { audioCrossfadeGainAtFrame } from '#lib/video-editor/audio/transition-crossfade.ts';
+	import { transitionsStore } from '#lib/video-editor/timeline/actions/transitions.svelte.ts';
+	import { frameToSourceSeconds } from '#lib/video-editor/media/render-plan.ts';
 	import {
 		playbackRateAtTimelineOffset,
 		timelineOffsetToSourceFrame
-	} from '$lib/video-editor/timeline/source-time-map';
-	import { audioClipFadeGainAtFrame } from '$lib/video-editor/media/clip-fades';
+	} from '#lib/video-editor/timeline/source-time-map.ts';
+	import { audioClipFadeGainAtFrame } from '#lib/video-editor/media/clip-fades.ts';
 	import {
 		decodedPreviewAudio,
 		previewAudioContext,
 		reversedPreviewAudio
-	} from '$lib/video-editor/audio/reverse-preview-audio';
+	} from '#lib/video-editor/audio/reverse-preview-audio.ts';
 	import {
 		previewAudioEqStagesForTimeline,
 		requiresProcessedPreviewAudioForTimeline
-	} from '$lib/video-editor/audio/preview-processing';
-	import { resolveNoiseReductionSettings } from '$lib/video-editor/audio/audio-noise-reduction';
-	import { prepareNoiseReducedPreviewAudio } from '$lib/video-editor/audio/audio-noise-reduction-preview';
+	} from '#lib/video-editor/audio/preview-processing.ts';
+	import { resolveNoiseReductionSettings } from '#lib/video-editor/audio/audio-noise-reduction.ts';
+	import { loudnessNormalizationGainDb } from '#lib/video-editor/audio/loudness.ts';
+	import { prepareNoiseReducedPreviewAudio } from '#lib/video-editor/audio/audio-noise-reduction-preview.ts';
 	import {
 		createPreviewClipAudioGraph,
 		rampPreviewClipGain,
 		setPreviewClipEq,
 		setPreviewAudioEffects,
+		setPreviewClipLoudness,
 		type PreviewClipAudioGraph
-	} from '$lib/video-editor/audio/preview-audio-graph';
-	import { getAudioEffects } from '$lib/video-editor/audio/audio-effects';
-	import type { AudioEffect } from '$lib/video-editor/audio/audio-effects';
+	} from '#lib/video-editor/audio/preview-audio-graph.ts';
+	import { getAudioEffects } from '#lib/video-editor/audio/audio-effects.ts';
+	import type { AudioEffect } from '#lib/video-editor/audio/audio-effects.ts';
 	import {
 		getAudioPitchRatioFromSemitones,
 		getAudioPitchShiftSemitones
-	} from '$lib/video-editor/audio/audio-pitch';
+	} from '#lib/video-editor/audio/audio-pitch.ts';
 	import {
 		ensureSoundTouchPreviewWorkletLoaded,
 		SOUND_TOUCH_PREVIEW_PROCESSOR_NAME
-	} from '$lib/video-editor/audio/soundtouch-preview-worklet';
-	import { prepareAudioBufferForSoundTouchPreview } from '$lib/video-editor/audio/soundtouch-preview-buffer';
-	import type { ResolvedAudioEqSettings } from '$lib/video-editor/audio/types';
-	import { mediaPool } from '$lib/video-editor/media/pool.svelte';
-	import { isAc3AudioCodec } from '$lib/video-editor/media/ac3-decoder';
+	} from '#lib/video-editor/audio/soundtouch-preview-worklet.ts';
+	import { prepareAudioBufferForSoundTouchPreview } from '#lib/video-editor/audio/soundtouch-preview-buffer.ts';
+	import type { ResolvedAudioEqSettings } from '#lib/video-editor/audio/types.ts';
+	import { mediaPool } from '#lib/video-editor/media/pool.svelte.ts';
+	import { isAc3AudioCodec } from '@openpost/editor-shared/media';
 	import {
 		getShuttleMediaPlaybackRate,
 		isReverseShuttleRate
-	} from '$lib/video-editor/preview/shuttle';
-	import { createReverseShuttleScheduler } from '$lib/video-editor/audio/reverse-shuttle-scheduler';
+	} from '#lib/video-editor/preview/shuttle.ts';
+	import { createReverseShuttleScheduler } from '#lib/video-editor/audio/reverse-shuttle-scheduler.ts';
 	import {
 		attachAudioSourceToMixer,
 		setMixerMaster,
 		setMixerTrackPreviewGain
-	} from '$lib/video-editor/audio/audio-mixer';
-	import { mixerDbToGain } from '$lib/video-editor/audio/mixer-utils';
+	} from '#lib/video-editor/audio/audio-mixer.ts';
+	import { mixerDbToGain } from '#lib/video-editor/audio/mixer-utils.ts';
 	import {
 		mixEntryDuckGainAtTime,
 		type MixEntryDuckWindow
-	} from '$lib/video-editor/audio/audio-ducking';
+	} from '#lib/video-editor/audio/audio-ducking.ts';
 
 	let {
 		item,
@@ -99,7 +102,7 @@
 	let shuttleScheduler: ReturnType<typeof createReverseShuttleScheduler> | null = null;
 	let shuttleGainNode = $state.raw<GainNode | null>(null);
 
-	const resolved = $derived(resolveAnimatedItemAt(item, timelineStore.currentFrame));
+	const resolved = $derived(resolveAnimatedItemAt(item, playhead.frame));
 	const audioCodec = $derived(item.mediaId ? mediaPool.get(item.mediaId)?.audioCodec : undefined);
 	const unsupportedAudio = $derived(
 		item.mediaId ? mediaPool.get(item.mediaId)?.audioCodecSupported === false : false
@@ -113,6 +116,18 @@
 	);
 	const audioEffectsForPreview = $derived(getAudioEffects(item));
 	const noiseReductionSettings = $derived(resolveNoiseReductionSettings(item));
+	// The last measurement keeps preview close while a changed chain is measured again.
+	const previewLoudness = $derived(
+		item.audioLoudness
+			? {
+					gainDb: loudnessNormalizationGainDb(
+						item.audioLoudness.measuredLufs ?? Number.NaN,
+						item.audioLoudness.targetLufs
+					),
+					ceilingDb: item.audioLoudness.ceilingDb
+				}
+			: null
+	);
 	const processingSignature = $derived(
 		JSON.stringify({
 			speed: item.speed ?? 1,
@@ -142,18 +157,18 @@
 	const crossfadeGain = $derived(
 		audioCrossfadeGainAtFrame(
 			resolved,
-			timelineStore.currentFrame,
+			playhead.frame,
 			transitionsStore.list,
 			timelineStore.itemById
 		)
 	);
 	const clipFadeGain = $derived(
-		audioClipFadeGainAtFrame(resolved, timelineStore.currentFrame, timelineStore.fps)
+		audioClipFadeGainAtFrame(resolved, playhead.frame, timelineStore.fps)
 	);
 	const duckGain = $derived.by(() => {
 		if (item.type !== 'video' && item.type !== 'audio') return 1;
 		if (!duckWindows || duckWindows.length === 0) return 1;
-		const timeSeconds = timelineStore.currentFrame / editorSession.fps;
+		const timeSeconds = playhead.frame / editorSession.fps;
 		return mixEntryDuckGainAtTime(
 			timeSeconds,
 			{ itemId: item.id, trackId: item.trackId },
@@ -293,9 +308,7 @@
 					getSourceTimeAtOffset: (offset) =>
 						timelineOffsetToSourceFrame(
 							item,
-							timelineStore.currentFrame -
-								item.from +
-								offset * editorSession.playbackRate * editorSession.fps,
+							playhead.frame - item.from + offset * editorSession.playbackRate * editorSession.fps,
 							editorSession.fps
 						) / (item.sourceFps && item.sourceFps > 0 ? item.sourceFps : editorSession.fps),
 					getTransportRate: () => editorSession.playbackRate,
@@ -368,7 +381,7 @@
 			pitch: number;
 			eqStages: ResolvedAudioEqSettings[];
 			effects: AudioEffect[];
-			noiseReduction: import('$lib/video-editor/audio/audio-noise-reduction').ResolvedAudioNoiseReductionSettings;
+			noiseReduction: import('#lib/video-editor/audio/audio-noise-reduction.ts').ResolvedAudioNoiseReductionSettings;
 		};
 		if (!sourceUrl || !shouldProcess) {
 			processedNode?.port.postMessage({ type: 'set-playing', playing: false });
@@ -384,6 +397,7 @@
 		const graph = createPreviewClipAudioGraph({
 			eqStageCount: Math.max(1, settings.eqStages.length),
 			effects: settings.effects,
+			loudness: untrack(() => previewLoudness),
 			outputNode: null
 		});
 		if (!graph) return;
@@ -443,7 +457,7 @@
 				processedNode = node;
 				processedSampleRate = prepared.sampleRate;
 				seekProcessed(
-					untrack(() => timelineStore.currentFrame),
+					untrack(() => playhead.frame),
 					editorSession.isPlaying
 				);
 				void context.resume().catch(() => undefined);
@@ -473,6 +487,11 @@
 	$effect(() => {
 		void audioEffectsForPreview;
 		if (processedGraph) setPreviewAudioEffects(processedGraph, audioEffectsForPreview);
+	});
+
+	$effect(() => {
+		const loudness = previewLoudness;
+		if (processedGraph) setPreviewClipLoudness(processedGraph, loudness);
 	});
 
 	$effect(() => {
@@ -513,7 +532,7 @@
 			media.currentTime = target;
 		});
 		const sync = () => {
-			const frame = untrack(() => timelineStore.currentFrame);
+			const frame = untrack(() => playhead.frame);
 			const speed = playbackRateAtTimelineOffset(item, frame - item.from, editorSession.fps);
 			const transportRate = editorSession.playbackRate;
 			const combinedRate = getShuttleMediaPlaybackRate(speed, Math.abs(transportRate));

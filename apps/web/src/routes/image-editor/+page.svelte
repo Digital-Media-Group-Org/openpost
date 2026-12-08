@@ -1,4 +1,8 @@
 <script lang="ts">
+	import { toUserMessage } from '#lib/errors.ts';
+	import { queryClient } from '#lib/query/client.ts';
+	import { imageEditorErrorMessage } from '#lib/image-editor/animation-error-message.ts';
+	import { appBranding } from '#lib/app-branding.svelte.ts';
 	import { onMount } from 'svelte';
 	import { createQuery, createInfiniteQuery } from '@tanstack/svelte-query';
 	import {
@@ -8,28 +12,28 @@
 		imageEditorTemplatesQueryOptions
 	} from '@openpost/query-catalog';
 	import { goto } from '$app/navigation';
-	import { resolveAppPath } from '$lib/app-path';
-	import { auth } from '$lib/stores/auth';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import ProjectStorageStatus from '$lib/components/project-storage-status.svelte';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import { auth } from '#lib/stores/auth.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
 	import {
 		createImageEditorDesign,
 		deleteImageEditorDesign,
 		restoreImageEditorDesign,
 		instantiateImageEditorTemplate
-	} from '$lib/image-editor/api';
-	import { migrateGuestImageEditorDesign } from '$lib/image-editor/guest-migration';
-	import { getAuthenticatedMediaURL } from '$lib/media-url';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import DestructiveConfirmDialog from '$lib/components/destructive-confirm-dialog.svelte';
-	import type { DestructiveActionOutcome } from '$lib/destructive-action-outcome';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import PageLoading from '$lib/components/page-loading.svelte';
-	import EditorStart from '$lib/components/editor-start.svelte';
-	import EditorFormatButton from '$lib/components/editor-format-button.svelte';
-	import TemplatePreview from '$lib/image-editor/components/template-preview.svelte';
-	import { imageEditorQueryAPI, type WebImageEditorQueryData } from '$lib/query/image-editor';
+	} from '#lib/image-editor/api.ts';
+	import { migrateGuestImageEditorDesign } from '#lib/image-editor/guest-migration.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import DestructiveConfirmDialog from '#lib/components/destructive-confirm-dialog.svelte';
+	import type { DestructiveActionOutcome } from '#lib/destructive-action-outcome.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import PageLoading from '#lib/components/page-loading.svelte';
+	import EditorStart from '#lib/components/editor-start.svelte';
+	import EmptyState from '#lib/components/empty-state.svelte';
+	import ImageEditorStartSections from '#lib/image-editor/components/image-editor-start-sections.svelte';
+	import ImageEditorDesignCard from '#lib/image-editor/components/image-editor-design-card.svelte';
+	import { imageEditorQueryAPI, type WebImageEditorQueryData } from '#lib/query/image-editor.ts';
 	import {
 		createGuestImageEditorDesign,
 		createGuestImageEditorDesignFromImage,
@@ -37,22 +41,25 @@
 		deleteGuestImageEditorDesign,
 		listGuestImageEditorDesigns,
 		requestGuestImageEditorPersistence,
-		warmGuestImageEditorDesignMedia,
+		warmGuestImageEditorPreviewMedia,
 		type LocalImageEditorDesign
-	} from '$lib/image-editor/local-persistence';
-	import { trackPublicImageEditorEvent } from '$lib/image-editor/public-telemetry';
+	} from '#lib/image-editor/local-persistence.ts';
+	import { trackPublicImageEditorEvent } from '#lib/image-editor/public-telemetry.ts';
+	import { imageEditorPresetName } from '#lib/image-editor/preset-name.ts';
 	import {
 		releaseLocalImageEditorMediaForDesign,
 		releaseUnretainedLocalImageEditorMediaForDesign,
 		retainLocalImageEditorMediaForDesign
-	} from '$lib/image-editor/local-media-url';
-	import type { ImageEditorPreset, ImageEditorTemplate } from '$lib/image-editor/types';
-	import { m } from '$lib/paraglide/messages';
-	import { showToast } from '$lib/toast';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
+	} from '#lib/image-editor/local-media-url.ts';
+	import type { ImageEditorPreset, ImageEditorTemplate } from '#lib/image-editor/types.ts';
+	import { imageEditorTemplateName as templateName } from '#lib/image-editor/template-name.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { showToast } from '#lib/toast.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
 
 	let authState = $derived($auth);
 	let storageChoice = $state<'cloud' | 'local' | null>(null);
+	let trashOpen = $state(false);
 	const workspaceID = $derived(
 		authState.isAuthenticated ? (workspaceCtx.currentWorkspace?.id ?? '') : ''
 	);
@@ -67,16 +74,21 @@
 	const cloudDesigns = $derived(
 		workspaceID ? (cloudDesignsQuery.data?.pages.flatMap((page) => page.designs) ?? []) : []
 	);
-	const trashedDesignsQuery = createInfiniteQuery(() =>
+	const trashedDesignsOptions = $derived(
 		imageEditorDesignCatalogQueryOptions<WebImageEditorQueryData>(
 			imageEditorQueryAPI,
 			workspaceID,
 			{ limit: 24, trashed: true }
 		)
 	);
+	const trashedDesignsQuery = createInfiniteQuery(() => trashedDesignsOptions);
 	const trashedDesigns = $derived(
 		workspaceID ? (trashedDesignsQuery.data?.pages.flatMap((page) => page.designs) ?? []) : []
 	);
+	// A delete prunes every cached list, so the trash list restarts from the server.
+	function reloadTrashedDesigns() {
+		return queryClient.resetQueries({ queryKey: trashedDesignsOptions.queryKey, exact: true });
+	}
 	let restoring = $state('');
 	async function restoreDesign(id: string): Promise<void> {
 		if (restoring || !workspaceID) return;
@@ -89,7 +101,7 @@
 			await Promise.all([cloudDesignsQuery.refetch(), trashedDesignsQuery.refetch()]);
 		} catch (cause) {
 			if (workspaceID === targetWorkspace)
-				error = cause instanceof Error ? cause.message : m.image_editor_public_load_failed();
+				error = imageEditorErrorMessage(cause) ?? m.image_editor_public_load_failed();
 		} finally {
 			restoring = '';
 		}
@@ -102,14 +114,21 @@
 	let error = $state('');
 	let localLoadError = $state('');
 	let recentDesigns = $state.raw<LocalImageEditorDesign[]>([]);
-	let customWidth = $state(1080);
-	let customHeight = $state(1080);
 	let fileInput = $state<HTMLInputElement | null>(null);
 	let pendingDelete = $state<{ id: string; workspaceID: string } | null>(null);
 	let deleteDialogOpen = $state(false);
 	let pageHeading = $state<HTMLHeadingElement | null>(null);
 	let recentHeading = $state<HTMLHeadingElement | null>(null);
 	let deleteReturnFocus = $state<HTMLElement | null>(null);
+	let formatsSection = $state<HTMLElement | null>(null);
+	const noDesigns = $derived(
+		Boolean(workspaceID) &&
+			!localLoading &&
+			!localLoadError &&
+			cloudDesignsQuery.isSuccess &&
+			cloudDesigns.length === 0 &&
+			recentDesigns.length === 0
+	);
 	const configQuery = createQuery(() => imageEditorConfigQueryOptions(imageEditorQueryAPI));
 	const templatesQuery = createQuery(() =>
 		imageEditorPublicTemplatesQueryOptions<WebImageEditorQueryData>(imageEditorQueryAPI)
@@ -132,26 +151,18 @@
 	);
 	let loadError = $derived(
 		(configQuery.isError && !configQuery.data
-			? configQuery.error instanceof Error
-				? configQuery.error.message
-				: m.image_editor_public_load_failed()
+			? toUserMessage(configQuery.error, m.image_editor_public_load_failed())
 			: '') ||
 			(templatesQuery.isError && !templatesQuery.data
-				? templatesQuery.error instanceof Error
-					? templatesQuery.error.message
-					: m.image_editor_public_load_failed()
+				? toUserMessage(templatesQuery.error, m.image_editor_public_load_failed())
 				: '')
 	);
 	let backgroundLoadError = $derived(
 		(configQuery.isError && configQuery.data
-			? configQuery.error instanceof Error
-				? configQuery.error.message
-				: m.image_editor_public_load_failed()
+			? toUserMessage(configQuery.error, m.image_editor_public_load_failed())
 			: '') ||
 			(templatesQuery.isError && templatesQuery.data
-				? templatesQuery.error instanceof Error
-					? templatesQuery.error.message
-					: m.image_editor_public_load_failed()
+				? toUserMessage(templatesQuery.error, m.image_editor_public_load_failed())
 				: '')
 	);
 
@@ -192,7 +203,7 @@
 				heldLocalDesignIDs.add(id);
 			}
 			await Promise.all(
-				localDesigns.map((record) => warmGuestImageEditorDesignMedia(record.document))
+				localDesigns.map((record) => warmGuestImageEditorPreviewMedia(record.document))
 			);
 			if (!localDesignListMounted || sequence !== localDesignLoadSequence) return;
 			recentDesigns = localDesigns;
@@ -201,8 +212,7 @@
 			});
 		} catch (cause) {
 			if (sequence === localDesignLoadSequence)
-				localLoadError =
-					cause instanceof Error ? cause.message : m.image_editor_public_load_failed();
+				localLoadError = imageEditorErrorMessage(cause) ?? m.image_editor_public_load_failed();
 		} finally {
 			if (sequence === localDesignLoadSequence) localLoading = false;
 		}
@@ -219,14 +229,15 @@
 		try {
 			void requestGuestImageEditorPersistence();
 			const targetWorkspace = storageMode === 'cloud' ? workspaceID : '';
+			const defaultTitle = imageEditorPresetName(preset).trim() || m.image_editor_untitled_design();
 			const design = targetWorkspace
 				? await createImageEditorDesign(targetWorkspace, {
 						preset_key: preset.key,
-						title: m.image_editor_untitled_design(),
+						title: defaultTitle,
 						width_px: preset.width_px,
 						height_px: preset.height_px
 					})
-				: await createGuestImageEditorDesign(preset, m.image_editor_untitled_design());
+				: await createGuestImageEditorDesign(preset, defaultTitle);
 			if (targetWorkspace && workspaceID !== targetWorkspace) return;
 			trackPublicImageEditorEvent('image_editor_design_started', {
 				entry: 'preset',
@@ -234,13 +245,13 @@
 			});
 			await goto(resolveAppPath(`/image-editor/${design.id}`));
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.image_editor_create_failed();
+			error = imageEditorErrorMessage(cause) ?? m.image_editor_create_failed();
 		} finally {
 			creating = '';
 		}
 	}
 
-	async function startCustom(): Promise<void> {
+	async function startCustom(customWidth: number, customHeight: number): Promise<void> {
 		if (
 			customWidth < 64 ||
 			customHeight < 64 ||
@@ -278,7 +289,7 @@
 			});
 			await goto(resolveAppPath(`/image-editor/${design.id}`));
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.image_editor_template_use_failed();
+			error = imageEditorErrorMessage(cause) ?? m.image_editor_template_use_failed();
 		} finally {
 			creating = '';
 		}
@@ -300,16 +311,23 @@
 				file.name.replace(/\.[^.]+$/u, '') || m.image_editor_untitled_design()
 			);
 			const design = targetWorkspace
-				? await migrateGuestImageEditorDesign(local.id, targetWorkspace)
+				? await migrateGuestImageEditorDesign(local.id, targetWorkspace, { discardLocal: true })
 				: local;
 			if (targetWorkspace && workspaceID !== targetWorkspace) return;
 			trackPublicImageEditorEvent('image_editor_design_started', { entry: 'image' });
 			await goto(resolveAppPath(`/image-editor/${design.id}`));
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.image_editor_media_open_failed();
+			error = imageEditorErrorMessage(cause) ?? m.image_editor_media_open_failed();
 		} finally {
 			creating = '';
 		}
+	}
+
+	function focusFormats(): void {
+		formatsSection?.scrollIntoView({ block: 'start' });
+		formatsSection?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({
+			preventScroll: true
+		});
 	}
 
 	function requestDelete(design: { id: string }, designWorkspaceID = ''): void {
@@ -323,7 +341,7 @@
 		const target = pendingDelete;
 		if (target.workspaceID) {
 			await deleteImageEditorDesign(target.workspaceID, target.id);
-			if (workspaceID === target.workspaceID) await trashedDesignsQuery.refetch();
+			if (workspaceID === target.workspaceID) await reloadTrashedDesigns();
 		} else {
 			await deleteGuestImageEditorDesign(target.id);
 			recentDesigns = recentDesigns.filter((design) => design.id !== target.id);
@@ -335,96 +353,10 @@
 		);
 		return { ok: true };
 	}
-
-	function presetName(preset: ImageEditorPreset): string {
-		switch (preset.key) {
-			case 'instagram-square':
-				return m.image_editor_preset_instagram_square();
-			case 'instagram-portrait':
-				return m.image_editor_preset_instagram_portrait();
-			case 'story-reel-slide':
-				return m.image_editor_preset_story_slide();
-			case 'linkedin-square':
-				return m.image_editor_preset_linkedin_square();
-			case 'linkedin-landscape':
-				return m.image_editor_preset_linkedin_landscape();
-			case 'x-landscape':
-				return m.image_editor_preset_x_landscape();
-			case 'youtube-thumbnail':
-				return m.image_editor_preset_youtube_thumbnail();
-			default:
-				return preset.name;
-		}
-	}
-
-	function templateName(template: ImageEditorTemplate): string {
-		switch (template.id) {
-			case 'builtin-quick-announcement':
-				return m.image_editor_template_quick_announcement();
-			case 'builtin-quote-card':
-				return m.image_editor_template_quote_card();
-			case 'builtin-how-to-carousel':
-				return m.image_editor_template_how_to_carousel();
-			case 'builtin-bold-announcement':
-				return m.image_editor_template_bold_announcement();
-			case 'builtin-photo-caption':
-				return m.image_editor_template_photo_caption();
-			case 'builtin-quiet-quote':
-				return m.image_editor_template_quiet_quote();
-			case 'builtin-carousel-opener':
-				return m.image_editor_template_carousel_opener();
-			case 'builtin-carousel-step':
-				return m.image_editor_template_numbered_steps();
-			case 'builtin-story-prompt':
-				return m.image_editor_template_story_prompt();
-			case 'builtin-story-photo':
-				return m.image_editor_template_story_photo();
-			case 'builtin-linkedin-insight':
-				return m.image_editor_template_linkedin_insight();
-			case 'builtin-linkedin-launch':
-				return m.image_editor_template_linkedin_launch();
-			case 'builtin-x-update':
-				return m.image_editor_template_x_update();
-			case 'builtin-youtube-focus':
-				return m.image_editor_template_youtube_focus();
-			case 'builtin-youtube-list':
-				return m.image_editor_template_youtube_list();
-			default:
-				return template.name;
-		}
-	}
 </script>
 
-{#snippet templateCard(template: ImageEditorTemplate)}
-	<button
-		type="button"
-		class="min-w-0 overflow-hidden rounded-xl border bg-card text-left transition-colors hover:border-primary/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-60"
-		onclick={() => startTemplate(template)}
-		aria-label={template.built_in
-			? templateName(template)
-			: `${templateName(template)}: ${m.media_create_design()}, ${m.video_editor_saved_cloud()}`}
-		disabled={Boolean(creating)}
-	>
-		<div class="aspect-square overflow-hidden border-b">
-			<TemplatePreview document={template.document} label={templateName(template)} compact />
-		</div>
-		<div class="flex min-h-16 items-center gap-2 p-3">
-			<div class="min-w-0 flex-1">
-				<span class="block text-sm leading-snug font-medium">{templateName(template)}</span>
-				{#if !template.built_in}<span class="mt-1 block text-xs text-muted-foreground"
-						>{m.media_create_design()} · {m.video_editor_saved_cloud()}</span
-					>{/if}
-			</div>
-			{#if creating === template.id}<ProtectedIcon
-					icon="loading"
-					class="size-4 animate-spin"
-				/>{/if}
-		</div>
-	</button>
-{/snippet}
-
 <svelte:head>
-	<title>{m.image_editor_public_meta_title()}</title>
+	<title>{appBranding.title(m.image_editor_public_meta_title())}</title>
 	<meta name="description" content={m.image_editor_public_meta_description()} />
 	<link rel="canonical" href="https://app.openpo.st/image-editor" />
 	<meta property="og:site_name" content="Gestión de RRSS" />
@@ -458,20 +390,32 @@
 </svelte:head>
 
 <div class="image-editor-theme min-h-dvh bg-background text-foreground">
-	<EditorStart
-		kind="image"
-		title={m.editor_start_image_title()}
-		description={m.editor_start_image_description()}
-		bind:heading={pageHeading}
-	>
-		{#snippet utility()}
-			{#if !authState.isAuthenticated}<Button
-					href="/login?redirect=%2Fimage-editor"
+	<EditorStart title={m.editor_start_image_title()} bind:heading={pageHeading}>
+		{#snippet back()}
+			{#if authState.isAuthenticated}<Button
+					href={resolveAppPath('/studio')}
 					variant="ghost"
-					size="sm">{m.landing_sign_in()}</Button
+					size="sm"
+					class="text-foreground"
+				>
+					<ThemeIcon role="chevron-left" class="size-4" />
+					<span class="hidden sm:inline">{m.editor_back_to_studio()}</span>
+					<span class="sr-only sm:hidden">{m.editor_back_to_studio()}</span>
+				</Button>{:else}<Button href="/login?redirect=%2Fimage-editor" variant="ghost" size="sm"
+					>{m.landing_sign_in()}</Button
 				>{/if}
 		{/snippet}
 		{#snippet actions()}
+			{#if workspaceID}<AppSelect
+					value={storageMode}
+					ariaLabel={m.editor_storage_destination()}
+					onValueChange={(value) => (storageChoice = value as 'cloud' | 'local')}
+					options={[
+						{ value: 'cloud', label: m.editor_storage_choice_cloud() },
+						{ value: 'local', label: m.editor_storage_choice_local() }
+					]}
+					class="h-8 w-36 text-xs"
+				/>{/if}
 			<Button
 				onclick={() => blankPreset && startPreset(blankPreset)}
 				disabled={Boolean(creating) || !enabled || !blankPreset}
@@ -480,7 +424,7 @@
 						icon="loading"
 						class="animate-spin motion-reduce:animate-none"
 					/>{:else}<ThemeIcon role="add" />{/if}
-				{m.editor_start_new_project()}
+				{m.media_new_design()}
 			</Button>
 			<Button
 				variant="outline"
@@ -492,32 +436,12 @@
 			<Input
 				bind:ref={fileInput}
 				type="file"
-				accept="image/png,image/jpeg,image/webp"
+				accept="image/png,image/jpeg,image/webp,image/gif"
 				aria-label={m.image_editor_public_open_image()}
 				class="hidden"
 				onchange={() => void openImage()}
 			/>
 		{/snippet}
-
-		<div
-			class="mb-6 flex flex-wrap items-center gap-2"
-			role="group"
-			aria-label={m.editor_storage_destination()}
-		>
-			<span class="text-xs text-muted-foreground">{m.editor_storage_destination()}</span>
-			{#if workspaceID}<Button
-					size="sm"
-					variant={storageMode === 'cloud' ? 'secondary' : 'ghost'}
-					aria-pressed={storageMode === 'cloud'}
-					onclick={() => (storageChoice = 'cloud')}>{m.video_editor_saved_cloud()}</Button
-				>{/if}
-			<Button
-				size="sm"
-				variant={storageMode === 'local' ? 'secondary' : 'ghost'}
-				aria-pressed={storageMode === 'local'}
-				onclick={() => (storageChoice = 'local')}>{m.video_editor_local_only()}</Button
-			>
-		</div>
 
 		{#if error}
 			<InlineNotice tone="error" message={error} class="mt-6 max-w-3xl" />
@@ -542,91 +466,63 @@
 						<Button variant="ghost" onclick={() => void loadLocalDesigns()}
 							>{m.common_retry()}</Button
 						>
-					</div>{:else if localLoading}<p role="status" class="mb-3 text-sm text-muted-foreground">
-						{m.common_loading()}
-					</p>{/if}
-				<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+					</div>{/if}
+				{#if (localLoading || (workspaceID && cloudDesignsQuery.isPending)) && cloudDesigns.length + recentDesigns.length === 0}
+					<PageLoading layout="gallery" items={4} label={m.common_loading()} />
+				{/if}
+				<div class="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3 xl:grid-cols-4">
 					{#each cloudDesigns as design (design.id)}
-						<div class="group relative overflow-hidden rounded-xl border bg-card">
-							<a
-								href={resolveAppPath(`/image-editor/${design.id}`)}
-								class="block focus-visible:outline-2 focus-visible:outline-ring"
-							>
-								<div class="flex aspect-[4/3] items-center justify-center bg-muted">
-									{#if design.cover_preview_media_id}<img
-											src={getAuthenticatedMediaURL(`/media/${design.cover_preview_media_id}`)}
-											alt={design.title}
-											class="size-full object-contain"
-											loading="lazy"
-										/>{:else}<ThemeIcon role="image" class="size-8 text-muted-foreground" />{/if}
-								</div>
-								<div class="border-t px-3 py-2.5">
-									<p class="mb-1 truncate text-sm font-medium">{design.title}</p>
-									<ProjectStorageStatus storage="cloud" />
-								</div>
-							</a>
-							{#if workspaceCtx.currentWorkspace?.can_edit}
-								<Button
-									variant="ghost"
-									size="icon-sm"
-									class="absolute top-2 right-2 bg-background/90"
-									onclick={() => requestDelete(design, workspaceID)}
-									aria-label={m.image_editor_public_delete_design({ title: design.title })}
-								>
-									<ThemeIcon role="delete" />
-								</Button>
-							{/if}
-						</div>
+						<ImageEditorDesignCard
+							href={resolveAppPath(`/image-editor/${design.id}`)}
+							title={design.title}
+							storage="cloud"
+							pageCount={design.page_count}
+							width={design.width_px}
+							height={design.height_px}
+							updatedAt={design.updated_at}
+							previewMediaID={design.cover_preview_media_id}
+							deleteLabel={m.image_editor_public_delete_design({ title: design.title })}
+							ondelete={workspaceCtx.currentWorkspace?.can_edit
+								? () => requestDelete(design, workspaceID)
+								: undefined}
+						/>
 					{/each}
 
 					{#each recentDesigns as design (design.id)}
-						<div class="group relative overflow-hidden rounded-xl border bg-card">
-							<a
-								href={resolveAppPath(`/image-editor/${design.id}`)}
-								class="block focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-							>
-								<div class="aspect-[4/3] bg-neutral-800">
-									<TemplatePreview
-										document={design.document}
-										label={design.document.title}
-										compact
-									/>
-								</div>
-								<div class="flex min-h-16 items-center gap-3 border-t px-3 py-2.5">
-									<div class="min-w-0 flex-1">
-										<p class="truncate text-sm font-medium">{design.document.title}</p>
-										<ProjectStorageStatus storage="local" />
-										<p class="mt-0.5 text-xs text-muted-foreground">
-											{new Date(design.updated_at).toLocaleString()}
-										</p>
-									</div>
-									<ThemeIcon role="arrow-right" class="size-4 text-muted-foreground" />
-								</div>
-							</a>
-							<Button
-								variant="ghost"
-								size="icon-sm"
-								class="absolute top-2 right-2 bg-background/90"
-								onclick={() => requestDelete(design)}
-								aria-label={m.image_editor_public_delete_design({ title: design.document.title })}
-							>
-								<ThemeIcon role="delete" />
-							</Button>
-						</div>
+						<ImageEditorDesignCard
+							href={resolveAppPath(`/image-editor/${design.id}`)}
+							title={design.document.title}
+							storage="local"
+							pageCount={design.document.pages.length}
+							width={design.document.width_px}
+							height={design.document.height_px}
+							updatedAt={design.updated_at}
+							document={design.document}
+							deleteLabel={m.image_editor_public_delete_design({ title: design.document.title })}
+							ondelete={() => requestDelete(design)}
+						/>
 					{/each}
 				</div>
-				{#if workspaceID && cloudDesignsQuery.isPending}<p
-						class="mt-3 text-sm text-muted-foreground"
-						role="status"
-					>
-						{m.common_loading()}
-					</p>{/if}
+
 				{#if workspaceID && cloudDesignsQuery.isError}<div class="mt-3" role="alert">
 						<p class="text-sm text-destructive">{m.image_editor_public_load_failed()}</p>
 						<Button variant="ghost" onclick={() => cloudDesignsQuery.refetch()}
 							>{m.common_retry()}</Button
 						>
 					</div>{/if}
+				{#if noDesigns}
+					<div class="@container">
+						<EmptyState
+							themeIconRole="image"
+							headingLevel={3}
+							title={m.media_no_designs()}
+							actionLabel={enabled && presets.length > 0
+								? m.image_editor_choose_format()
+								: undefined}
+							onAction={focusFormats}
+						/>
+					</div>
+				{/if}
 				{#if cloudDesignsQuery.hasNextPage || recentDesigns.length === localLimit}<Button
 						class="mt-4"
 						variant="outline"
@@ -636,48 +532,6 @@
 							localLimit += 12;
 							void loadLocalDesigns();
 						}}>{m.editors_load_more_designs()}</Button
-					>{/if}
-			</section>
-		{/if}
-		{#if workspaceID}
-			<section class="mt-10 mb-10" aria-labelledby="image-trash-heading">
-				<h2 id="image-trash-heading" class="text-lg font-semibold">{m.media_lifecycle_trash()}</h2>
-				<p class="mt-1 text-sm text-muted-foreground">
-					{m.image_editor_trash_restore_independent()}
-				</p>
-				{#if trashedDesignsQuery.isPending}<p
-						role="status"
-						class="mt-3 text-sm text-muted-foreground"
-					>
-						{m.common_loading()}
-					</p>{/if}
-				{#if trashedDesignsQuery.isError}<InlineNotice
-						tone="error"
-						message={m.image_editor_public_load_failed()}
-					>
-						{#snippet actions()}<Button
-								variant="outline"
-								onclick={() => void trashedDesignsQuery.refetch()}>{m.common_retry()}</Button
-							>{/snippet}
-					</InlineNotice>{/if}
-				<div class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-					{#each trashedDesigns as design (design.id)}
-						<div class="flex min-w-0 items-center gap-3 rounded-xl border bg-card p-3">
-							<p class="min-w-0 flex-1 text-sm font-medium break-words">{design.title}</p>
-							{#if workspaceCtx.currentWorkspace?.can_edit}<Button
-									variant="outline"
-									disabled={Boolean(restoring)}
-									onclick={() => void restoreDesign(design.id)}>{m.image_editor_restore()}</Button
-								>{/if}
-						</div>
-					{/each}
-				</div>
-				{#if trashedDesignsQuery.hasNextPage}<Button
-						class="mt-3"
-						variant="outline"
-						disabled={trashedDesignsQuery.isFetchingNextPage}
-						onclick={() => void trashedDesignsQuery.fetchNextPage()}
-						>{m.editors_load_more_designs()}</Button
 					>{/if}
 			</section>
 		{/if}
@@ -696,9 +550,6 @@
 			<div class="mt-10 max-w-xl rounded-xl border bg-card p-6">
 				<ThemeIcon role="appearance" class="size-7 text-muted-foreground" />
 				<h2 class="mt-4 text-lg font-semibold">{m.image_editor_not_enabled()}</h2>
-				<p class="mt-2 text-sm leading-6 text-muted-foreground">
-					{m.image_editor_not_enabled_body()}
-				</p>
 			</div>
 		{:else}
 			{#if backgroundLoadError}
@@ -710,108 +561,84 @@
 					{/snippet}
 				</InlineNotice>
 			{/if}
-			<section aria-labelledby="formats-heading">
-				<h2 id="formats-heading" class="mb-3 text-base font-semibold">
-					{m.image_editor_choose_format()}
-				</h2>
-				<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-					{#each presets as preset (preset.key)}
-						<EditorFormatButton
-							label={presetName(preset)}
-							width={preset.width_px}
-							height={preset.height_px}
-							disabled={Boolean(creating)}
-							busy={creating === preset.key}
-							onclick={() => void startPreset(preset)}
-						/>
-					{/each}
-				</div>
-			</section>
+			<ImageEditorStartSections
+				bind:formatsSection
+				{presets}
+				{templates}
+				{workspaceTemplates}
+				workspaceTemplatesPending={Boolean(workspaceID) && workspaceTemplatesQuery.isPending}
+				workspaceTemplatesFailed={Boolean(workspaceID) && workspaceTemplatesQuery.isError}
+				onRetryWorkspaceTemplates={() => void workspaceTemplatesQuery.refetch()}
+				{creating}
+				onPreset={(preset) => void startPreset(preset)}
+				onCustom={(width, height) => void startCustom(width, height)}
+				onTemplate={(template) => void startTemplate(template)}
+			/>
 
-			<details class="mt-4 border-b pb-4">
-				<summary class="min-h-11 cursor-pointer py-3 text-sm font-medium"
-					>{m.image_editor_custom_size()}</summary
-				>
-				<section class="pt-3" aria-labelledby="custom-heading">
-					<div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(22rem,32rem)] lg:items-end">
-						<div>
-							<h2 id="custom-heading" class="text-base font-semibold">
-								{m.image_editor_custom_size()}
-							</h2>
-							<p class="mt-1 text-sm text-muted-foreground">{m.image_editor_custom_limits()}</p>
-						</div>
-						<div class="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
-							<label class="grid gap-1 text-xs">
-								<span>{m.image_editor_width()}</span>
-								<Input type="number" min="64" max="4096" bind:value={customWidth} />
-							</label>
-							<label class="grid gap-1 text-xs">
-								<span>{m.image_editor_height()}</span>
-								<Input type="number" min="64" max="4096" bind:value={customHeight} />
-							</label>
-							<Button
-								variant="outline"
-								class="self-end sm:w-auto"
-								onclick={startCustom}
-								disabled={Boolean(creating)}
-							>
-								{m.image_editor_create_custom()}
-							</Button>
-						</div>
-					</div>
-				</section>
-			</details>
-
-			{#if workspaceID && (workspaceTemplates.length > 0 || workspaceTemplatesQuery.isPending || workspaceTemplatesQuery.isError)}
-				<section class="mt-12" aria-labelledby="workspace-templates-heading">
-					<div class="mb-4">
-						<h2 id="workspace-templates-heading" class="text-lg font-semibold">
-							{m.image_editor_workspace_templates()}
-						</h2>
-						<p class="mt-1 text-sm text-muted-foreground">
-							{m.image_editor_workspace_templates_body()}
-						</p>
-					</div>
-					{#if workspaceTemplatesQuery.isError}
-						<InlineNotice tone="error" message={m.image_editor_templates_load_failed()}>
-							{#snippet actions()}<Button
-									size="sm"
-									variant="outline"
-									onclick={() => void workspaceTemplatesQuery.refetch()}>{m.common_retry()}</Button
-								>{/snippet}
-						</InlineNotice>
-					{:else if workspaceTemplatesQuery.isPending && !workspaceTemplatesQuery.data}
-						<p role="status" class="text-sm text-muted-foreground">{m.media_loading_templates()}</p>
-					{/if}
-					{#if workspaceTemplates.length > 0}<div
-							class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4"
-						>
-							{#each workspaceTemplates as template (template.id)}{@render templateCard(
-									template
-								)}{/each}
-						</div>{/if}
-				</section>
+			{#if storageMode === 'local'}
+				<p class="mt-10 text-sm text-muted-foreground">
+					{m.image_editor_public_storage_local()}
+				</p>
 			{/if}
-
-			<section class="mt-12" aria-labelledby="templates-heading">
-				<div class="mb-4">
-					<h2 id="templates-heading" class="text-lg font-semibold">
-						{m.image_editor_starter_templates()}
-					</h2>
-					<p class="mt-1 text-sm text-muted-foreground">
-						{m.image_editor_public_templates_description()}
-					</p>
-				</div>
-				<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-					{#each templates as template (template.id)}
-						{@render templateCard(template)}
-					{/each}
-				</div>
+		{/if}
+		{#if workspaceID}
+			<section class="mt-10 mb-10" aria-label={m.media_lifecycle_trash()}>
+				<Button
+					variant="ghost"
+					size="sm"
+					class="-ms-2"
+					aria-expanded={trashOpen}
+					onclick={() => {
+						trashOpen = !trashOpen;
+						if (trashOpen && workspaceID) void reloadTrashedDesigns();
+					}}
+				>
+					<ThemeIcon
+						role="chevron-right"
+						class="size-4 transition-transform {trashOpen ? 'rotate-90' : ''}"
+					/>
+					{m.media_lifecycle_trash()}
+				</Button>
+				{#if trashOpen}
+					{#if trashedDesigns.length === 0 && trashedDesignsQuery.isSuccess}
+						<p class="mt-1 text-sm text-muted-foreground">{m.image_editor_trash_empty()}</p>
+					{/if}
+					{#if trashedDesignsQuery.isPending}<p
+							role="status"
+							class="mt-3 text-sm text-muted-foreground"
+						>
+							{m.common_loading()}
+						</p>{/if}
+					{#if trashedDesignsQuery.isError}<InlineNotice
+							tone="error"
+							message={m.image_editor_public_load_failed()}
+						>
+							{#snippet actions()}<Button
+									variant="outline"
+									onclick={() => void trashedDesignsQuery.refetch()}>{m.common_retry()}</Button
+								>{/snippet}
+						</InlineNotice>{/if}
+					<div class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+						{#each trashedDesigns as design (design.id)}
+							<div class="flex min-w-0 items-center gap-3 rounded-xl border bg-card p-3">
+								<p class="min-w-0 flex-1 text-sm font-medium break-words">{design.title}</p>
+								{#if workspaceCtx.currentWorkspace?.can_edit}<Button
+										variant="outline"
+										disabled={Boolean(restoring)}
+										onclick={() => void restoreDesign(design.id)}>{m.image_editor_restore()}</Button
+									>{/if}
+							</div>
+						{/each}
+					</div>
+					{#if trashedDesignsQuery.hasNextPage}<Button
+							class="mt-3"
+							variant="outline"
+							disabled={trashedDesignsQuery.isFetchingNextPage}
+							onclick={() => void trashedDesignsQuery.fetchNextPage()}
+							>{m.editors_load_more_designs()}</Button
+						>{/if}
+				{/if}
 			</section>
-
-			<p class="mt-10 max-w-3xl text-sm leading-6 text-muted-foreground">
-				{m.image_editor_public_storage_note()}
-			</p>
 		{/if}
 	</EditorStart>
 </div>

@@ -8,13 +8,13 @@ import { docsPath } from "@openpost/social-images";
 const providerIcons: Record<string, string> = {
   linkedin: docsPath("/assets/logos/linkedin.svg"),
   x: docsPath("/assets/logos/x.svg"),
-  youtube: docsPath("/assets/logos/youtube.svg"),
   tiktok: docsPath("/assets/logos/tiktok.svg"),
   pinterest: docsPath("/assets/logos/pinterest.svg"),
   facebook: docsPath("/assets/logos/facebook.svg"),
   instagram: docsPath("/assets/logos/instagram.svg"),
   threads: docsPath("/assets/logos/threads.svg"),
   bluesky: docsPath("/assets/logos/bluesky.svg"),
+  devnull: docsPath("/assets/logos/devnull.svg"),
   telegram: docsPath("/assets/logos/telegram.svg"),
   mastodon: docsPath("/assets/logos/mastodon.svg"),
   pixelfed: docsPath("/assets/logos/pixelfed.svg"),
@@ -22,7 +22,22 @@ const providerIcons: Record<string, string> = {
   lemmy: docsPath("/assets/logos/lemmy.svg"),
   piefed: docsPath("/assets/logos/piefed.svg"),
   discord: docsPath("/assets/logos/discord.svg"),
+  youtube: docsPath("/assets/logos/youtube.svg"),
 };
+
+/**
+ * Resolve a provider slug the way the clients resolve platform keys: trim,
+ * case-fold, strip any `:instance` suffix, and map legacy aliases
+ * (`twitter` → `x`, `gmb` → `googlebusiness`). Mirrors `getPlatformKey`
+ * (`apps/web/src/lib/utils.ts`) and `platformKey`
+ * (`apps/mobile/src/lib/format.ts`); keep the three in sync.
+ */
+function providerIconKey(name: string): string {
+  const key = name.trim().toLowerCase().split(":")[0];
+  if (key === "twitter") return "x";
+  if (key === "gmb") return "googlebusiness";
+  return key;
+}
 
 const serviceIcons: Record<string, string> = {
   casaos: docsPath("/assets/logos/casaos.svg"),
@@ -32,6 +47,7 @@ const serviceIcons: Record<string, string> = {
   dokploy: docsPath("/assets/logos/dokploy.svg"),
   nixos: docsPath("/assets/logos/nixos.svg"),
   portainer: docsPath("/assets/logos/portainer.svg"),
+  umbrelos: docsPath("/assets/logos/umbrelos.png"),
   zimaos: docsPath("/assets/logos/zimaos.png"),
 };
 
@@ -76,6 +92,7 @@ export function documentationIcon(name: string | undefined) {
         alt=""
         width={16}
         height={16}
+        loading="lazy"
         className={
           monochromeClients.has(name)
             ? "docs-client-icon docs-client-monochrome"
@@ -83,13 +100,27 @@ export function documentationIcon(name: string | undefined) {
         }
       />
     );
-  if (name && providerIcons[name])
+  if (name && providerIcons[providerIconKey(name)])
     return (
-      <img src={providerIcons[name]} alt="" width={16} height={16} className="docs-provider-icon" />
+      <img
+        src={providerIcons[providerIconKey(name)]}
+        alt=""
+        width={16}
+        height={16}
+        loading="lazy"
+        className="docs-provider-icon"
+      />
     );
   if (name && serviceIcons[name])
     return (
-      <img src={serviceIcons[name]} alt="" width={16} height={16} className="docs-service-icon" />
+      <img
+        src={serviceIcons[name]}
+        alt=""
+        width={16}
+        height={16}
+        loading="lazy"
+        className="docs-service-icon"
+      />
     );
   if (name && name in icons) return createElement(icons[name as keyof typeof icons]);
 }

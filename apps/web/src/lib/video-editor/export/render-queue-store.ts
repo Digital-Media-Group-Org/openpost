@@ -8,6 +8,8 @@ import type {
 } from '../project/types';
 import type { AudioEqSettings } from '../audio/types';
 import type { RenderExportProgress } from '../media/render-export';
+import type { InstantPlan } from './instant-plan';
+import type { ExportPathReport } from '../media/persist-rendered-export';
 
 export type RenderQueueJobStatus = 'queued' | 'rendering' | 'completed' | 'failed' | 'cancelled';
 
@@ -51,6 +53,16 @@ export interface RenderQueueJob {
 	totalFrames?: number;
 	settings: RenderQueueSettings;
 	snapshot: RenderQueueSnapshot;
+	/** The preflight plan for this job's range; jobs without one are planned when they run. */
+	plan?: InstantPlan;
+	/** Which export path ran, recorded when the job completes. */
+	result?: ExportPathReport;
+	/** `post` uploads the finished file to Workspace Media for use in a post. */
+	destination?: 'project' | 'post';
+	/** Workspace that receives a `post` export. */
+	workspaceId?: string;
+	/** Workspace Media id of an uploaded export. */
+	mediaId?: string;
 	savedPath?: string | null;
 	outputLabel?: string;
 	fileSize?: number;
@@ -81,7 +93,13 @@ export interface RenderQueueStore extends Writable<RenderQueueState> {
 	updateProgress(id: string, progress: RenderExportProgress): void;
 	markCompleted(
 		id: string,
-		output: { savedPath: string | null; outputLabel: string; fileSize: number }
+		output: {
+			savedPath: string | null;
+			outputLabel: string;
+			fileSize: number;
+			result?: ExportPathReport;
+			mediaId?: string;
+		}
 	): void;
 	markFailed(id: string, error: string): void;
 	markCancelled(id: string): void;
@@ -94,11 +112,18 @@ function updateJob(
 	id: string,
 	update: (job: RenderQueueJob) => RenderQueueJob
 ): RenderQueueState {
-	return { ...state, jobs: state.jobs.map((job) => (job.id === id ? update(job) : job)) };
+	return {
+		...state,
+		jobs: state.jobs.map((job) => (job.id === id ? update(job) : job))
+	};
 }
 
 export function createRenderQueueStore(): RenderQueueStore {
-	const store = writable<RenderQueueState>({ jobs: [], isPaused: false, activeJobId: null });
+	const store = writable<RenderQueueState>({
+		jobs: [],
+		isPaused: false,
+		activeJobId: null
+	});
 	return {
 		...store,
 		enqueue(jobs) {
@@ -153,6 +178,8 @@ export function createRenderQueueStore(): RenderQueueStore {
 								savedPath: undefined,
 								outputLabel: undefined,
 								fileSize: undefined,
+								mediaId: undefined,
+								result: undefined,
 								startedAt: undefined,
 								finishedAt: undefined
 							}
@@ -236,7 +263,7 @@ export function createRenderQueueStore(): RenderQueueStore {
 				}))
 			);
 		},
-		markCompleted(id, output: { savedPath: string | null; outputLabel: string; fileSize: number }) {
+		markCompleted(id, output) {
 			store.update((state) => ({
 				...updateJob(state, id, (job) => ({
 					...job,

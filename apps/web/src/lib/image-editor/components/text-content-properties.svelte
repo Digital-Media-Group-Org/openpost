@@ -1,17 +1,21 @@
 <script lang="ts">
-	import ColorPicker from '$lib/components/color-picker.svelte';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import ImageEditorFontPicker from '$lib/components/editor-font-picker.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Textarea } from '$lib/components/ui/textarea';
-	import { m } from '$lib/paraglide/messages';
+	import ColorPicker from '#lib/components/color-picker.svelte';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import ImageEditorFontPicker from '#lib/components/editor-font-picker.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import IconTooltip from './icon-tooltip.svelte';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Textarea } from '#lib/components/ui/textarea/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import type { Snippet } from 'svelte';
 	import { hasRegisteredImageEditorTextFont } from '../fonts';
 	import { useImageEditor } from '../editor.svelte';
 	import { textGraphemeOffset, textRunStyleAt, type ImageEditorTextEdit } from '../text-runs';
+	import { ProtectedIcon, type ProtectedIconRole } from '#lib/themes/icons/index.ts';
 
 	const editor = useImageEditor();
 	const textScopeID = $props.id();
+	let { children }: { children?: Snippet } = $props();
 	let layer = $derived(editor.selectedLayers[0] ?? null);
 	let layerLocked = $derived(layer ? editor.isLayerLocked(layer.id) : false);
 	let textRange = $derived(
@@ -199,7 +203,7 @@
 					count: textRange.end - textRange.start
 				})}
 			</p>
-			<p id={textScopeID} class="text-xs text-muted-foreground">
+			<p id={textScopeID} class="sr-only">
 				{m.image_editor_text_range_scope()}
 			</p>
 		{/if}
@@ -229,7 +233,10 @@
 					type="number"
 					aria-describedby={textRange ? textScopeID : undefined}
 					min="1"
-					value={layer.text.font_size}
+					step="0.1"
+					value={layer.text.font_size === undefined
+						? undefined
+						: Math.round(layer.text.font_size * 10) / 10}
 					disabled={!editor.canEdit || layerLocked}
 					oninput={(event) =>
 						editor.updateLayer(
@@ -269,23 +276,37 @@
 				onCommit={(value) => editor.rememberColor(value)}
 			/>
 		</label>
-		<div class="grid grid-cols-3 gap-1">
-			{#each ['left', 'center', 'right'] as alignment (alignment)}
-				<Button
-					variant={layer.text.align === alignment ? 'secondary' : 'outline'}
-					size="sm"
-					aria-pressed={layer.text.align === alignment}
-					disabled={!editor.canEdit || layerLocked}
-					onclick={() =>
-						editor.updateLayer(layer.id, {
-							text: {
-								...layer.text!,
-								align: alignment as 'left' | 'center' | 'right'
-							}
-						})}>{alignmentLabel(alignment)}</Button
-				>
+		<div
+			class="inline-flex w-fit items-center rounded-md border bg-background p-0.5"
+			role="group"
+			aria-label={m.image_editor_text_alignment()}
+		>
+			{#each [['left', 'editor-align-left'], ['center', 'editor-align-center-horizontal'], ['right', 'editor-align-right']] as [alignment, icon] (alignment)}
+				<IconTooltip label={alignmentLabel(alignment)}>
+					{#snippet trigger(props)}
+						<Button
+							{...props}
+							variant={layer.text?.align === alignment ? 'secondary' : 'ghost'}
+							size="icon-xs"
+							class="size-6 rounded-sm"
+							aria-pressed={layer.text?.align === alignment}
+							aria-label={alignmentLabel(alignment)}
+							disabled={!editor.canEdit || layerLocked}
+							onclick={() =>
+								editor.updateLayer(layer.id, {
+									text: {
+										...layer.text!,
+										align: alignment as 'left' | 'center' | 'right'
+									}
+								})}
+						>
+							<ProtectedIcon icon={icon as ProtectedIconRole} class="size-3.5" />
+						</Button>
+					{/snippet}
+				</IconTooltip>
 			{/each}
 		</div>
+		{@render children?.()}
 		{#if applicationFeedback}
 			<p class="rounded-md border bg-muted/40 px-2.5 py-2 text-xs" role="status">
 				{applicationFeedback}

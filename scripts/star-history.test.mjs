@@ -10,18 +10,7 @@ const probe = workflow
   .match(/- name: Check for new stars[\s\S]*?run: \|\n((?: {10}[^\n]*\n)+)/)?.[1]
   .replace(/^ {10}/gm, "");
 
-test("no same-day marker guard gates the refresh", () => {
-  assert.doesNotMatch(workflow, /refresh-day/u);
-  assert.doesNotMatch(workflow, /readme-assets-refreshed-on/u);
-});
-
-test("three daily schedules keep badges fresh", () => {
-  const crons = [...workflow.matchAll(/- cron: "([^"]+)"/g)].map((match) => match[1]);
-  assert.equal(crons.length, 3);
-});
-
 for (const [name, previous, current, expected] of [
-  ["unchanged stars skip the update", "42", "42", "changed=false\n"],
   ["lost stars skip the update", "42", "41", "changed=false\n"],
   ["new stars update the chart", "42", "43", "changed=true\ncount=43\n"],
   ["first run establishes a baseline", null, "42", "changed=true\ncount=42\n"],

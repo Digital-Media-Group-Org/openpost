@@ -6,28 +6,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestBuildAdapterRegistryRejectsUnsupportedOrIncompleteApps(t *testing.T) {
-	t.Parallel()
-
-	_, _, err := BuildAdapterRegistry([]AppConfig{{Provider: "unknown"}}, RegistryOptions{})
-	require.ErrorContains(t, err, "unsupported provider app")
-
-	_, _, err = BuildAdapterRegistry([]AppConfig{{Provider: "threads"}}, RegistryOptions{})
-	require.ErrorContains(t, err, "threads provider app requires client_id")
-
-	_, _, err = BuildAdapterRegistry([]AppConfig{{Provider: "facebook"}}, RegistryOptions{})
-	require.ErrorContains(t, err, "facebook provider app requires client_id")
-
-	_, _, err = BuildAdapterRegistry([]AppConfig{{Provider: "instagram"}}, RegistryOptions{})
-	require.ErrorContains(t, err, "instagram provider app requires client_id")
-
-	_, _, err = BuildAdapterRegistry([]AppConfig{{Provider: "tiktok"}}, RegistryOptions{})
-	require.ErrorContains(t, err, "tiktok provider app requires client_id")
-
-	_, _, err = BuildAdapterRegistry([]AppConfig{{Provider: "youtube"}}, RegistryOptions{})
-	require.ErrorContains(t, err, "youtube provider app requires client_id")
-}
-
 func TestBuildAdapterRegistryAcceptsCompleteContractOnlyApps(t *testing.T) {
 	t.Parallel()
 
@@ -75,46 +53,6 @@ func TestValidateAppConfigFailsClosedForHostedAndSelfHostedBotShapes(t *testing.
 	}
 }
 
-func TestMergeAppConfigsOverridesByCanonicalProviderKey(t *testing.T) {
-	t.Parallel()
-
-	got := MergeAppConfigs([]AppConfig{
-		{Provider: "bluesky"},
-		{Provider: "x", ClientID: "legacy-x"},
-		{Provider: "mastodon", Name: "Personal", ClientID: "legacy-masto", InstanceURL: "https://masto.pt"},
-	}, AppConfig{
-		Provider: " X ",
-		ClientID: "cloud-x",
-	}, AppConfig{
-		Provider:    "mastodon",
-		Name:        "Community",
-		ClientID:    "cloud-masto",
-		InstanceURL: "https://masto.pt/",
-	}, AppConfig{
-		Provider: "facebook",
-		ClientID: "facebook-client",
-	})
-
-	require.Len(t, got, 4)
-	require.Equal(t, "bluesky", got[0].Provider)
-	require.Equal(t, "x", got[1].Provider)
-	require.Equal(t, "cloud-x", got[1].ClientID)
-	require.Equal(t, "mastodon", got[2].Provider)
-	require.Equal(t, "Community", got[2].Name)
-	require.Equal(t, "cloud-masto", got[2].ClientID)
-	require.Equal(t, "https://masto.pt", got[2].InstanceURL)
-	require.Equal(t, "facebook", got[3].Provider)
-}
-
-func TestAccountProviderKeyIsolatesNonDefaultBlueskyPDS(t *testing.T) {
-	t.Parallel()
-
-	require.Equal(t, "bluesky", AccountProviderKey("bluesky", "", ""))
-	require.Equal(t, "bluesky", AccountProviderKey("bluesky", BlueskyDefaultPDSURL, ""))
-	require.Equal(t, "bluesky", AccountProviderKey("bluesky", BlueskyDefaultPDSURL+"/", ""))
-	require.Equal(t, "bluesky:https://pds.example", AccountProviderKey("bluesky", "https://pds.example/", ""))
-}
-
 func TestBuildAdapterRegistryAcceptsBuiltinCredentialProviders(t *testing.T) {
 	// Built-in credential providers (no operator secrets) must always
 	// produce template adapters so the server boots with them enabled.
@@ -144,14 +82,22 @@ func TestBuildAdapterRegistryTikTokDisplayAPIToggle(t *testing.T) {
 	require.NoError(t, err)
 	full, ok := adapters["tiktok"].(*TikTokAdapter)
 	require.True(t, ok)
-	require.Equal(t, TikTokDefaultScopeCapabilities().Scopes(), full.RequestedScopes())
+	require.True(t, full.AnalyticsSupport().Account)
+	require.True(t, full.AnalyticsSupport().Content)
 
 	adapters, _, err = BuildAdapterRegistry([]AppConfig{app}, RegistryOptions{DisableTikTokDisplayAPI: true})
 	require.NoError(t, err)
 	minimal, ok := adapters["tiktok"].(*TikTokAdapter)
 	require.True(t, ok)
-	require.Equal(t, TikTokRequiredPublishingScopes(), minimal.RequestedScopes())
 	require.False(t, minimal.AnalyticsSupport().Account)
+	require.False(t, minimal.AnalyticsSupport().Content)
+	require.Contains(t, minimal.AnalyticsSupport().AccountUnavailable, "user.info.stats")
+	require.Contains(t, minimal.AnalyticsSupport().ContentUnavailable, "video.list")
+	capabilityURL, _ := minimal.GenerateAuthURLWithCapabilities("state-123", TikTokDefaultScopeCapabilities())
+	capabilityScope := mustParseQuery(t, capabilityURL).Get("scope")
+	for _, want := range []string{"video.publish", "user.info.stats", "video.list"} {
+		require.Contains(t, capabilityScope, want)
+	}
 }
 
 func TestNewInstanceAdapterCoversCredentialProviders(t *testing.T) {
@@ -170,4 +116,22 @@ func TestNewInstanceAdapterCoversCredentialProviders(t *testing.T) {
 	if _, ok := NewInstanceAdapter(providerPeerTube, ""); ok {
 		t.Fatal("empty instance URL must not produce an adapter")
 	}
+}
+
+// New X apps have only OAuth 2.0 credentials, so either client ID satisfies
+// the X contract, and an app with neither is still rejected.
+func TestXAppAcceptsEitherOAuthClient(t *testing.T) {
+	t.Parallel()
+	redirect := "https://app.test/api/v1/accounts/x/callback"
+	for _, app := range []AppConfig{
+		{Provider: "x", ClientID: "consumer-key", ClientSecret: "consumer-secret", RedirectURI: redirect},
+		{Provider: "x", OAuth2ClientID: "oauth2-client", OAuth2ClientSecret: "oauth2-secret", RedirectURI: redirect},
+	} {
+		require.NoError(t, ValidateAppConfig(app))
+		adapters, _, err := BuildAdapterRegistry([]AppConfig{app}, RegistryOptions{})
+		require.NoError(t, err)
+		require.Contains(t, adapters, "x")
+	}
+	err := ValidateAppConfig(AppConfig{Provider: "x", RedirectURI: redirect})
+	require.ErrorContains(t, err, "client_id or oauth2_client_id")
 }

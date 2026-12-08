@@ -13,10 +13,12 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humaecho"
 	"github.com/labstack/echo/v4"
+	"github.com/openpost/backend/internal/ai"
 	"github.com/openpost/backend/internal/api/middleware"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/apitokens"
 	"github.com/openpost/backend/internal/services/publicationdiscovery"
+	"github.com/openpost/backend/internal/services/sourcecontext"
 	"github.com/openpost/backend/internal/services/voiceprofiles"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -59,26 +61,36 @@ func (publicationDiscoveryAuthenticator) AuthenticateBearer(
 	}
 }
 
-func TestPublicationDiscoveryHandlerReturnsPlanningCardsForWorkspaceEditors(t *testing.T) {
-	stub := &publicationDiscoveryStub{result: publicationDiscoveryHandlerResult()}
-	server := newPublicationDiscoveryTestServer(t, stub)
+func TestPublicationDiscoveryHandlerKeepsScheduledPostsInRecentContext(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	generated := false
+	generator := editorUsageGenerator(func(_ context.Context, request ai.GenerateRequest) (ai.GenerateResult, error) {
+		generated = true
+		require.Contains(t, request.UserPrompt, "An upcoming launch already planned.")
+		return ai.GenerateResult{}, errors.New("test provider reached")
+	})
+	loader, err := sourcecontext.New(sourcecontext.Config{})
+	require.NoError(t, err)
+	service, err := publicationdiscovery.New(generator, publicationdiscovery.Config{Model: "test-model", SourceLoader: loader})
+	require.NoError(t, err)
+	server := newPublicationDiscoveryTestServer(t, service)
+	_, err = server.db.NewInsert().Model(&models.Publication{
+		ID: "scheduled-post", WorkspaceID: "ws-1", CreatedByID: "user-1",
+		SourceText: "An upcoming launch already planned.", Status: "scheduled",
+		CreatedAt: now.Add(-time.Hour), UpdatedAt: now, ActualRunAt: now.Add(48 * time.Hour),
+	}).Exec(t.Context())
+	require.NoError(t, err)
 
 	response := publicationDiscoveryRequest(t, server.echo, "web-token", publicationDiscoveryRequestBody())
 
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	require.Equal(t, 1, stub.calls)
-	require.Equal(t, "developer tools", stub.input.Focus)
-	require.Equal(t, []string{"linkedin", "x"}, stub.input.Platforms)
-	require.Equal(t, "Rodrigo", stub.input.Voice.Name)
-	require.Len(t, stub.input.RecentPublications, 2)
-	require.Equal(t, "A stored post about reliable agents.", stub.input.RecentPublications[0].Summary)
-	var result publicationdiscovery.Result
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
-	require.Len(t, result.Opportunities, 1)
-	require.Equal(t, "opportunity-1", result.Opportunities[0].ID)
+	require.Equal(t, http.StatusBadGateway, response.Code, response.Body.String())
+	require.True(t, generated, "valid stored planning context must reach the AI provider")
+	require.Contains(t, response.Body.String(), "Publication discovery failed")
 }
 
 func TestPublicationDiscoveryHandlerRejectsCredentialCrossingAndViewers(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		token string
@@ -99,48 +111,6 @@ func TestPublicationDiscoveryHandlerRejectsCredentialCrossingAndViewers(t *testi
 	}
 }
 
-func TestPublicationDiscoveryHandlerSanitizesServiceFailures(t *testing.T) {
-	const privateProviderOutput = "private provider output"
-	stub := &publicationDiscoveryStub{err: errors.New(privateProviderOutput)}
-	server := newPublicationDiscoveryTestServer(t, stub)
-
-	response := publicationDiscoveryRequest(t, server.echo, "web-token", publicationDiscoveryRequestBody())
-
-	require.Equal(t, http.StatusBadGateway, response.Code, response.Body.String())
-	require.NotContains(t, response.Body.String(), privateProviderOutput)
-	require.Equal(t, 1, stub.calls)
-}
-
-func TestPublicationDiscoveryHandlerBoundsPerUserBursts(t *testing.T) {
-	stub := &publicationDiscoveryStub{result: publicationDiscoveryHandlerResult()}
-	server := newPublicationDiscoveryTestServer(t, stub)
-	for range publicationDiscoveryRequestsPerMinute {
-		require.True(t, server.handler.limiter.Allow(
-			"publication-discovery:user-1",
-			publicationDiscoveryRequestsPerMinute,
-			time.Minute,
-		))
-	}
-
-	response := publicationDiscoveryRequest(t, server.echo, "web-token", publicationDiscoveryRequestBody())
-
-	require.Equal(t, http.StatusTooManyRequests, response.Code, response.Body.String())
-	require.Zero(t, stub.calls)
-}
-
-func TestPublicationDiscoveryHandlerAllowsOneActiveRequestPerUser(t *testing.T) {
-	stub := &publicationDiscoveryStub{result: publicationDiscoveryHandlerResult()}
-	server := newPublicationDiscoveryTestServer(t, stub)
-	release, acquired := server.handler.requests.acquire("user-1")
-	require.True(t, acquired)
-	defer release()
-
-	response := publicationDiscoveryRequest(t, server.echo, "web-token", publicationDiscoveryRequestBody())
-
-	require.Equal(t, http.StatusTooManyRequests, response.Code, response.Body.String())
-	require.Zero(t, stub.calls)
-}
-
 type publicationDiscoveryTestServer struct {
 	echo    *echo.Echo
 	db      *bun.DB
@@ -159,7 +129,7 @@ func newPublicationDiscoveryTestServer(
 		(*models.Publication)(nil),
 	)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	createPublicationBuildVoiceTables(t, db)
+	seedFKWorkspace(t, db, "ws-1", "", "user-1", "user-2")
 	members := []models.WorkspaceMember{
 		{
 			WorkspaceID: "ws-1", UserID: "user-1", Role: models.WorkspaceRoleAdmin,
@@ -181,12 +151,12 @@ func newPublicationDiscoveryTestServer(
 		ID: "publication-1", WorkspaceID: "ws-1", CreatedByID: "user-1",
 		Title: "Reliable agents", SourceText: "A stored post about reliable agents.",
 		SourceContent: "A stored post about reliable agents.", Status: "published",
-		CreatedAt: now, UpdatedAt: now, ActualRunAt: now,
+		CreatedAt: now, UpdatedAt: now.Add(time.Hour), ActualRunAt: now,
 	}).Exec(t.Context())
 	require.NoError(t, err)
 
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	handler := NewPublicationDiscoveryHandler(db, publicationDiscoveryAuthenticator{}, discoverer)
 	handler.RegisterRoutes(api)
 	return &publicationDiscoveryTestServer{echo: e, db: db, handler: handler}

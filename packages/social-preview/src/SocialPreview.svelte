@@ -13,7 +13,9 @@
   import TelegramPreview from "./TelegramPreview.svelte";
   import YouTubePreview from "./YouTubePreview.svelte";
 
+  import PreviewMediaView from "./PreviewMedia.svelte";
   import { providePreviewEditing, type PreviewEditing } from "./editing";
+  import { providePreviewVideoLabels, type PreviewVideoLabels } from "./video-playback.svelte";
 
   interface Props {
     model: PreviewModel;
@@ -21,6 +23,8 @@
     class?: string;
     compact?: boolean;
     scheme?: "light" | "dark" | "system";
+    /** Localized labels for the video play control; English by default. */
+    videoLabels?: PreviewVideoLabels;
   }
 
   let {
@@ -29,8 +33,10 @@
     class: className = "",
     compact = false,
     scheme = "system",
+    videoLabels,
   }: Props = $props();
   providePreviewEditing(() => editor);
+  providePreviewVideoLabels(() => videoLabels);
   const platformName = $derived(platformNames[model.platform]);
   const previewLabel = $derived(`${platformName} ${model.format} preview`);
 </script>
@@ -52,8 +58,9 @@
     {#if editor}
       <div class="fallback-editor">
         <p role="status">We cannot show a preview for this account yet.</p>
-        {#each model.segments as segment (segment.id)}
+        {#each model.segments as segment, index (segment.id)}
           {@render editor.text(segment)}
+          <PreviewMediaView media={segment.media ?? (index === 0 ? model.media : [])} {segment} />
         {/each}
       </div>
     {:else}
@@ -102,6 +109,8 @@
     <CommunityPreview {model} platform="piefed" {compact} />
   {:else if model.platform === "bluesky"}
     <MicroPreview {model} platform="bluesky" {compact} />
+  {:else if model.platform === "devnull"}
+    <MicroPreview {model} platform="devnull" {compact} />
   {:else if model.platform === "threads"}
     <MicroPreview {model} platform="threads" {compact} />
   {:else if model.platform === "linkedin"}
@@ -149,6 +158,66 @@
   .social-preview :global(button:focus-visible) {
     outline: 2px solid light-dark(#0068b5, #8acbff);
     outline-offset: 3px;
+  }
+
+  /* Linked entities in post text, coloured as each network renders them. The
+     inline editor's decorations share these classes. Light colours are
+     darkened where the brand colour falls below 4.5:1 on its background. */
+  .social-preview :global(.rt-entity) {
+    color: var(--native-link, light-dark(#0d78c0, #1d9bf0));
+    overflow-wrap: anywhere;
+    text-decoration: none;
+  }
+  .social-preview :global(a.rt-entity:hover) {
+    text-decoration: underline;
+  }
+  .social-preview :global(a.rt-entity:focus-visible) {
+    outline: 2px solid currentColor;
+    outline-offset: 1px;
+    border-radius: 2px;
+  }
+  .social-preview[data-platform="x"] :global(.rt-entity),
+  .social-preview[data-platform="devnull"] :global(.rt-entity) {
+    color: light-dark(#0d78c0, #1d9bf0);
+  }
+  .social-preview[data-platform="mastodon"] :global(.rt-entity) {
+    color: light-dark(#563acc, #8c8dff);
+  }
+  .social-preview[data-platform="pixelfed"] :global(.rt-entity) {
+    color: light-dark(#2177bf, #6cb2eb);
+  }
+  .social-preview[data-platform="bluesky"] :global(.rt-entity) {
+    color: light-dark(#0171e9, #208bfe);
+  }
+  .social-preview[data-platform="linkedin"] :global(.rt-entity) {
+    color: light-dark(#0a66c2, #71b7fb);
+    font-weight: 600;
+  }
+  .social-preview[data-platform="threads"] :global(.rt-entity) {
+    color: light-dark(#0078c6, #4cb5f9);
+  }
+  .social-preview[data-platform="instagram"] :global(.rt-entity) {
+    color: light-dark(#00376b, #e0f1ff);
+  }
+  .social-preview[data-platform="facebook"] :global(.rt-entity) {
+    color: light-dark(#0064d1, #4599ff);
+  }
+  .social-preview[data-platform="youtube"] :global(.rt-entity) {
+    color: light-dark(#065fd4, #3ea6ff);
+  }
+  .social-preview[data-platform="tiktok"] :global(.rt-entity) {
+    color: inherit;
+    font-weight: 700;
+  }
+  .social-preview[data-platform="telegram"] :global(.rt-entity) {
+    color: light-dark(#147ab6, #6ab3f3);
+  }
+  .social-preview[data-platform="reddit"] :global(.rt-entity) {
+    color: light-dark(#0045ac, #648efc);
+    text-decoration: underline;
+  }
+  .social-preview[data-platform="peertube"] :global(.rt-entity) {
+    color: light-dark(#bf530a, #f2690d);
   }
 
   .photo-thread {

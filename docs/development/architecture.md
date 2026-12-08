@@ -15,7 +15,7 @@ This page is for contributors changing OpenPost's system boundaries.
 - Go
 - Echo
 - Huma
-- SQLite by default, Postgres for cloud deployments
+- PostgreSQL
 - Bun ORM
 
 HTTP routes are defined with Huma whenever they are part of the typed product API. Echo remains the transport adapter and owns the small number of routes that are not JSON API operations, such as multipart uploads, public media/avatar serving, OAuth/MCP protocol endpoints, and the embedded SPA.
@@ -48,7 +48,7 @@ persistence, provider calls and jobs. The deployed app does not need a Node.js
 server.
 
 The [root layout](../../apps/web/src/routes/+layout.ts) disables server rendering
-and enables prerendering. The [static adapter](../../apps/web/svelte.config.js)
+and enables prerendering. The [static adapter](../../apps/web/vite.config.ts)
 writes pages and assets to `apps/web/build`, with `index.html` as its fallback.
 The frontend build also generates `app-routes.json` from the app's route tree.
 

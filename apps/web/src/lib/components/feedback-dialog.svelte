@@ -1,22 +1,27 @@
 <script lang="ts">
-	import { readQueryErrorMessage } from '$lib/query/error-message';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { readQueryErrorMessage } from '#lib/query/error-message.ts';
 	import { tick } from 'svelte';
 	import { page } from '$app/state';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import { Button } from '$lib/components/ui/button';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Textarea } from '$lib/components/ui/textarea';
-	import * as RadioGroup from '$lib/components/ui/radio-group';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import { client } from '$lib/api/client';
-	import type { components } from '$lib/api/types';
-	import { feedbackDiagnostics, type FeedbackDiagnosticsSnapshot } from '$lib/feedback-diagnostics';
-	import { ui } from '$lib/stores/ui.svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Textarea } from '#lib/components/ui/textarea/index.ts';
+	import * as RadioGroup from '#lib/components/ui/radio-group/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import { client } from '#lib/api/client.ts';
+	import type { components } from '#lib/api/types.js';
+	import {
+		feedbackDiagnostics,
+		type FeedbackDiagnosticsSnapshot
+	} from '#lib/feedback-diagnostics.ts';
+	import { ui } from '#lib/stores/ui.svelte.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
 	import { createQuery } from '@tanstack/svelte-query';
 	import { feedbackConfigQueryOptions } from '@openpost/query-catalog';
-	import { feedbackQueryAPI } from '$lib/query/feedback';
+	import { feedbackQueryAPI } from '#lib/query/feedback.ts';
+	import Disclosure from '#lib/components/disclosure.svelte';
 
 	type FeedbackCategory = 'bug' | 'idea' | 'question';
 
@@ -213,7 +218,6 @@
 		<Dialog.Header>
 			<Dialog.Title>{m.feedback_title()}</Dialog.Title>
 			<Dialog.Description>{m.feedback_description()}</Dialog.Description>
-			<p class="text-sm leading-6 text-muted-foreground">{m.feedback_response_promise()}</p>
 		</Dialog.Header>
 		{#if config && feedbackConfigQuery.isError}
 			<InlineNotice
@@ -235,7 +239,7 @@
 
 		{#if loading && !config}
 			<div class="flex min-h-40 items-center justify-center text-sm text-muted-foreground">
-				<ProtectedIcon icon="loading" class="mr-2 size-4 animate-spin" />
+				<ProtectedIcon icon="loading" class="me-2 size-4 animate-spin motion-reduce:animate-none" />
 				{m.feedback_loading()}
 			</div>
 		{:else if !config}
@@ -260,7 +264,7 @@
 				{#if config.support_url}
 					<Button href={config.support_url} target="_blank" rel="noreferrer">
 						{m.feedback_open_support()}
-						<ThemeIcon role="external-link" class="ml-2 size-4" />
+						<ThemeIcon role="external-link" class="ms-2 size-4" />
 					</Button>
 				{/if}
 			</div>
@@ -346,7 +350,10 @@
 					</label>
 					{#if screenshotLoading}
 						<p class="flex items-center text-xs text-muted-foreground">
-							<ProtectedIcon icon="loading" class="mr-2 size-3.5 animate-spin" />
+							<ProtectedIcon
+								icon="loading"
+								class="me-2 size-3.5 animate-spin motion-reduce:animate-none"
+							/>
 							{m.feedback_screenshot_capturing()}
 						</p>
 					{:else if screenshotDataURL}
@@ -356,17 +363,22 @@
 								alt={m.feedback_screenshot()}
 								class="max-h-52 w-full object-contain"
 							/>
-							<Button
-								type="button"
-								variant="secondary"
-								size="icon-sm"
-								class="absolute top-2 right-2"
-								aria-label={m.feedback_screenshot_remove()}
-								onclick={() => void toggleScreenshot(false)}
-							>
-								<ThemeIcon role="close" class="size-4" />
-							</Button>
-							<p class="px-2 py-1 text-right text-[0.6875rem] text-muted-foreground">
+							<Tip label={m.feedback_screenshot_remove()}>
+								{#snippet trigger(tipProps)}
+									<Button
+										{...tipProps}
+										type="button"
+										variant="secondary"
+										size="icon-sm"
+										class="absolute end-2 top-2"
+										aria-label={m.feedback_screenshot_remove()}
+										onclick={() => void toggleScreenshot(false)}
+									>
+										<ThemeIcon role="close" class="size-4" />
+									</Button>
+								{/snippet}
+							</Tip>
+							<p class="px-2 py-1 text-end text-xs text-muted-foreground">
 								{Math.ceil(screenshotBytes / 1024)} KB
 							</p>
 						</div>
@@ -392,23 +404,23 @@
 							</span>
 						</span>
 					</label>
-					<ul class="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
+					<ul class="list-disc space-y-1 ps-5 text-xs text-muted-foreground">
 						{#each config.diagnostic_categories as diagnostic (diagnostic)}
 							<li>{diagnostic}</li>
 						{/each}
 					</ul>
 					{#if includeDiagnostics && diagnosticsPreview}
-						<details class="rounded-md bg-muted/45 p-2 text-xs">
-							<summary class="cursor-pointer font-medium">
-								{m.feedback_diagnostics_preview()}
-							</summary>
+						<Disclosure
+							summary={m.feedback_diagnostics_preview()}
+							class="rounded-md bg-muted/45 p-2 text-xs"
+						>
 							<pre
 								class="mt-2 max-h-40 overflow-auto break-all whitespace-pre-wrap">{JSON.stringify(
 									diagnosticsPreview,
 									null,
 									2
 								)}</pre>
-						</details>
+						</Disclosure>
 					{/if}
 				</div>
 
@@ -419,7 +431,10 @@
 						{m.common_cancel()}
 					</Button>
 					<Button type="submit" disabled={sending || screenshotLoading || !message.trim()}>
-						{#if sending}<ProtectedIcon icon="loading" class="mr-2 size-4 animate-spin" />{/if}
+						{#if sending}<ProtectedIcon
+								icon="loading"
+								class="me-2 size-4 animate-spin motion-reduce:animate-none"
+							/>{/if}
 						{sending ? m.feedback_sending() : m.feedback_send()}
 					</Button>
 				</Dialog.Footer>

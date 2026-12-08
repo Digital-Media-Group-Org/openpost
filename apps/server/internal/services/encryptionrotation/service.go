@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -30,6 +31,10 @@ type columnTarget struct {
 }
 
 var columnTargets = []columnTarget{
+	{table: "provider_inbox_receipts", primaryKeys: []string{"id"}, columns: []string{"payload_encrypted"}},
+	{table: "x_messaging_grants", primaryKeys: []string{"social_account_id"}, columns: []string{"access_token_encrypted", "refresh_token_encrypted"}},
+	{table: "x_messaging_auth_requests", primaryKeys: []string{"state"}, columns: []string{"verifier_encrypted"}},
+	{table: "x_messaging_receipts", primaryKeys: []string{"event_uuid"}, columns: []string{"payload_encrypted"}},
 	{table: "workflow_connections", primaryKeys: []string{"id"}, columns: []string{"ciphertext"}},
 	{table: "users", primaryKeys: []string{"id"}, columns: []string{"totp_secret_encrypted"}},
 	{table: "identity_providers", primaryKeys: []string{"id"}, columns: []string{"client_secret_encrypted"}},
@@ -43,6 +48,7 @@ var columnTargets = []columnTarget{
 	{table: "social_accounts", primaryKeys: []string{"id"}, columns: []string{"access_token_encrypted", "refresh_token_encrypted"}},
 	{table: "oauth_account_selections", primaryKeys: []string{"id"}, columns: []string{"access_token_encrypted", "refresh_token_encrypted"}},
 	{table: "rendition_media_deliveries", primaryKeys: []string{"rendition_id", "media_id"}, columns: []string{"session_state_encrypted"}},
+	{table: "external_webhook_subscriptions", primaryKeys: []string{"id"}, columns: []string{"secret_encrypted"}},
 }
 
 type jsonTarget struct {
@@ -66,14 +72,27 @@ type jsonRow struct {
 	payload string
 }
 
-type queryExecutor interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
+// Reader is the read-only access ProbeExisting needs. A bun.IDB satisfies it,
+// and so does a database/sql transaction on a v7 SQLite file.
+type Reader interface {
+	rowsQuerier
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+type rowsQuerier interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
+type queryExecutor interface {
+	rowsQuerier
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
 // Rotate rewrites every maintained ciphertext in bounded compare-and-swap
-// batches, then authenticates a complete current-key verification pass.
-func Rotate(ctx context.Context, db *bun.DB, encryptor *servicecrypto.TokenEncryptor) (Result, error) {
+// batches, then authenticates a complete current-key verification pass. Each
+// batch commits on its own; pass a bun.Tx to make the whole rotation one
+// transaction (batches then run in savepoints).
+func Rotate(ctx context.Context, db bun.IDB, encryptor *servicecrypto.TokenEncryptor) (Result, error) {
 	var result Result
 	deleted, err := deleteExpiredXOAuthRequests(
 		ctx,
@@ -108,7 +127,7 @@ func Rotate(ctx context.Context, db *bun.DB, encryptor *servicecrypto.TokenEncry
 
 // Verify authenticates every nonempty maintained ciphertext with the current
 // primary key. A successful result is the gate for removing previous keys.
-func Verify(ctx context.Context, db *bun.DB, encryptor *servicecrypto.TokenEncryptor) (int, error) {
+func Verify(ctx context.Context, db bun.IDB, encryptor *servicecrypto.TokenEncryptor) (int, error) {
 	if err := verifyNoXOAuthRequests(ctx, db); err != nil {
 		return 0, err
 	}
@@ -130,7 +149,96 @@ func Verify(ctx context.Context, db *bun.DB, encryptor *servicecrypto.TokenEncry
 	return verified, nil
 }
 
-func deleteExpiredXOAuthRequests(ctx context.Context, db *bun.DB, cutoff time.Time) (int, error) {
+// Probe decrypts the first stored value of every maintained ciphertext
+// family with encryptor and returns how many it decrypted. It reads only, so
+// it proves which key protects the data before anything is rewritten.
+func Probe(ctx context.Context, db bun.IDB, encryptor *servicecrypto.TokenEncryptor) (int, error) {
+	return ProbeExisting(ctx, db, encryptor, nil)
+}
+
+// ProbeExisting is Probe for a database that may lack some families, such as
+// a v7 SQLite file from before a table existed. has reports whether a table
+// has a column; families it lacks are skipped. A nil has means every family
+// exists.
+func ProbeExisting(ctx context.Context, db Reader, encryptor *servicecrypto.TokenEncryptor, has func(table, column string) bool) (int, error) {
+	exists := func(table, column string) bool { return has == nil || has(table, column) }
+	probed := 0
+	for _, target := range columnTargets {
+		for _, column := range target.columns {
+			if !exists(target.table, column) {
+				continue
+			}
+			found, err := probeColumn(ctx, db, encryptor, target, column)
+			if err != nil {
+				return 0, err
+			}
+			if found {
+				probed++
+			}
+		}
+	}
+	for _, target := range jsonTargets {
+		if !exists(target.table, "payload") {
+			continue
+		}
+		found, err := probeJSON(ctx, db, encryptor, target)
+		if err != nil {
+			return 0, err
+		}
+		if found {
+			probed++
+		}
+	}
+	return probed, nil
+}
+
+// probeColumn decrypts the first nonempty value of one column, reporting
+// whether the column held one.
+func probeColumn(ctx context.Context, db Reader, encryptor *servicecrypto.TokenEncryptor, target columnTarget, column string) (bool, error) {
+	var ciphertext []byte
+	err := db.QueryRowContext(ctx, fmt.Sprintf(
+		"SELECT %s FROM %s WHERE octet_length(%s) > 0 ORDER BY %s LIMIT 1",
+		quoteIdentifier(column), quoteIdentifier(target.table), quoteIdentifier(column), joinIdentifiers(target.primaryKeys),
+	)).Scan(&ciphertext)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read %s.%s: %w", target.table, column, err)
+	}
+	if _, err := encryptor.Decrypt(ciphertext); err != nil {
+		return false, fmt.Errorf("%s.%s: decrypt ciphertext: %w", target.table, column, err)
+	}
+	return true, nil
+}
+
+// probeJSON decrypts the first encrypted field of one JSON payload family,
+// reporting whether any payload held one.
+func probeJSON(ctx context.Context, db Reader, encryptor *servicecrypto.TokenEncryptor, target jsonTarget) (bool, error) {
+	cursor := ""
+	for {
+		batch, err := loadJSONBatch(ctx, db, target, cursor)
+		if err != nil || len(batch) == 0 {
+			return false, err
+		}
+		for _, row := range batch {
+			_, ciphertext, present, err := encryptedJSONField(row.payload, target.field)
+			if err != nil {
+				return false, fmt.Errorf("%s.payload.%s: decode ciphertext: %w", target.table, target.field, err)
+			}
+			if !present || len(ciphertext) == 0 {
+				continue
+			}
+			if _, err := encryptor.Decrypt(ciphertext); err != nil {
+				return false, fmt.Errorf("%s.payload.%s: decrypt ciphertext: %w", target.table, target.field, err)
+			}
+			return true, nil
+		}
+		cursor = batch[len(batch)-1].id
+	}
+}
+
+func deleteExpiredXOAuthRequests(ctx context.Context, db bun.IDB, cutoff time.Time) (int, error) {
 	deleted := 0
 	for {
 		result, err := db.ExecContext(
@@ -160,7 +268,7 @@ WHERE "request_token" IN (
 	}
 }
 
-func verifyNoXOAuthRequests(ctx context.Context, db *bun.DB) error {
+func verifyNoXOAuthRequests(ctx context.Context, db bun.IDB) error {
 	var count int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM "x_oauth_request_tokens"`).Scan(&count); err != nil {
 		return fmt.Errorf("count X OAuth request secrets: %w", err)
@@ -173,7 +281,7 @@ func verifyNoXOAuthRequests(ctx context.Context, db *bun.DB) error {
 
 func rotateColumnTarget(
 	ctx context.Context,
-	db *bun.DB,
+	db bun.IDB,
 	encryptor *servicecrypto.TokenEncryptor,
 	target columnTarget,
 	result *Result,
@@ -195,7 +303,7 @@ func rotateColumnTarget(
 
 func rotateInBatches[Row any, Cursor any](
 	ctx context.Context,
-	db *bun.DB,
+	db bun.IDB,
 	cursor Cursor,
 	load func(context.Context, queryExecutor, Cursor) ([]Row, error),
 	rotate func(context.Context, queryExecutor, Row) (int, int, error),
@@ -388,7 +496,7 @@ func updateColumnRow(
 
 func rotateJSONTarget(
 	ctx context.Context,
-	db *bun.DB,
+	db bun.IDB,
 	encryptor *servicecrypto.TokenEncryptor,
 	target jsonTarget,
 	result *Result,
@@ -408,7 +516,7 @@ func rotateJSONTarget(
 	)
 }
 
-func loadJSONBatch(ctx context.Context, db queryExecutor, target jsonTarget, cursor string) ([]jsonRow, error) {
+func loadJSONBatch(ctx context.Context, db rowsQuerier, target jsonTarget, cursor string) ([]jsonRow, error) {
 	query := fmt.Sprintf(
 		"SELECT id, payload FROM %s WHERE type = ? AND id > ? ORDER BY id LIMIT ?",
 		quoteIdentifier(target.table),
@@ -508,7 +616,7 @@ func encryptedJSONField(payload, field string) (map[string]json.RawMessage, []by
 
 func verifyColumnTarget(
 	ctx context.Context,
-	db *bun.DB,
+	db bun.IDB,
 	encryptor *servicecrypto.TokenEncryptor,
 	target columnTarget,
 ) (int, error) {
@@ -539,7 +647,7 @@ func verifyColumnTarget(
 
 func verifyJSONTarget(
 	ctx context.Context,
-	db *bun.DB,
+	db bun.IDB,
 	encryptor *servicecrypto.TokenEncryptor,
 	target jsonTarget,
 ) (int, error) {
@@ -575,11 +683,10 @@ func cursorPredicate(primaryKeys, cursor []string) (string, []any) {
 		return quoteIdentifier(primaryKeys[0]) + " > ?", []any{cursor[0]}
 	}
 	return fmt.Sprintf(
-		"(%s > ? OR (%s = ? AND %s > ?))",
-		quoteIdentifier(primaryKeys[0]),
+		"(%s, %s) > (?, ?)",
 		quoteIdentifier(primaryKeys[0]),
 		quoteIdentifier(primaryKeys[1]),
-	), []any{cursor[0], cursor[0], cursor[1]}
+	), []any{cursor[0], cursor[1]}
 }
 
 func quoteIdentifier(identifier string) string {

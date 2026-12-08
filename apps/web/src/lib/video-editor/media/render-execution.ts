@@ -1,4 +1,6 @@
-import { isProfilingEnabled, startProfileSpan } from '$lib/performance/profiling';
+import { abortError, isAbortError, throwIfAborted } from '#lib/errors.ts';
+import { ignoreAsyncCleanupError, ignoreCleanupError } from '#lib/cleanup.ts';
+import { isProfilingEnabled, startProfileSpan } from '#lib/performance/profiling.ts';
 import type { Project } from '../project/types';
 import { exportStorageRoot } from '../workspace-fs/export-storage';
 import { mediaPool } from './pool.svelte';
@@ -10,6 +12,7 @@ import type {
 	RenderExportResult
 } from './render-export';
 import { saveRenderedExportArtifact } from './persist-rendered-export';
+import { planExport } from '../export/export-plan';
 import type {
 	RenderExportWorkerRequest,
 	RenderExportWorkerResponse,
@@ -17,16 +20,17 @@ import type {
 	WorkerImageSequenceExportOptions,
 	WorkerVideoExportOptions
 } from './render-export-worker.types';
-import type { MediaMetadata } from './types';
+import type { MediaMetadata } from '@openpost/editor-shared/media';
 import type { ImageSequenceExportOptions, ImageSequenceResult } from './image-sequence-export';
 
-export interface RenderExecutionOutcome {
+interface RenderExecutionOutcome {
 	artifact: RenderedExportArtifact;
-	renderPath: 'smart-copy' | 'worker' | 'main-thread';
-	fallbackReason?: string;
+	thread: 'worker' | 'main-thread';
+	/** Why the export left the worker. The artifact says which export path ran. */
+	threadFallbackReason?: string;
 }
 
-export interface RenderExecutionJob {
+interface RenderExecutionJob {
 	mode: 'video' | 'audio';
 	project: Project;
 	videoOptions?: WorkerVideoExportOptions;
@@ -100,14 +104,6 @@ function cloneMedia(media: MediaMetadata): MediaMetadata {
 	};
 }
 
-function abortError(): DOMException {
-	return new DOMException('Render cancelled', 'AbortError');
-}
-
-function isAbort(error: Error | string): boolean {
-	return error instanceof DOMException && error.name === 'AbortError';
-}
-
 function fallbackReason(error: Error | string): string | null {
 	const message = error instanceof Error ? error.message : String(error);
 	return message.startsWith('WORKER_REQUIRES_MAIN_THREAD:') ||
@@ -129,7 +125,7 @@ async function renderInWorker(
 	if (!workspaceRoot) {
 		return Promise.reject(new Error('WORKER_UNAVAILABLE:workspace-root'));
 	}
-	if (job.signal?.aborted) return Promise.reject(abortError());
+	if (job.signal?.aborted) return Promise.reject(abortError('Render cancelled'));
 
 	return new Promise<RenderedExportArtifact>((resolve, reject) => {
 		let worker: RenderWorkerPort;
@@ -160,7 +156,7 @@ async function renderInWorker(
 			} catch {
 				// Termination below is the authoritative cancellation path.
 			} finally {
-				finish(() => reject(abortError()));
+				finish(() => reject(abortError('Render cancelled')));
 			}
 		};
 		const onMessage = (event: Event): void => {
@@ -175,7 +171,7 @@ async function renderInWorker(
 					finish(() => resolve(response.artifact));
 					break;
 				case 'cancelled':
-					finish(() => reject(abortError()));
+					finish(() => reject(abortError('Render cancelled')));
 					break;
 				case 'error':
 					finish(() => reject(new Error(response.error)));
@@ -218,58 +214,80 @@ async function renderInWorker(
 	});
 }
 
-export async function renderExportArtifact(
+function renderOnMainThread(
+	job: RenderExecutionJob,
+	dependencies: RenderExecutionDependencies
+): Promise<RenderedExportArtifact> {
+	return job.mode === 'video'
+		? dependencies.renderVideoMain(job.project, {
+				...(job.videoOptions ?? {}),
+				signal: job.signal,
+				onProgress: job.onProgress
+			})
+		: dependencies.renderAudioMain(job.project, {
+				...(job.audioOptions ?? { format: 'wav' }),
+				signal: job.signal,
+				onProgress: job.onProgress
+			});
+}
+
+async function renderExportArtifact(
 	job: RenderExecutionJob,
 	dependencies: RenderExecutionDependencies = defaultDependencies
 ): Promise<RenderExecutionOutcome> {
 	const finishProfile = startProfileSpan('Export', job.mode);
+	const plan = job.mode === 'video' ? job.videoOptions?.plan : job.audioOptions?.plan;
 	try {
-		const artifact = await renderInWorker(job, dependencies);
-		return {
-			artifact,
-			renderPath: artifact.renderMethod === 'smart-copy' ? 'smart-copy' : 'worker'
-		};
+		if (plan && plan.kind !== 'render') {
+			// Packet copy is I/O-bound and finishes before a worker has loaded the renderer,
+			// and instant video mixes its audio with OfflineAudioContext, which workers lack.
+			return { artifact: await renderOnMainThread(job, dependencies), thread: 'main-thread' };
+		}
+		return { artifact: await renderInWorker(job, dependencies), thread: 'worker' };
 	} catch (cause) {
 		const error = cause instanceof Error ? cause : String(cause);
-		if (isAbort(error)) throw error;
+		if (isAbortError(error)) throw error;
 		const reason = fallbackReason(error);
 		if (!reason) throw error;
-		if (job.signal?.aborted) throw abortError();
-		const artifact =
-			job.mode === 'video'
-				? await dependencies.renderVideoMain(job.project, {
-						...(job.videoOptions ?? {}),
-						signal: job.signal,
-						onProgress: job.onProgress
-					})
-				: await dependencies.renderAudioMain(job.project, {
-						...(job.audioOptions ?? { format: 'wav' }),
-						signal: job.signal,
-						onProgress: job.onProgress
-					});
-		return {
-			artifact,
-			renderPath: artifact.renderMethod === 'smart-copy' ? 'smart-copy' : 'main-thread',
-			fallbackReason: reason
-		};
+		if (job.signal?.aborted) throw abortError('Render cancelled');
+		const artifact = await renderOnMainThread(job, dependencies);
+		return { artifact, thread: 'main-thread', threadFallbackReason: reason };
 	} finally {
 		finishProfile?.();
 	}
 }
 
+/** Render or copy the timeline as the export plan says. Callers without a plan get the preflight's. */
 export async function renderVideoExport(
 	project: Project,
 	options: RenderExportOptions = {}
 ): Promise<RenderExportResult> {
 	const { signal, onProgress, ...videoOptions } = options;
+	const plan =
+		videoOptions.plan ??
+		(await planExport(
+			project,
+			{
+				format: videoOptions.format ?? 'webm',
+				codec: videoOptions.codec,
+				width: videoOptions.width,
+				height: videoOptions.height,
+				range: videoOptions.range,
+				subtitleMode:
+					videoOptions.subtitleMode ?? (videoOptions.burnSubtitles === false ? 'none' : 'burn')
+			},
+			mediaPool.mediaList,
+			signal
+		));
 	const outcome = await renderExportArtifact({
 		mode: 'video',
 		project,
-		videoOptions,
+		videoOptions: { ...videoOptions, plan },
 		signal,
 		onProgress
 	});
-	return saveRenderedExportArtifact(project.id, outcome.artifact);
+	const saved = await saveRenderedExportArtifact(project.id, outcome.artifact);
+	return { ...saved, threadFallbackReason: outcome.threadFallbackReason };
 }
 
 export async function renderAudioExport(
@@ -277,10 +295,18 @@ export async function renderAudioExport(
 	options: AudioExportOptions
 ): Promise<RenderExportResult> {
 	const { signal, onProgress, ...audioOptions } = options;
+	const plan =
+		audioOptions.plan ??
+		(await planExport(
+			project,
+			{ format: audioOptions.format, range: audioOptions.range },
+			mediaPool.mediaList,
+			signal
+		));
 	const outcome = await renderExportArtifact({
 		mode: 'audio',
 		project,
-		audioOptions,
+		audioOptions: { ...audioOptions, plan },
 		signal,
 		onProgress
 	});
@@ -304,7 +330,7 @@ async function renderImageSequenceInWorker(
 	if (!workspaceRoot) {
 		throw new Error('WORKER_UNAVAILABLE:workspace-root');
 	}
-	if (job.signal?.aborted) throw abortError();
+	if (job.signal?.aborted) throw abortError('Render cancelled');
 	const directoryDestination = isDirectoryDestination(job.destination) ? job.destination : null;
 	const isDirectoryHandle = directoryDestination !== null;
 	const useWorkspace = !isDirectoryHandle && job.destination !== 'zip';
@@ -367,46 +393,36 @@ async function renderImageSequenceInWorker(
 			await activeWrite.catch(() => undefined);
 			if (workspaceAllocation) {
 				const root = workspaceRoot;
-				const { listDirectory, removeEntry } = await import('../workspace-fs/fs-primitives');
+				const { listDirectory, removeEntry } = await import('@openpost/editor-shared/workspace');
 				for (const fileName of writtenFiles) {
-					try {
-						await removeEntry(root, [...workspaceAllocation.dirSegments, fileName]);
-					} catch {
-						// The export owns this unique directory; cleanup remains best-effort.
-					}
+					await ignoreAsyncCleanupError(() =>
+						removeEntry(root, [...workspaceAllocation.dirSegments, fileName])
+					);
 				}
-				try {
+				await ignoreAsyncCleanupError(async () => {
 					if ((await listDirectory(root, workspaceAllocation.dirSegments)).length === 0) {
 						await removeEntry(root, workspaceAllocation.dirSegments);
 					}
-				} catch {
-					// Preserve the render error when empty-directory cleanup fails.
-				}
+				});
 				return;
 			}
 			if (externalAllocation && directoryDestination) {
 				for (const fileName of writtenFiles) {
-					try {
-						await externalAllocation.directoryHandle.removeEntry(fileName);
-					} catch {
-						// The export owns this unique directory; cleanup remains best-effort.
-					}
+					await ignoreAsyncCleanupError(() =>
+						externalAllocation.directoryHandle.removeEntry(fileName)
+					);
 				}
-				try {
-					await directoryDestination.removeEntry(externalAllocation.directoryName);
-				} catch {
-					// Preserve the render error when empty-directory cleanup fails.
-				}
+				await ignoreAsyncCleanupError(() =>
+					directoryDestination.removeEntry(externalAllocation.directoryName)
+				);
 			}
 		};
 		const failWithCleanup = (error: Error): void => {
 			if (settled || finalizing) return;
 			finalizing = true;
-			try {
-				worker.postMessage({ type: 'cancel', requestId } satisfies RenderExportWorkerRequest);
-			} catch {
-				// Termination after cleanup is the authoritative cancellation path.
-			}
+			ignoreCleanupError(() =>
+				worker.postMessage({ type: 'cancel', requestId } satisfies RenderExportWorkerRequest)
+			);
 			void cleanupOwnedOutput().finally(() => {
 				if (settled) return;
 				settled = true;
@@ -414,7 +430,7 @@ async function renderImageSequenceInWorker(
 				reject(error);
 			});
 		};
-		const onAbort = (): void => failWithCleanup(abortError());
+		const onAbort = (): void => failWithCleanup(abortError('Render cancelled'));
 		const handleBatch = async (
 			frames: import('./render-export-worker.types').WorkerSequenceBatchFrame[]
 		): Promise<void> => {
@@ -422,7 +438,7 @@ async function renderImageSequenceInWorker(
 				throw new Error(`Invalid image-sequence batch size: ${frames.length}`);
 			}
 			for (const frame of frames) {
-				throwIfAborted(job.signal);
+				throwIfAborted(job.signal, 'Export cancelled.');
 				writtenFiles.push(frame.fileName);
 				if (externalAllocation) {
 					const fileHandle = await externalAllocation.directoryHandle.getFileHandle(
@@ -436,15 +452,11 @@ async function renderImageSequenceInWorker(
 						await writable.write(frame.blob);
 						await writable.close();
 					} catch (error) {
-						try {
-							await writable.abort();
-						} catch {
-							// The original write error is more useful than an abort failure.
-						}
+						await ignoreAsyncCleanupError(() => writable.abort());
 						throw error;
 					}
 				} else if (workspaceAllocation) {
-					const { writeBlob } = await import('../workspace-fs/fs-primitives');
+					const { writeBlob } = await import('@openpost/editor-shared/workspace');
 					const root = workspaceRoot;
 					await writeBlob(root, [...workspaceAllocation.dirSegments, frame.fileName], frame.blob);
 				} else {
@@ -520,7 +532,7 @@ async function renderImageSequenceInWorker(
 					failWithCleanup(new Error('Unexpected complete for image sequence'));
 					break;
 				case 'cancelled':
-					failWithCleanup(abortError());
+					failWithCleanup(abortError('Render cancelled'));
 					break;
 				case 'error':
 					failWithCleanup(new Error(response.error));
@@ -560,10 +572,6 @@ async function renderImageSequenceInWorker(
 	});
 }
 
-function throwIfAborted(signal: AbortSignal | undefined): void {
-	if (signal?.aborted) throw new DOMException('Export cancelled.', 'AbortError');
-}
-
 export async function renderImageSequenceExport(
 	job: ImageSequenceExecutionJob,
 	dependencies: RenderExecutionDependencies = defaultDependencies
@@ -583,10 +591,10 @@ export async function renderImageSequenceExport(
 		return { result, renderPath: 'worker' };
 	} catch (cause) {
 		const error = cause instanceof Error ? cause : String(cause);
-		if (isAbort(error)) throw error;
+		if (isAbortError(error)) throw error;
 		const reason = fallbackReason(error);
 		if (!reason) throw error;
-		if (job.signal?.aborted) throw abortError();
+		if (job.signal?.aborted) throw abortError('Render cancelled');
 		if (isDirectoryDestination(job.destination)) {
 			const { renderImageSequenceToDirectoryHandle } = await import('./image-sequence-export');
 			const dirResult = await renderImageSequenceToDirectoryHandle(job.destination, job.project, {

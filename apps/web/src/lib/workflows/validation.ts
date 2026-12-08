@@ -1,9 +1,9 @@
 import { referenceTokens, referenceParts } from './reference-path';
 /* oxlint-disable anti-slop/no-runtime-typeof -- This form validator checks arbitrary user-authored JSON literals before publishing or testing a workflow. */
 import type { Definition, Value, Step, WorkflowData } from './api';
-import { availableReferences } from './catalog';
+import { createAvailableReferences } from './catalog';
 import { stepFields, type FieldSpec, type Reference } from './fields';
-import { m } from '$lib/paraglide/messages';
+import { m } from '#lib/paraglide/messages.js';
 export type Issue = { node: string; field: string; message: string };
 export function referenceExists(reference: string, references: Reference[]): boolean {
 	const parts = referenceParts(reference);
@@ -50,6 +50,7 @@ function interpolationIssue(text: string, references: Reference[]): string {
 }
 export function workflowIssues(definition: Definition, sourceData?: WorkflowData[string]): Issue[] {
 	const issues: Issue[] = [];
+	const referencesForStep = createAvailableReferences(definition.steps ?? [], sourceData);
 	const source = definition.source;
 	const requiredSource =
 		source.kind === 'github_release'
@@ -57,6 +58,26 @@ export function workflowIssues(definition: Definition, sourceData?: WorkflowData
 			: source.kind === 'interval'
 				? 'interval_minutes'
 				: '';
+	if (source.kind === 'comment_received') {
+		if (!source.account_ids?.length)
+			issues.push({ node: 'source', field: 'account_ids', message: m.workflows_required() });
+		if (
+			source.post_scope === 'selected' &&
+			!source.rendition_ids?.length &&
+			!source.post_ids?.length
+		)
+			issues.push({ node: 'source', field: 'post_ids', message: m.workflows_required() });
+		if (
+			!Number.isInteger(source.daily_limit) ||
+			Number(source.daily_limit) < 1 ||
+			Number(source.daily_limit) > 1000
+		)
+			issues.push({
+				node: 'source',
+				field: 'daily_limit',
+				message: m.workflows_comment_daily_limit()
+			});
+	}
 	if (source.kind === 'rss') {
 		const message = feedURLIssue(source.url);
 		if (message) issues.push({ node: 'source', field: 'url', message });
@@ -82,9 +103,9 @@ export function workflowIssues(definition: Definition, sourceData?: WorkflowData
 		issues.push({ node: 'source', field: 'repository', message: m.workflows_repository_help() });
 	function visit(steps: Step[]) {
 		for (const step of steps) {
-			const references = availableReferences(definition.steps ?? [], step.id, sourceData);
-			if (step.kind === 'build_draft') {
-				const message = builderDestinationIssue(step.inputs ?? {});
+			const references = referencesForStep(step.id);
+			if (step.kind === 'create_draft' || step.kind === 'build_draft') {
+				const message = draftDestinationIssue(step.inputs ?? {});
 				if (message) issues.push({ node: step.id, field: 'account_ids', message });
 			}
 			for (const field of stepFields(step.kind, step.inputs)) {
@@ -169,7 +190,7 @@ export function feedURLIssue(value: string | undefined): string {
 	return '';
 }
 
-export function builderDestinationIssue(inputs: Record<string, Value>): string {
+export function draftDestinationIssue(inputs: Record<string, Value>): string {
 	if (inputs.account_ids?.reference || inputs.social_set_id?.reference) return '';
 	const set = inputs.social_set_id?.literal;
 	if (typeof set === 'string' && set.trim()) return '';

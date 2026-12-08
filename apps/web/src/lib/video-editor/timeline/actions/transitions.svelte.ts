@@ -8,6 +8,8 @@
  * Ported from FreeCut (MIT) transition model, trimmed to two v1 types.
  */
 
+import { m } from '#lib/paraglide/messages.js';
+import { UserFacingError } from '#lib/errors.ts';
 import type {
 	TimelineItem,
 	TimelineTransition,
@@ -24,7 +26,7 @@ import {
 	hasTransitionOverlap,
 	nonOverlappingTransitions
 } from '../transition-planner';
-import { transitionRegistry } from '../../transitions';
+import { normalizeTransitionPresentation, transitionRegistry } from '../../transitions';
 
 export { transitionsStore } from './transitions-store.svelte';
 
@@ -99,24 +101,26 @@ export function addTransition(
 	return execute('ADD_TRANSITION', () => {
 		const pair = findEdgePair(fromItemId, toItemId);
 		if (!pair) {
-			throw new Error('Transitions need two touching clips on the same track');
+			throw new UserFacingError(m.video_editor_transition_needs_touching_clips());
 		}
 		const existing = transitionsStore.list.find(
 			(transition) => transition.fromItemId === fromItemId && transition.toItemId === toItemId
 		);
-		if (existing) throw new Error('Clips already have a transition here');
+		if (existing) throw new UserFacingError(m.video_editor_transition_exists());
 		const options = isNumberValue(alignmentOrOptions)
 			? { alignment: alignmentOrOptions }
 			: (alignmentOrOptions ?? {});
-		const presentation =
-			options.presentation ?? (type === 'fade-black' ? 'dipToColorDissolve' : 'fade');
+		const { presentation, properties: aliasProperties } = normalizeTransitionPresentation(
+			options.presentation ?? (type === 'fade-black' ? 'dipToColorDissolve' : 'fade'),
+			options.properties
+		);
 		const definition = transitionRegistry.getDefinition(presentation);
 		const normalizedType = transitionTypeForPresentation(presentation);
 		const alignment = options.alignment ?? 0.5;
 		const availableMax = getMaxTransitionDuration(pair.from, pair.to, alignment, timelineStore.fps);
 		const minimum = definition?.minDuration ?? 2;
 		if (availableMax < minimum) {
-			throw new Error('Clips do not have enough source handle for this transition');
+			throw new UserFacingError(m.video_editor_transition_needs_handles());
 		}
 		const frames = Math.min(
 			availableMax,
@@ -136,19 +140,19 @@ export function addTransition(
 					? options.direction
 					: definition.directions?.[0]
 				: undefined,
-			properties: options.properties ?? defaultTransitionProperties(presentation),
+			properties: { ...defaultTransitionProperties(presentation), ...aliasProperties },
 			durationInFrames: frames,
 			alignment,
 			fromItemId,
 			toItemId
 		};
 		if (!canPreserveTransition(transition, pair.from, pair.to, timelineStore.fps)) {
-			throw new Error('Clips do not have enough source handle for this transition');
+			throw new UserFacingError(m.video_editor_transition_needs_handles());
 		}
 		if (hasTransitionOverlap(transition, transitionsStore.list, timelineStore.itemById)) {
-			throw new Error('Transitions on the same track cannot overlap');
+			throw new UserFacingError(m.video_editor_transition_overlap());
 		}
-		transitionsStore.list.push(transition);
+		transitionsStore.setAll([...transitionsStore.list, transition]);
 		return transition.id;
 	}) as string;
 }
@@ -181,9 +185,11 @@ export function updateTransition(id: string, updates: TransitionUpdates): boolea
 /** Replace a transition presentation with valid duration, timing, direction, and defaults. */
 export function updateTransitionPresentation(
 	id: string,
-	presentation: string,
+	requestedPresentation: string,
 	direction?: TransitionDirection
 ): boolean {
+	const { presentation, properties: aliasProperties } =
+		normalizeTransitionPresentation(requestedPresentation);
 	const current = transitionsStore.list.find((transition) => transition.id === id);
 	const definition = transitionRegistry.getDefinition(presentation);
 	if (!current || !definition) return false;
@@ -216,7 +222,7 @@ export function updateTransitionPresentation(
 		timing,
 		direction: normalizedDirection,
 		bezierPoints: timing === 'cubic-bezier' ? current.bezierPoints : undefined,
-		properties: defaultTransitionProperties(presentation)
+		properties: { ...defaultTransitionProperties(presentation), ...aliasProperties }
 	};
 	const next: TimelineTransition = {
 		...current,

@@ -7,9 +7,11 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/openpost/backend/internal/models"
+	"github.com/openpost/backend/internal/textsearch"
 	"github.com/uptrace/bun"
 )
 
+// Matches the expression index in 160_publication_calendar_lookup.sql.
 const publicationCalendarOccurrenceSQL = `CASE
 	WHEN publication.status = 'published' THEN COALESCE(publication.actual_run_at, publication.scheduled_at, publication.updated_at, publication.created_at)
 	ELSE publication.scheduled_at
@@ -50,13 +52,13 @@ func (h *PublicationHandler) listPublicationsPage(ctx context.Context, input *Li
 		}
 	}
 	if input.Cursor == "" {
-		query = query.Offset(input.Offset)
+		query = query.Offset(int64(input.Offset))
 	}
 	scanLimit := limit
 	if input.Cursor != "" {
 		scanLimit++
 	}
-	if err := query.Limit(scanLimit).Scan(ctx); err != nil {
+	if err := query.Limit(int64(scanLimit)).Scan(ctx); err != nil {
 		return nil, huma.Error500InternalServerError("failed to list publications")
 	}
 	cursorHasMore := input.Cursor != "" && len(publications) > limit
@@ -69,7 +71,7 @@ func (h *PublicationHandler) listPublicationsPage(ctx context.Context, input *Li
 	}
 
 	nextOffset := input.Offset + len(body)
-	hasMore := nextOffset < total
+	hasMore := int64(nextOffset) < total
 	if input.Cursor != "" {
 		hasMore = cursorHasMore
 	}
@@ -79,7 +81,7 @@ func (h *PublicationHandler) listPublicationsPage(ctx context.Context, input *Li
 		nextCursor = encodeTimestampIDCursor(last.CreatedAt, last.ID)
 	}
 	return &PublicationListOutput{
-		TotalCount: total,
+		TotalCount: int(total),
 		Limit:      limit,
 		Offset:     input.Offset,
 		NextOffset: nextOffset,
@@ -165,7 +167,7 @@ func parsePublicationListCursor(value string) (*timestampIDCursor, error) {
 	}
 	parsed, err := parseTimestampIDCursor(value)
 	if err != nil {
-		return nil, huma.Error400BadRequest("invalid publication cursor")
+		return nil, huma.Error400BadRequest("The page link has expired. Reload the list and try again.")
 	}
 	return &parsed, nil
 }
@@ -192,12 +194,7 @@ func publicationListQuery(
 		query = query.Where("EXISTS (SELECT 1 FROM renditions AS rendition WHERE rendition.publication_id = publication.id AND rendition.platform = ?)", platform)
 	}
 	if search := strings.TrimSpace(input.Search); search != "" {
-		pattern := "%" + escapeLikePattern(strings.ToLower(search)) + "%"
-		query = query.Where(
-			"(LOWER(publication.title) LIKE ? ESCAPE '\\' OR LOWER(publication.source_text) LIKE ? ESCAPE '\\')",
-			pattern,
-			pattern,
-		)
+		query = query.Where(textsearch.Matches("publication.title || ' ' || publication.source_text"), search)
 	}
 	if !ranges.createdFrom.IsZero() {
 		query = query.Where("publication.created_at >= ?", ranges.createdFrom)
@@ -216,12 +213,6 @@ func publicationListQuery(
 			Where(publicationCalendarOccurrenceSQL+" < ?", ranges.calendarBefore)
 	}
 	return query
-}
-
-func escapeLikePattern(value string) string {
-	value = strings.ReplaceAll(value, "\\", "\\\\")
-	value = strings.ReplaceAll(value, "%", "\\%")
-	return strings.ReplaceAll(value, "_", "\\_")
 }
 
 func publicationActivityBucketQuery(query *bun.SelectQuery, bucket string) *bun.SelectQuery {

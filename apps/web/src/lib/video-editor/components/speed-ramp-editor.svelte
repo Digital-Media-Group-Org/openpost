@@ -1,18 +1,29 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import AppSelect, { type AppSelectOption } from '$lib/components/app-select.svelte';
-	import { Input } from '$lib/components/ui/input';
-	import { m } from '$lib/paraglide/messages';
-	import type { EasingType, SpeedRampPoint, TimelineItem } from '$lib/video-editor/project/types';
+	import AppSelect, { type AppSelectOption } from '#lib/components/app-select.svelte';
+	import { mergeProps } from 'bits-ui';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import type {
+		EasingType,
+		SpeedRampPoint,
+		TimelineItem
+	} from '#lib/video-editor/project/types.ts';
 	import {
 		addItemsSpeedPoint,
 		speedPointSourceFrameRange,
 		removeItemsSpeedPoint,
 		updateItemsSpeedPoint
-	} from '$lib/video-editor/timeline/actions/items';
-	import { applyEasing } from '$lib/video-editor/timeline/easing';
-	import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
-	import { ThemeIcon } from '$lib/themes/icons';
+	} from '#lib/video-editor/timeline/actions/items.ts';
+	import {
+		evaluateEasing,
+		isNamedEasing,
+		NAMED_EASINGS
+	} from '#lib/video-editor/timeline/easing.ts';
+	import { easingLabel } from './keyframe-editor/easing-labels';
+	import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
 
 	let { itemId, itemIds, onedit }: { itemId: string; itemIds: string[]; onedit: () => void } =
 		$props();
@@ -48,15 +59,17 @@
 			timelineStore.currentFrame >= item.from &&
 			timelineStore.currentFrame <= item.from + item.durationInFrames
 	);
-	const easingOptions: AppSelectOption[] = [
-		{ value: 'linear' as const, label: m.video_editor_keyframe_easing_linear() },
-		{ value: 'hold' as const, label: m.video_editor_keyframe_easing_hold() },
-		{ value: 'ease-in' as const, label: m.video_editor_keyframe_easing_in() },
-		{ value: 'ease-out' as const, label: m.video_editor_keyframe_easing_out() },
-		{ value: 'ease-in-out' as const, label: m.video_editor_keyframe_easing_in_out() },
-		{ value: 'cubic-bezier' as const, label: m.video_editor_keyframe_easing_bezier() },
-		{ value: 'spring' as const, label: m.video_editor_keyframe_easing_spring() }
-	];
+	const namedEasingOptions: AppSelectOption[] = NAMED_EASINGS.map((entry) => ({
+		value: entry.id,
+		label: easingLabel(entry.id)
+	}));
+
+	/** Named curves, plus the point's own custom curve when it has one. */
+	function easingOptionsFor(point: SpeedRampPoint): AppSelectOption[] {
+		return isNamedEasing(point.easing)
+			? namedEasingOptions
+			: [...namedEasingOptions, { value: point.easing, label: easingLabel(point.easing) }];
+	}
 
 	function pointLabel(index: number): string {
 		return `${m.video_editor_clip_speed()} ${index + 1}`;
@@ -194,7 +207,7 @@
 			for (let sample = 0; sample <= 12; sample += 1) {
 				if (index > 0 && sample === 0) continue;
 				const progress = sample / 12;
-				const eased = applyEasing(progress, point.easing);
+				const eased = evaluateEasing(progress, point.easing, point.easingConfig);
 				const sourceFrame = point.sourceFrame + (next.sourceFrame - point.sourceFrame) * progress;
 				const speed = point.speed + (next.speed - point.speed) * eased;
 				commands.push(
@@ -213,7 +226,7 @@
 		>
 		<button
 			type="button"
-			class="inline-flex h-[22px] items-center gap-1 rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-control)] px-2 text-[10px] font-medium text-[var(--video-editor-muted)] hover:border-[var(--video-editor-focus-border)] hover:bg-[var(--video-editor-control-hover)] hover:text-[var(--video-editor-text)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] disabled:cursor-not-allowed disabled:opacity-35"
+			class="inline-flex h-[var(--editor-22,22px)] items-center gap-1 rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-control)] px-2 text-[10px] font-medium text-[var(--video-editor-muted)] hover:border-[var(--video-editor-focus-border)] hover:bg-[var(--video-editor-control-hover)] hover:text-[var(--video-editor-text)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] disabled:cursor-not-allowed disabled:opacity-35"
 			disabled={!canAdd}
 			onclick={addPoint}
 		>
@@ -229,7 +242,7 @@
 	{/if}
 	{#if points.length > 0}
 		<div
-			class="relative h-32 rounded border border-white/7 bg-black/16"
+			class="relative h-32 rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-graph-bg)]"
 			role="group"
 			aria-label={m.video_editor_clip_speed()}
 		>
@@ -241,70 +254,85 @@
 					data-editor-protected="speed-curve"
 					aria-hidden="true"
 				>
-					<path d="M 0 50 H 200" stroke="currentColor" class="text-white/8" />
+					<path d="M 0 50 H 200" stroke="currentColor" class="text-[var(--video-editor-grid)]" />
 					<path
 						d={curvePath()}
 						fill="none"
-						stroke="oklch(0.72 0.15 50)"
+						style="stroke: var(--video-editor-curve)"
 						stroke-width="1.75"
 						vector-effect="non-scaling-stroke"
 					/>
 				</svg>
 				{#each points as point, index (point.id)}
-					<button
-						type="button"
-						aria-label={pointLabel(index)}
-						title={`${formatSourceTime(point, item)} · ${point.speed}×`}
-						class="absolute grid size-11 -translate-x-1/2 -translate-y-1/2 cursor-grab touch-none place-items-center rounded focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)]"
-						style:left={`${sourceX(point.sourceFrame) / 2}%`}
-						style:top={`${speedY(point.speed) * 2}%`}
-						onpointerdown={(event) => startDrag(point, event)}
-						onpointermove={moveDrag}
-						onpointerup={finishDrag}
-						onpointercancel={cancelDrag}
-						onlostpointercapture={cancelDrag}
-						onkeydown={(event) => pointKey(point, event)}
+					<Tip
+						label={pointLabel(index)}
+						hint={`${formatSourceTime(point, item)} · ${point.speed}×`}
 					>
-						<span
-							class="size-1.5 rounded-full border border-[oklch(0.16_0.01_50)] bg-[oklch(0.8_0.13_55)]"
-						></span>
-					</button>
+						{#snippet trigger(props)}
+							<button
+								{...mergeProps(props, {
+									onpointerdown: (event: PointerEvent & { currentTarget: HTMLButtonElement }) =>
+										startDrag(point, event),
+									onpointermove: moveDrag,
+									onkeydown: (event: KeyboardEvent) => pointKey(point, event)
+								})}
+								type="button"
+								aria-label={pointLabel(index)}
+								class="absolute grid size-11 -translate-x-1/2 -translate-y-1/2 cursor-grab touch-none place-items-center rounded focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)]"
+								style:left={`${sourceX(point.sourceFrame) / 2}%`}
+								style:top={`${speedY(point.speed) * 2}%`}
+								onpointerup={finishDrag}
+								onpointercancel={cancelDrag}
+								onlostpointercapture={cancelDrag}
+							>
+								<span
+									class="size-1.5 rounded-full border border-[var(--video-editor-keyframe-outline)] bg-[var(--video-editor-keyframe)]"
+								></span>
+							</button>
+						{/snippet}
+					</Tip>
 				{/each}
 			</div>
 		</div>
 
-		<p class="text-[10px] text-[var(--video-editor-muted)]">{m.video_editor_speed_curve_hint()}</p>
 		<div class="space-y-1">
 			<div
 				class="grid grid-cols-[3.7rem_minmax(0,1fr)_1.1fr_1.75rem] gap-1 text-[9px] text-[var(--video-editor-muted)]"
 			>
-				<span>{m.video_editor_marker_frame()}</span><span>{m.video_editor_clip_speed()}</span><span
-					>{m.video_editor_keyframe_easing()}</span
-				>
+				<span>{m.video_editor_marker_frame()}</span><span>{m.video_editor_clip_speed()}</span>
+				<Tip label={m.video_editor_keyframe_easing()} hint={m.video_editor_keyframe_easing_hint()}>
+					{#snippet trigger(props)}
+						<span {...props}>{m.video_editor_keyframe_easing()}</span>
+					{/snippet}
+				</Tip>
 			</div>
 			{#each points as point, index (point.id)}
 				{@const range = item ? speedPointSourceFrameRange(item, point.id) : null}
 				<div class="grid grid-cols-[3.7rem_minmax(0,1fr)_1.1fr_1.75rem] items-center gap-1">
-					<Input
-						type="number"
-						min={range?.min}
-						max={range?.max}
-						step="1"
-						value={point.sourceFrame}
-						disabled={!range}
-						aria-label={m.video_editor_speed_point_time({ index: index + 1 })}
-						title={formatSourceTime(point, item)}
-						class="h-[22px] w-full rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-field)] px-1 text-right text-[10px] text-[var(--video-editor-field-text)] tabular-nums outline-none focus:border-[var(--video-editor-focus-border)]"
-						onchange={(event) => {
-							updatePoint(point.id, { sourceFrame: event.currentTarget.valueAsNumber });
-							event.currentTarget.value = String(
-								timelineStore.itemById
-									.get(itemId)
-									?.speedRamp?.find((candidate) => candidate.id === point.id)?.sourceFrame ??
-									point.sourceFrame
-							);
-						}}
-					/>
+					<Tip label={formatSourceTime(point, item)}>
+						{#snippet trigger(props)}
+							<Input
+								{...props}
+								type="number"
+								min={range?.min}
+								max={range?.max}
+								step="1"
+								value={point.sourceFrame}
+								disabled={!range}
+								aria-label={m.video_editor_speed_point_time({ index: index + 1 })}
+								class="h-[var(--editor-22,22px)] w-full rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-field)] px-1 text-end text-[10px] text-[var(--video-editor-field-text)] tabular-nums outline-none focus:border-[var(--video-editor-focus-border)]"
+								onchange={(event) => {
+									updatePoint(point.id, { sourceFrame: event.currentTarget.valueAsNumber });
+									event.currentTarget.value = String(
+										timelineStore.itemById
+											.get(itemId)
+											?.speedRamp?.find((candidate) => candidate.id === point.id)?.sourceFrame ??
+											point.sourceFrame
+									);
+								}}
+							/>
+						{/snippet}
+					</Tip>
 					<div class="relative min-w-0">
 						<Input
 							type="number"
@@ -313,32 +341,39 @@
 							step="0.05"
 							value={point.speed}
 							aria-label={pointLabel(index)}
-							class="h-[22px] w-full rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-field)] py-1 pr-4 pl-1.5 text-right text-[10px] text-[var(--video-editor-field-text)] tabular-nums outline-none focus:border-[var(--video-editor-focus-border)]"
+							class="h-[var(--editor-22,22px)] w-full rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-field)] py-1 ps-1.5 pe-4 text-end text-[10px] text-[var(--video-editor-field-text)] tabular-nums outline-none focus:border-[var(--video-editor-focus-border)]"
 							onchange={(event) =>
 								updatePoint(point.id, { speed: event.currentTarget.valueAsNumber })}
 						/>
 						<span
-							class="pointer-events-none absolute top-1/2 right-1 -translate-y-1/2 text-[8px] text-[var(--video-editor-muted)]"
+							class="pointer-events-none absolute end-1 top-1/2 -translate-y-1/2 text-[8px] text-[var(--video-editor-muted)]"
 							>×</span
 						>
 					</div>
 					<AppSelect
 						value={point.easing}
-						options={easingOptions}
+						options={easingOptionsFor(point)}
 						ariaLabel={m.video_editor_keyframe_graph_segment_easing({
 							frame: point.sourceFrame
 						})}
-						class="h-[22px] min-w-0 rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-field)] px-1 text-[9px] text-[var(--video-editor-field-text)] outline-none focus:border-[var(--video-editor-focus-border)]"
-						onValueChange={(value) => updatePoint(point.id, { easing: value as EasingType })}
+						class="h-[var(--editor-22,22px)] min-w-0 rounded border border-[var(--video-editor-border)] bg-[var(--video-editor-field)] px-1 text-[9px] text-[var(--video-editor-field-text)] outline-none focus:border-[var(--video-editor-focus-border)]"
+						onValueChange={(value) => {
+							if (isNamedEasing(value)) updatePoint(point.id, { easing: value });
+						}}
 					/>
-					<button
-						type="button"
-						class="grid size-[22px] place-items-center rounded text-[var(--video-editor-muted)] hover:bg-[var(--video-editor-control-hover)] hover:text-[var(--video-editor-text)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)]"
-						aria-label={`${m.common_delete()} ${pointLabel(index)}`}
-						onclick={() => removePoint(point.id)}
-					>
-						<ThemeIcon role="delete" class="size-3.25" />
-					</button>
+					<Tip label={`${m.common_delete()} ${pointLabel(index)}`}>
+						{#snippet trigger(props)}
+							<button
+								{...props}
+								type="button"
+								class="grid size-[22px] place-items-center rounded text-[var(--video-editor-muted)] hover:bg-[var(--video-editor-control-hover)] hover:text-[var(--video-editor-text)] focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)]"
+								aria-label={`${m.common_delete()} ${pointLabel(index)}`}
+								onclick={() => removePoint(point.id)}
+							>
+								<ThemeIcon role="delete" class="size-3.25" />
+							</button>
+						{/snippet}
+					</Tip>
 				</div>
 			{/each}
 		</div>

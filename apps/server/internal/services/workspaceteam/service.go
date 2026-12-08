@@ -16,6 +16,7 @@ import (
 	"github.com/openpost/backend/internal/services/credentialguard"
 	"github.com/openpost/backend/internal/services/entitlements"
 	"github.com/openpost/backend/internal/services/notifications"
+	"github.com/openpost/backend/internal/textsearch"
 	"github.com/uptrace/bun"
 )
 
@@ -98,7 +99,9 @@ type Filters struct {
 
 type Member struct {
 	models.WorkspaceMember
-	Email string `bun:"email" json:"email"`
+	Email       string `bun:"email" json:"email"`
+	DisplayName string `bun:"display_name" json:"display_name"`
+	AvatarURL   string `bun:"avatar_url" json:"avatar_url"`
 }
 
 type Invitation struct {
@@ -255,7 +258,7 @@ func (s *Service) listMembers(ctx context.Context, workspaceID string, filters F
 		Model(&members).
 		ModelTableExpr("workspace_members AS workspace_member").
 		ColumnExpr("workspace_member.*").
-		ColumnExpr("u.email").
+		ColumnExpr("u.email, u.display_name, u.avatar_url").
 		Join("JOIN users AS u ON u.id = workspace_member.user_id").
 		Where("workspace_member.workspace_id = ?", workspaceID)
 	if filters.Status == models.WorkspaceMemberStatusActive || filters.Status == models.WorkspaceMemberStatusInactive {
@@ -265,9 +268,10 @@ func (s *Service) listMembers(ctx context.Context, workspaceID string, filters F
 		query = query.Where("workspace_member.role = ?", filters.Role)
 	}
 	if filters.Query != "" {
-		query = query.Where("LOWER(u.email) LIKE ?", "%"+filters.Query+"%")
+		pattern := textsearch.ContainsPattern(filters.Query)
+		query = query.Where("("+textsearch.Contains("u.email")+" OR "+textsearch.Contains("u.display_name")+")", pattern, pattern)
 	}
-	if err := query.OrderExpr("CASE WHEN workspace_member.status = 'active' THEN 0 ELSE 1 END, LOWER(u.email) ASC").Scan(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := query.OrderExpr("CASE WHEN workspace_member.status = 'active' THEN 0 ELSE 1 END, u.email ASC").Scan(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("list workspace members: %w", err)
 	}
 	return members, nil
@@ -287,7 +291,7 @@ func (s *Service) listInvitations(ctx context.Context, workspaceID string, filte
 		query = query.Where("role = ?", filters.Role)
 	}
 	if filters.Query != "" {
-		query = query.Where("LOWER(email) LIKE ?", "%"+filters.Query+"%")
+		query = query.Where(textsearch.Contains("email"), textsearch.ContainsPattern(filters.Query))
 	}
 	if err := query.OrderExpr("created_at DESC").Scan(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("list workspace invitations: %w", err)
@@ -458,7 +462,7 @@ func revokeExpiredInvitations(ctx context.Context, tx bun.Tx, workspaceID, email
 
 func ensureInvitationAvailable(ctx context.Context, db bun.IDB, workspaceID, email string, now time.Time) error {
 	memberCount, err := db.NewSelect().Model((*models.WorkspaceMember)(nil)).
-		Where("workspace_id = ? AND user_id IN (SELECT id FROM users WHERE LOWER(email) = ?)", workspaceID, email).
+		Where("workspace_id = ? AND user_id IN (SELECT id FROM users WHERE email = ?)", workspaceID, email).
 		Count(ctx)
 	if err != nil {
 		return err
@@ -615,7 +619,7 @@ func enforceInvitationResendLimit(
 	err := db.NewSelect().Model(&recent).
 		Where("invitation_id = ? AND actor_user_id = ? AND resent_at > ?", invitation.ID, actorUserID, windowStart).
 		Order("resent_at ASC").
-		Limit(InvitationResendLimit).
+		Limit(int64(InvitationResendLimit)).
 		Scan(ctx)
 	if err != nil {
 		return err
@@ -699,6 +703,11 @@ func (s *Service) acceptInvitation(ctx context.Context, tx bun.Tx, invitation mo
 	if err := reloadInvitation(ctx, tx, &invitation); err != nil {
 		return err
 	}
+	// Accepting again as the person who already joined is a success, so a
+	// repeated request never tells them their invitation failed.
+	if !invitation.AcceptedAt.IsZero() && invitation.AcceptedByUserID == userID {
+		return ensureActiveWorkspaceMember(ctx, tx, invitation.WorkspaceID, userID)
+	}
 	if err := validateInvitationAcceptance(invitation, NormalizeEmail(user.Email), now); err != nil {
 		return err
 	}
@@ -739,6 +748,19 @@ func validateInvitationAcceptance(invitation models.WorkspaceInvitation, userEma
 	}
 	if invitation.Email != userEmail {
 		return lifecycleError(ErrorForbidden, "workspace invitation belongs to a different email address")
+	}
+	return nil
+}
+
+func ensureActiveWorkspaceMember(ctx context.Context, db bun.IDB, workspaceID, userID string) error {
+	active, err := db.NewSelect().Model((*models.WorkspaceMember)(nil)).
+		Where("workspace_id = ? AND user_id = ? AND status = ?", workspaceID, userID, models.WorkspaceMemberStatusActive).
+		Count(ctx)
+	if err != nil {
+		return err
+	}
+	if active == 0 {
+		return lifecycleError(ErrorConflict, "workspace invitation already accepted")
 	}
 	return nil
 }
@@ -1073,7 +1095,7 @@ func (s *Service) ListAudit(ctx context.Context, workspaceID, actorUserID string
 	}
 	events := []models.WorkspaceAccessAuditEvent{}
 	err = s.db.NewSelect().Model(&events).Where("workspace_id = ?", workspaceID).
-		OrderExpr("created_at DESC, id DESC").Limit(limit).Scan(ctx)
+		OrderExpr("created_at DESC, id DESC").Limit(int64(limit)).Scan(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return events, nil
 	}
@@ -1109,18 +1131,13 @@ func (s *Service) lockWorkspaceAndRequireAdmin(ctx context.Context, tx bun.Tx, w
 }
 
 func lockWorkspace(ctx context.Context, tx bun.Tx, workspaceID string) error {
-	result, err := tx.NewUpdate().Model((*models.Workspace)(nil)).Set("name = name").Where("id = ?", workspaceID).Exec(ctx)
-	if err != nil {
-		return err
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected == 0 {
+	var lockedID string
+	err := tx.NewSelect().Model((*models.Workspace)(nil)).Column("id").
+		Where("id = ?", workspaceID).For("NO KEY UPDATE").Scan(ctx, &lockedID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return lifecycleError(ErrorNotFound, "workspace not found")
 	}
-	return nil
+	return err
 }
 
 func (s *Service) requireAnotherActiveAdmin(ctx context.Context, db bun.IDB, workspaceID, excludedUserID string) error {
@@ -1147,7 +1164,7 @@ func (s *Service) currentSeats(ctx context.Context, db bun.IDB, workspaceID stri
 	if err != nil {
 		return 0, err
 	}
-	return int64(activeMembers + pendingInvites), nil
+	return activeMembers + pendingInvites, nil
 }
 
 func (s *Service) seatDecision(ctx context.Context, workspaceID string) (entitlements.Decision, error) {
@@ -1272,7 +1289,7 @@ func (s *Service) notifyInvitation(ctx context.Context, invitation models.Worksp
 		return nil
 	}
 	var user models.User
-	if err := s.db.NewSelect().Model(&user).Where("LOWER(email) = ?", invitation.Email).Scan(ctx); errors.Is(err, sql.ErrNoRows) {
+	if err := s.db.NewSelect().Model(&user).Where("email = ?", invitation.Email).Scan(ctx); errors.Is(err, sql.ErrNoRows) {
 		return nil
 	} else if err != nil {
 		return err
@@ -1296,7 +1313,7 @@ func (s *Service) notifyInvitation(ctx context.Context, invitation models.Worksp
 }
 
 func normalizeFilters(filters Filters) Filters {
-	filters.Query = NormalizeEmail(filters.Query)
+	filters.Query = strings.TrimSpace(filters.Query)
 	filters.Role = strings.ToLower(strings.TrimSpace(filters.Role))
 	filters.Status = strings.ToLower(strings.TrimSpace(filters.Status))
 	return filters
@@ -1306,7 +1323,7 @@ func NormalizeEmail(email string) string { return strings.ToLower(strings.TrimSp
 
 func ValidRole(role string) bool {
 	switch role {
-	case models.WorkspaceRoleAdmin, models.WorkspaceRoleEditor, models.WorkspaceRoleViewer:
+	case models.WorkspaceRoleAdmin, models.WorkspaceRoleEditor, models.WorkspaceRoleClient, models.WorkspaceRoleViewer:
 		return true
 	default:
 		return false

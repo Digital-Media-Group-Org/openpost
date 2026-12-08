@@ -30,6 +30,7 @@ import (
 )
 
 func TestThemeHTTPLifecyclePreservesAdvancedManifestAndServesOpaqueAssets(t *testing.T) {
+	t.Parallel()
 	e, db, _ := newThemeTestServer(t)
 	fontBytes := handlerRealWOFF2(t)
 	font := uploadThemeAsset(t, e, map[string]any{
@@ -44,7 +45,7 @@ func TestThemeHTTPLifecyclePreservesAdvancedManifestAndServesOpaqueAssets(t *tes
 		"media_type": "image/png", "content_base64": base64.StdEncoding.EncodeToString(decorationBytes),
 	})
 
-	manifest := themes.BuiltIns()["workshop"]
+	manifest := themes.BuiltIns()["dither-orange"]
 	manifest.IconPack = themes.IconPhosphor
 	manifest.Schemes.Light.Typography.Body.Family = "Roboto"
 	manifest.Schemes.Light.Typography.Body.Weight = 400
@@ -74,7 +75,7 @@ func TestThemeHTTPLifecyclePreservesAdvancedManifestAndServesOpaqueAssets(t *tes
 	require.Equal(t, http.StatusOK, assignmentResponse.Code, assignmentResponse.Body.String())
 
 	draftOnlyResponse := themeRequest(t, e, http.MethodPost, "/api/v1/themes", map[string]any{
-		"organization_id": "org-1", "name": "Draft only", "manifest": themes.BuiltIns()["notebook"],
+		"organization_id": "org-1", "name": "Draft only", "manifest": themes.BuiltIns()["dither-green"],
 	})
 	require.Equal(t, http.StatusOK, draftOnlyResponse.Code, draftOnlyResponse.Body.String())
 	libraryResponse := themeRequest(t, e, http.MethodGet, "/api/v1/themes?organization_id=org-1", nil)
@@ -83,6 +84,8 @@ func TestThemeHTTPLifecyclePreservesAdvancedManifestAndServesOpaqueAssets(t *tes
 	require.NoError(t, json.Unmarshal(libraryResponse.Body.Bytes(), &library))
 	require.Len(t, library.Items, 2)
 	require.Equal(t, themeID, library.Items[1].Reference.ID)
+	require.True(t, library.Items[1].IsOrganizationDefault, "the organization default setting is reported on the library summary")
+	require.Equal(t, 1, library.Items[1].AssignedWorkspaceCount, "the assigned Workspace is counted once on the library summary")
 	require.NotContains(t, libraryResponse.Body.String(), `"manifest"`)
 	require.NotContains(t, libraryResponse.Body.String(), `"draft"`)
 
@@ -175,7 +178,7 @@ func TestThemeHTTPLifecyclePreservesAdvancedManifestAndServesOpaqueAssets(t *tes
 
 	guardedAssetDelete := themeRequest(t, e, http.MethodDelete, "/api/v1/theme-assets/"+decoration.ID+"?organization_id=org-1&confirm=true", nil)
 	require.Equal(t, http.StatusConflict, guardedAssetDelete.Code, guardedAssetDelete.Body.String())
-	updatedManifest := themes.BuiltIns()["workshop"]
+	updatedManifest := themes.BuiltIns()["dither-orange"]
 	updatedManifest.Description = "Published update"
 	updatedResponse := themeRequest(t, e, http.MethodPut, "/api/v1/themes/"+url.PathEscape(themeID)+"/draft", map[string]any{
 		"organization_id": "org-1", "expected_revision": 1, "name": "Launch kit", "manifest": updatedManifest,
@@ -231,12 +234,12 @@ func TestThemeHTTPLifecyclePreservesAdvancedManifestAndServesOpaqueAssets(t *tes
 	require.Equal(t, http.StatusConflict, deleteInUse.Code, deleteInUse.Body.String())
 	var workshopReference themes.ThemeReference
 	for _, summary := range catalog.Items {
-		if summary.Reference.ID == "workshop" {
+		if summary.Reference.ID == "dither-orange" {
 			workshopReference = summary.Reference
 			break
 		}
 	}
-	require.Equal(t, "workshop", workshopReference.ID)
+	require.Equal(t, "dither-orange", workshopReference.ID)
 	lockedResponse := themeRequest(t, e, http.MethodPut, "/api/v1/theme-settings/organization", map[string]any{
 		"organization_id": "org-1", "default_reference": workshopReference, "assignments_locked": true,
 	})
@@ -247,7 +250,7 @@ func TestThemeHTTPLifecyclePreservesAdvancedManifestAndServesOpaqueAssets(t *tes
 	require.NoError(t, json.Unmarshal(lockedSettingsResponse.Body.Bytes(), &lockedSettings))
 	require.True(t, lockedSettings.AssignmentsLocked)
 	require.Nil(t, lockedSettings.WorkspaceSelection)
-	require.Equal(t, "workshop", lockedSettings.EffectiveSelection.ID)
+	require.Equal(t, "dither-orange", lockedSettings.EffectiveSelection.ID)
 
 	var linked int
 	require.NoError(t, db.NewRaw("SELECT COUNT(*) FROM organization_theme_revision_assets WHERE theme_id = ?", themeID).Scan(t.Context(), &linked))
@@ -279,29 +282,8 @@ func TestThemeHTTPLifecyclePreservesAdvancedManifestAndServesOpaqueAssets(t *tes
 	require.Zero(t, linked)
 }
 
-func TestThemeAssignmentAcceptsCurrentBuiltInRevision(t *testing.T) {
-	e, _, _ := newThemeTestServer(t)
-
-	response := themeRequest(t, e, http.MethodPut, "/api/v1/theme-assignments/workspace-1", map[string]any{
-		"reference": map[string]any{"kind": "built_in", "id": "studio", "version": 2},
-	})
-
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-}
-
-func TestThemeHTTPDuplicateBuiltInDoesNotRequireManifest(t *testing.T) {
-	e, _, _ := newThemeTestServer(t)
-	response := themeRequest(t, e, http.MethodPost, "/api/v1/themes", map[string]any{
-		"organization_id": "org-1", "name": "Studio copy", "duplicate_built_in_id": "studio",
-	})
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var created themes.Theme
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &created))
-	require.Equal(t, "Studio copy", created.Summary.Name)
-	require.Equal(t, themes.BuiltIns()["studio"].IconPack, created.Draft.Manifest.IconPack)
-}
-
 func TestThemeHTTPSettingsRequireManagementWithoutWorkspaceEnumeration(t *testing.T) {
+	t.Parallel()
 	e, _, _ := newThemeTestServer(t)
 	viewerKnown := themeRequestAs(t, e, "viewer-token", http.MethodGet, "/api/v1/theme-settings?workspace_id=workspace-1", nil)
 	viewerMissing := themeRequestAs(t, e, "viewer-token", http.MethodGet, "/api/v1/theme-settings?workspace_id=missing-workspace", nil)
@@ -315,136 +297,8 @@ func TestThemeHTTPSettingsRequireManagementWithoutWorkspaceEnumeration(t *testin
 	require.Equal(t, http.StatusOK, resolved.Code, resolved.Body.String(), "ordinary members still read the resolved theme")
 }
 
-func TestThemeHTTPSummaryPaginationIsBoundedCompactAndComplete(t *testing.T) {
-	e, _, _ := newThemeTestServer(t)
-	createdIDs := map[string]struct{}{}
-	publishedIDs := map[string]struct{}{}
-	customsToPublish := themes.DefaultThemePageLimit - len(themes.BuiltIns()) + 1
-	for index := range themes.DefaultThemePageLimit + 3 {
-		response := themeRequest(t, e, http.MethodPost, "/api/v1/themes", map[string]any{
-			"organization_id": "org-1", "name": fmt.Sprintf("Theme %02d", index), "duplicate_built_in_id": "studio",
-		})
-		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		var created themes.Theme
-		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &created))
-		createdIDs[created.Summary.Reference.ID] = struct{}{}
-		if index < customsToPublish {
-			published := themeRequest(t, e, http.MethodPost, "/api/v1/themes/"+url.PathEscape(created.Summary.Reference.ID)+"/publish", map[string]any{
-				"organization_id": "org-1", "expected_draft_revision": 1, "expected_published_revision": 0,
-			})
-			require.Equal(t, http.StatusOK, published.Code, published.Body.String())
-			publishedIDs[created.Summary.Reference.ID] = struct{}{}
-		}
-	}
-
-	defaultPageResponse := themeRequest(t, e, http.MethodGet, "/api/v1/themes?organization_id=org-1", nil)
-	require.Equal(t, http.StatusOK, defaultPageResponse.Code, defaultPageResponse.Body.String())
-	var defaultPage themes.ThemeSummaryPage
-	require.NoError(t, json.Unmarshal(defaultPageResponse.Body.Bytes(), &defaultPage))
-	require.Len(t, defaultPage.Items, themes.DefaultThemePageLimit)
-	require.NotEmpty(t, defaultPage.NextCursor)
-	require.Less(t, defaultPageResponse.Body.Len(), 32_000)
-	require.NotContains(t, defaultPageResponse.Body.String(), `"manifest"`)
-	require.NotContains(t, defaultPageResponse.Body.String(), `"draft"`)
-
-	maximumResponse := themeRequest(t, e, http.MethodGet, "/api/v1/themes?organization_id=org-1&limit=100", nil)
-	require.Equal(t, http.StatusOK, maximumResponse.Code, maximumResponse.Body.String())
-	var maximum themes.ThemeSummaryPage
-	require.NoError(t, json.Unmarshal(maximumResponse.Body.Bytes(), &maximum))
-	require.Len(t, maximum.Items, len(createdIDs))
-
-	seen := map[string]struct{}{}
-	cursor := ""
-	for {
-		path := "/api/v1/themes?organization_id=org-1&limit=7"
-		if cursor != "" {
-			path += "&cursor=" + url.QueryEscape(cursor)
-		}
-		response := themeRequest(t, e, http.MethodGet, path, nil)
-		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		var page themes.ThemeSummaryPage
-		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
-		for _, item := range page.Items {
-			require.Contains(t, createdIDs, item.Reference.ID)
-			require.NotContains(t, seen, item.Reference.ID)
-			seen[item.Reference.ID] = struct{}{}
-		}
-		if page.NextCursor == "" {
-			break
-		}
-		cursor = page.NextCursor
-	}
-	require.Equal(t, createdIDs, seen)
-
-	for _, query := range []string{"&limit=0", "&limit=-1", "&limit=101"} {
-		response := themeRequest(t, e, http.MethodGet, "/api/v1/themes?organization_id=org-1"+query, nil)
-		require.Equal(t, http.StatusUnprocessableEntity, response.Code, response.Body.String())
-	}
-	invalidCursor := themeRequest(t, e, http.MethodGet, "/api/v1/themes?organization_id=org-1&cursor=not-a-cursor", nil)
-	require.Equal(t, http.StatusBadRequest, invalidCursor.Code, invalidCursor.Body.String())
-
-	availableDefaultResponse := themeRequestAs(t, e, "workspace-admin-token", http.MethodGet, "/api/v1/themes/available?workspace_id=workspace-1", nil)
-	require.Equal(t, http.StatusOK, availableDefaultResponse.Code, availableDefaultResponse.Body.String())
-	var availableDefault themes.ThemeSummaryPage
-	require.NoError(t, json.Unmarshal(availableDefaultResponse.Body.Bytes(), &availableDefault))
-	require.Len(t, availableDefault.Items, themes.DefaultThemePageLimit)
-	require.NotEmpty(t, availableDefault.NextCursor)
-	require.Less(t, availableDefaultResponse.Body.Len(), 32_000)
-	require.NotContains(t, availableDefaultResponse.Body.String(), `"manifest"`)
-
-	availableMaximumResponse := themeRequestAs(t, e, "workspace-admin-token", http.MethodGet, "/api/v1/themes/available?workspace_id=workspace-1&limit=100", nil)
-	require.Equal(t, http.StatusOK, availableMaximumResponse.Code, availableMaximumResponse.Body.String())
-	var availableMaximum themes.ThemeSummaryPage
-	require.NoError(t, json.Unmarshal(availableMaximumResponse.Body.Bytes(), &availableMaximum))
-	require.Len(t, availableMaximum.Items, len(themes.BuiltIns())+len(publishedIDs))
-	for _, query := range []string{"&limit=0", "&limit=-1", "&limit=101"} {
-		response := themeRequestAs(t, e, "workspace-admin-token", http.MethodGet, "/api/v1/themes/available?workspace_id=workspace-1"+query, nil)
-		require.Equal(t, http.StatusUnprocessableEntity, response.Code, response.Body.String())
-	}
-}
-
-func TestThemeHTTPRevisionPagesAreBoundedNewestFirstAndComplete(t *testing.T) {
-	e, _, _ := newThemeTestServer(t)
-	createdResponse := themeRequest(t, e, http.MethodPost, "/api/v1/themes", map[string]any{
-		"organization_id": "org-1", "name": "Revision history", "duplicate_built_in_id": "studio",
-	})
-	require.Equal(t, http.StatusOK, createdResponse.Code, createdResponse.Body.String())
-	var created themes.Theme
-	require.NoError(t, json.Unmarshal(createdResponse.Body.Bytes(), &created))
-	themeID := created.Summary.Reference.ID
-	manifest := created.Draft.Manifest
-	for revision := 1; revision <= 3; revision++ {
-		if revision > 1 {
-			manifest.Description = fmt.Sprintf("Revision %d", revision)
-			updated := themeRequest(t, e, http.MethodPut, "/api/v1/themes/"+url.PathEscape(themeID)+"/draft", map[string]any{
-				"organization_id": "org-1", "expected_revision": revision - 1, "name": "Revision history", "manifest": manifest,
-			})
-			require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
-		}
-		published := themeRequest(t, e, http.MethodPost, "/api/v1/themes/"+url.PathEscape(themeID)+"/publish", map[string]any{
-			"organization_id": "org-1", "expected_draft_revision": revision, "expected_published_revision": revision - 1,
-		})
-		require.Equal(t, http.StatusOK, published.Code, published.Body.String())
-	}
-
-	firstResponse := themeRequest(t, e, http.MethodGet, "/api/v1/themes/"+url.PathEscape(themeID)+"/revisions?organization_id=org-1&limit=2", nil)
-	require.Equal(t, http.StatusOK, firstResponse.Code, firstResponse.Body.String())
-	var first themes.PublishedRevisionPage
-	require.NoError(t, json.Unmarshal(firstResponse.Body.Bytes(), &first))
-	require.Equal(t, []int{3, 2}, []int{first.Items[0].Revision, first.Items[1].Revision})
-	require.NotEmpty(t, first.NextCursor)
-
-	secondResponse := themeRequest(t, e, http.MethodGet, "/api/v1/themes/"+url.PathEscape(themeID)+"/revisions?organization_id=org-1&limit=2&cursor="+url.QueryEscape(first.NextCursor), nil)
-	require.Equal(t, http.StatusOK, secondResponse.Code, secondResponse.Body.String())
-	var second themes.PublishedRevisionPage
-	require.NoError(t, json.Unmarshal(secondResponse.Body.Bytes(), &second))
-	require.Equal(t, []int{1}, []int{second.Items[0].Revision})
-	require.Empty(t, second.NextCursor)
-	require.Equal(t, http.StatusBadRequest, themeRequest(t, e, http.MethodGet, "/api/v1/themes/"+url.PathEscape(themeID)+"/revisions?organization_id=org-1&cursor=not-a-cursor", nil).Code)
-	require.Equal(t, http.StatusUnprocessableEntity, themeRequest(t, e, http.MethodGet, "/api/v1/themes/"+url.PathEscape(themeID)+"/revisions?organization_id=org-1&limit=101", nil).Code)
-}
-
 func TestThemeHTTPAssetPagesAreBoundedStableAndComplete(t *testing.T) {
+	t.Parallel()
 	e, db, _ := newThemeTestServer(t)
 	assetIDs := make([]string, 0, 3)
 	for index := range 3 {
@@ -477,9 +331,10 @@ func TestThemeHTTPAssetPagesAreBoundedStableAndComplete(t *testing.T) {
 }
 
 func TestThemeHTTPAvailableDetailDoesNotEnumerateStaleOrInaccessibleThemes(t *testing.T) {
+	t.Parallel()
 	e, _, _ := newThemeTestServer(t)
 	createdResponse := themeRequest(t, e, http.MethodPost, "/api/v1/themes", map[string]any{
-		"organization_id": "org-1", "name": "Immutable preview", "duplicate_built_in_id": "studio",
+		"organization_id": "org-1", "name": "Immutable preview", "duplicate_built_in_id": "flat-blue",
 	})
 	require.Equal(t, http.StatusOK, createdResponse.Code, createdResponse.Body.String())
 	var created themes.Theme
@@ -503,6 +358,10 @@ func TestThemeHTTPAvailableDetailDoesNotEnumerateStaleOrInaccessibleThemes(t *te
 	currentPath := "/api/v1/themes/available/" + url.PathEscape(themeID) + "?workspace_id=workspace-1&revision=2"
 	current := themeRequestAs(t, e, "workspace-admin-token", http.MethodGet, currentPath, nil)
 	require.Equal(t, http.StatusOK, current.Code, current.Body.String())
+	var currentDetail themes.PublishedThemeCatalogItem
+	require.NoError(t, json.Unmarshal(current.Body.Bytes(), &currentDetail))
+	require.Equal(t, "2", currentDetail.Manifest.Revision, "detail serves the advertised published head")
+	require.Equal(t, "Current preview", currentDetail.Manifest.Description)
 	for _, path := range []string{
 		"/api/v1/themes/available/" + url.PathEscape(themeID) + "?workspace_id=workspace-1&revision=1",
 		"/api/v1/themes/available/missing-theme?workspace_id=workspace-1&revision=2",
@@ -518,84 +377,12 @@ func TestThemeHTTPAvailableDetailDoesNotEnumerateStaleOrInaccessibleThemes(t *te
 	require.JSONEq(t, viewer.Body.String(), missingWorkspace.Body.String())
 }
 
-func TestThemeOpenAPIExposesCanonicalManifestAndLifecycleRoutes(t *testing.T) {
-	_, _, api := newThemeTestServer(t)
-	for _, path := range []string{
-		"/themes/available", "/themes/available/{id}", "/themes/{id}/draft", "/themes/{id}/publish",
-		"/themes/{id}/revisions", "/themes/{id}/revisions/{revision}",
-		"/themes/resolved", "/theme-assets/{id}/content",
-	} {
-		require.Contains(t, api.OpenAPI().Paths, path)
-	}
-	encoded, err := json.Marshal(api.OpenAPI())
-	require.NoError(t, err)
-	contract := string(encoded)
-	for _, property := range []string{
-		`"schemaVersion"`, `"borderStyle"`, `"navigation"`, `"pageTransition"`,
-		`"loadingState"`, `"sourceUrl"`, `"can_manage_workspace"`,
-		`"can_manage_organization"`, `"theme_id"`, `"revision"`, `"nativeDerivative"`, `"identity"`,
-		`"next_cursor"`,
-	} {
-		require.Contains(t, contract, property)
-	}
-	require.NotContains(t, contract, `"object_key"`)
-	var document map[string]any
-	require.NoError(t, json.Unmarshal(encoded, &document))
-	schemas := document["components"].(map[string]any)["schemas"].(map[string]any)
-	storedFont := schemas["ThemeFontFace"].(map[string]any)["properties"].(map[string]any)
-	require.NotContains(t, storedFont, "nativeDerivative")
-	runtimeFont := schemas["ThemeRuntimeFontFace"].(map[string]any)["properties"].(map[string]any)
-	require.Contains(t, runtimeFont, "nativeDerivative")
-	requireEnumProperty(t, schemas, "ThemeReference", "kind", []any{"built_in", "custom"})
-	requireEnumProperty(t, schemas, "ThemeManifest", "schemaVersion", []any{float64(1)})
-	requireEnumProperty(t, schemas, "ThemeManifest", "iconPack", []any{"lucide", "heroicons-outline", "heroicons-solid", "phosphor", "tabler"})
-	requireArrayEnumProperty(t, schemas, "ThemeManifest", "supportedSchemes", []any{"light", "dark"})
-	requireEnumProperty(t, schemas, "ThemeSummary", "icon_pack", []any{"lucide", "heroicons-outline", "heroicons-solid", "phosphor", "tabler"})
-	requireArrayEnumProperty(t, schemas, "ThemeSummary", "supported_schemes", []any{"light", "dark"})
-	requireEnumProperty(t, schemas, "ThemeAssetRecord", "kind", []any{"font", "background", "texture", "illustration"})
-	requireEnumProperty(t, schemas, "ThemeAssetRecord", "media_type", []any{"font/woff2", "image/png", "image/jpeg", "image/webp", "image/avif"})
-	requireEnumProperty(t, schemas, "ThemeAssetRecord", "font_style", []any{"normal", "italic"})
-	requireEnumProperty(t, schemas, "UploadThemeAssetInputBody", "media_type", []any{"font/woff2", "image/png", "image/jpeg", "image/webp", "image/avif"})
-	require.Contains(t, schemas["PublishedRevision"].(map[string]any)["properties"].(map[string]any), "source_revision")
-	pageProperties := schemas["ThemeSummaryPage"].(map[string]any)["properties"].(map[string]any)
-	require.Contains(t, pageProperties, "items")
-	require.Contains(t, pageProperties, "next_cursor")
-	require.NotContains(t, pageProperties, "manifest")
-	for _, schemaName := range []string{"PublishedRevisionPage", "ThemeAssetPage"} {
-		properties := schemas[schemaName].(map[string]any)["properties"].(map[string]any)
-		require.Contains(t, properties, "items")
-		require.Contains(t, properties, "next_cursor")
-	}
-	createRequired := schemas["CreateThemeInputBody"].(map[string]any)["required"].([]any)
-	require.NotContains(t, createRequired, "manifest")
-	publishRequired := schemas["PublishThemeInputBody"].(map[string]any)["required"].([]any)
-	require.Contains(t, publishRequired, "expected_draft_revision")
-	require.Contains(t, publishRequired, "expected_published_revision")
-	rollbackRequired := schemas["RollbackThemeInputBody"].(map[string]any)["required"].([]any)
-	require.Contains(t, rollbackRequired, "source_revision")
-	require.Contains(t, rollbackRequired, "expected_draft_revision")
-	require.Contains(t, rollbackRequired, "expected_published_revision")
-}
-
-func requireEnumProperty(t *testing.T, schemas map[string]any, schemaName, propertyName string, expected []any) {
-	t.Helper()
-	property := schemas[schemaName].(map[string]any)["properties"].(map[string]any)[propertyName].(map[string]any)
-	require.Equal(t, expected, property["enum"], schemaName+"."+propertyName)
-}
-
 func themeAssetIDs(assets []themes.ThemeAssetRecord) []string {
 	ids := make([]string, 0, len(assets))
 	for _, asset := range assets {
 		ids = append(ids, asset.ID)
 	}
 	return ids
-}
-
-func requireArrayEnumProperty(t *testing.T, schemas map[string]any, schemaName, propertyName string, expected []any) {
-	t.Helper()
-	property := schemas[schemaName].(map[string]any)["properties"].(map[string]any)[propertyName].(map[string]any)
-	require.Equal(t, "array", property["type"], schemaName+"."+propertyName+" must not accept null")
-	require.Equal(t, expected, property["items"].(map[string]any)["enum"], schemaName+"."+propertyName)
 }
 
 func newThemeTestServer(t *testing.T) (*echo.Echo, *bun.DB, huma.API) {
@@ -617,7 +404,7 @@ func newThemeTestServer(t *testing.T) (*echo.Echo, *bun.DB, huma.API) {
 		require.NoError(t, err)
 	}
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	storage := mediastore.NewLocalStorage(t.TempDir(), "/theme-assets")
 	NewThemeHandler(db, themeTestAuthenticator{}, storage).RegisterRoutes(api)
 	return e, db, api

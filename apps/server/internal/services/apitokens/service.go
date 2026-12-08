@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -73,7 +74,11 @@ type GeneratedToken struct {
 }
 
 type GenerateOptions struct {
-	ExpiresAt          *time.Time
+	ExpiresAt *time.Time
+	// NeverExpires stores the token without an expiry, so it stays valid
+	// until it is revoked. It is an explicit choice: a nil ExpiresAt still
+	// means the default lifetime, and combining both is rejected.
+	NeverExpires       bool
 	WorkspaceID        string
 	OrganizationID     string
 	IdentityProviderID string
@@ -120,6 +125,11 @@ func (s *Service) generateTokenWithOptions(
 	if scope == ScopeExternalApp && (strings.TrimSpace(options.InstallationID) == "" || strings.TrimSpace(options.Audience) == "") {
 		return nil, ErrInvalidScope
 	}
+	// An MCP token tied to an installation is how an OAuth-registered MCP
+	// client connects; it must name its resource so audience checks apply.
+	if strings.TrimSpace(options.InstallationID) != "" && (strings.TrimSpace(options.Audience) == "" || scope == ScopeCLI || scope == ScopeAPIRead || scope == ScopeAPIWrite) {
+		return nil, ErrInvalidScope
+	}
 	name, err = NormalizeName(name)
 	if err != nil {
 		return nil, ErrInvalidName
@@ -133,14 +143,9 @@ func (s *Service) generateTokenWithOptions(
 	tokenPrefix, tokenHash := HashToken(secret)
 	rawToken := strings.Join([]string{TokenPrefix, tokenPrefix, secret}, "_")
 
-	var expiry time.Time
-	if options.ExpiresAt != nil {
-		expiry = options.ExpiresAt.UTC()
-	} else {
-		expiry = now.Add(DefaultExpiration)
-	}
-	if !expiry.After(now) || expiry.After(now.Add(MaximumExpiration+expiryClockSkewLeeway)) {
-		return nil, ErrInvalidExpiry
+	expiry, err := tokenExpiry(options, now)
+	if err != nil {
+		return nil, err
 	}
 
 	model := &models.APIToken{
@@ -166,6 +171,27 @@ func (s *Service) generateTokenWithOptions(
 	}
 
 	return &GeneratedToken{Token: rawToken, Model: model}, nil
+}
+
+// tokenExpiry resolves the stored expiry. A zero result means the token
+// never expires and is stored as NULL. Dated tokens keep the one-year cap,
+// so every long-lived token is visibly marked as never expiring rather than
+// hidden behind a distant date.
+func tokenExpiry(options GenerateOptions, now time.Time) (time.Time, error) {
+	if options.NeverExpires {
+		if options.ExpiresAt != nil {
+			return time.Time{}, ErrInvalidExpiry
+		}
+		return time.Time{}, nil
+	}
+	expiry := now.Add(DefaultExpiration)
+	if options.ExpiresAt != nil {
+		expiry = options.ExpiresAt.UTC()
+	}
+	if !expiry.After(now) || expiry.After(now.Add(MaximumExpiration+expiryClockSkewLeeway)) {
+		return time.Time{}, ErrInvalidExpiry
+	}
+	return expiry, nil
 }
 
 func NormalizeScope(scope string) (string, error) {
@@ -294,7 +320,9 @@ func (s *Service) validateMatchedToken(ctx context.Context, token *models.APITok
 		return nil, err
 	}
 	delegatedScopes := ""
-	if token.Scope == ScopeExternalApp {
+	// Any credential issued to an installation stops working when the
+	// installation is revoked, whichever scope it carries.
+	if token.InstallationID != "" {
 		var installation models.ExternalAppInstallation
 		if err := s.db.NewSelect().Model(&installation).
 			Where("id = ? AND revoked_at IS NULL", token.InstallationID).Scan(ctx); err != nil {
@@ -304,6 +332,9 @@ func (s *Service) validateMatchedToken(ctx context.Context, token *models.APITok
 			return nil, err
 		}
 		delegatedScopes = installation.Scopes
+		if token.Scope == ScopeMCP || token.Scope == ScopeMCPRead {
+			delegatedScopes = MCPDelegatedScopes(token.Scope)
+		}
 	}
 
 	return &Principal{
@@ -360,4 +391,17 @@ func parseToken(rawToken string) (string, string, error) {
 		return "", "", ErrInvalidToken
 	}
 	return prefix, secret, nil
+}
+
+// MCPDelegatedScopes is the granular permission set behind an installation's
+// MCP token. mcp:read maps to the read scopes and mcp:full adds the write ones.
+// events:subscribe is never part of MCP access.
+func MCPDelegatedScopes(mcpScope string) string {
+	read := []string{"accounts:read", "media:read", "publications:read", "workspace:read"}
+	if mcpScope != ScopeMCP {
+		return strings.Join(read, " ")
+	}
+	full := slices.Concat(read, []string{"drafts:write", "media:write", "publications:cancel", "publications:publish", "publications:schedule"})
+	slices.Sort(full)
+	return strings.Join(full, " ")
 }

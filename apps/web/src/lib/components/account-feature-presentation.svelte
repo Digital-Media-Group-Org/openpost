@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Label } from '$lib/components/ui/label';
-	import { m } from '$lib/paraglide/messages';
-	import type { components } from '$lib/api/types';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import type { components } from '#lib/api/types.js';
 
 	type Feature = components['schemas']['FeatureStateResponse'];
 
@@ -134,9 +134,6 @@
 					<h3 class="text-sm font-semibold tracking-tight">
 						{m.account_setup_inbox_title()}
 					</h3>
-					<p class="text-xs leading-5 text-muted-foreground">
-						{m.account_setup_inbox_description()}
-					</p>
 				</div>
 				<div class="divide-y overflow-hidden rounded-lg border bg-card">
 					{#each inboxKeys as key (key)}

@@ -1,5 +1,11 @@
 <script lang="ts">
 	import CookieIcon from '@lucide/svelte/icons/cookie';
+	import LockOpenIcon from '@lucide/svelte/icons/lock-open';
+	import AudioWaveformIcon from '@lucide/svelte/icons/audio-waveform';
+	import UnfoldHorizontalIcon from '@lucide/svelte/icons/unfold-horizontal';
+	import FoldHorizontalIcon from '@lucide/svelte/icons/fold-horizontal';
+	import ArrowLeftToLineIcon from '@lucide/svelte/icons/arrow-left-to-line';
+	import ScissorsLineDashedIcon from '@lucide/svelte/icons/scissors-line-dashed';
 	import CloudIcon from '@lucide/svelte/icons/cloud';
 	import ZoomInIcon from '@lucide/svelte/icons/zoom-in';
 	import ZoomOutIcon from '@lucide/svelte/icons/zoom-out';
@@ -9,6 +15,7 @@
 	import VolumeXIcon from '@lucide/svelte/icons/volume-x';
 	import Volume1Icon from '@lucide/svelte/icons/volume-1';
 	import Volume2Icon from '@lucide/svelte/icons/volume-2';
+	import MicIcon from '@lucide/svelte/icons/mic';
 
 	import AlignCenterHorizontalIcon from '@lucide/svelte/icons/align-center-horizontal';
 	import AlignCenterVerticalIcon from '@lucide/svelte/icons/align-center-vertical';
@@ -23,6 +30,7 @@
 	import BringToFrontIcon from '@lucide/svelte/icons/bring-to-front';
 	import BrushIcon from '@lucide/svelte/icons/brush';
 	import CaptionsIcon from '@lucide/svelte/icons/captions';
+	import AudioLinesIcon from '@lucide/svelte/icons/audio-lines';
 	import CircleIcon from '@lucide/svelte/icons/circle';
 	import CircleDashedIcon from '@lucide/svelte/icons/circle-dashed';
 	import ClapperboardIcon from '@lucide/svelte/icons/clapperboard';
@@ -105,11 +113,13 @@
 			'editor-animation': FilmIcon,
 			'editor-backgrounds': PanelsTopLeftIcon,
 			'editor-captions': CaptionsIcon,
+			'editor-speech': AudioLinesIcon,
 			'editor-cut': ScissorsIcon,
 			'editor-effects': WandSparklesIcon,
 			'editor-media': ImagesIcon,
 			'editor-move': MoveIcon,
 			'editor-record': VideoIcon,
+			'editor-voiceover': MicIcon,
 			'editor-scenes': ClapperboardIcon,
 			'editor-shapes': ShapesIcon,
 			'editor-shape-rectangle': RectangleHorizontalIcon,
@@ -167,6 +177,12 @@
 			'editor-solo': RadioIcon,
 			'editor-stop': SquareIcon,
 			'editor-paint': BrushIcon,
+			'editor-unlock': LockOpenIcon,
+			'editor-skim': AudioWaveformIcon,
+			'editor-trim-tools': UnfoldHorizontalIcon,
+			'editor-ripple-trim': FoldHorizontalIcon,
+			'editor-ripple-delete': ArrowLeftToLineIcon,
+			'editor-split': ScissorsLineDashedIcon,
 			cookie: CookieIcon,
 			cloud: CloudIcon,
 			pending: CircleDashedIcon,

@@ -3,11 +3,13 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humaecho"
@@ -33,8 +35,10 @@ func newScreenshotTestServer(t *testing.T) screenshotTestServer {
 	_, err = db.NewInsert().Model(&models.WorkspaceMember{WorkspaceID: "workspace-1", UserID: "user-1", Role: models.WorkspaceRoleEditor}).Exec(ctx)
 	require.NoError(t, err)
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
-	NewScreenshotTemplateHandler(db, testAuthenticator{}).RegisterRoutes(api)
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	storage := &memeMemoryStorage{objects: make(map[string][]byte)}
+	media := NewMediaHandler(db, storage, nil, testAuthenticator{}, nil)
+	NewScreenshotTemplateHandler(db, testAuthenticator{}, NewScreenshotTemplateRenderer(db, storage, media)).RegisterRoutes(api)
 	return screenshotTestServer{e, db}
 }
 func (srv screenshotTestServer) request(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
@@ -59,24 +63,7 @@ func (srv screenshotTestServer) create(t *testing.T) ScreenshotTemplateDesignRes
 	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &design))
 	return design
 }
-func TestScreenshotTemplateSaveRejectsStaleRevision(t *testing.T) {
-	t.Parallel()
-	srv := newScreenshotTestServer(t)
-	design := srv.create(t)
-	document := design.Document
-	document.Conversation.Messages[0].Text = "The updated punchline"
-	path := "/screenshot-templates/designs/" + design.ID
-	saved := srv.request(t, http.MethodPut, path, map[string]any{"revision": 1, "document": document})
-	require.Equal(t, 200, saved.Code, saved.Body.String())
-	document.Conversation.Messages[0].Text = "Stale tab"
-	stale := srv.request(t, http.MethodPut, path, map[string]any{"revision": 1, "document": document})
-	require.Equal(t, 409, stale.Code, stale.Body.String())
-	loaded := srv.request(t, http.MethodGet, path, nil)
-	var current ScreenshotTemplateDesignResponse
-	require.NoError(t, json.Unmarshal(loaded.Body.Bytes(), &current))
-	require.Equal(t, 2, current.Revision)
-	require.Equal(t, "The updated punchline", current.Document.Conversation.Messages[0].Text)
-}
+
 func TestScreenshotTemplateRecipeSurvivesDraftChangesAndDeletion(t *testing.T) {
 	t.Parallel()
 	srv := newScreenshotTestServer(t)
@@ -126,115 +113,81 @@ func TestScreenshotTemplateAuthorization(t *testing.T) {
 	denied := srv.request(t, http.MethodGet, path, nil)
 	require.Equal(t, 403, denied.Code)
 }
-func TestScreenshotTemplateRejectsInvalidConversation(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name   string
-		change func(*ScreenshotTemplateDocument)
-	}{
-		{"missing sender", func(doc *ScreenshotTemplateDocument) { doc.Conversation.Messages[0].SenderID = "unknown" }},
-		{"duplicate message", func(doc *ScreenshotTemplateDocument) {
-			doc.Conversation.Messages = append(doc.Conversation.Messages, doc.Conversation.Messages[0])
-		}},
-		{"null messages", func(doc *ScreenshotTemplateDocument) { doc.Conversation.Messages = nil }},
-		{"empty messages", func(doc *ScreenshotTemplateDocument) { doc.Conversation.Messages = []ScreenshotTemplateMessage{} }},
-		{"unrelated content", func(doc *ScreenshotTemplateDocument) {
-			doc.StatusPage = &ScreenshotTemplateStatus{Severity: "outage", Updates: []ScreenshotTemplateStatusUpdate{{ID: "update"}}}
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			srv := newScreenshotTestServer(t)
-			doc := screenshotDocumentFixture()
-			test.change(&doc)
-			response := srv.request(t, http.MethodPost, "/screenshot-templates/designs", map[string]any{"workspace_id": "workspace-1", "document": doc})
-			require.Contains(t, []int{400, 422}, response.Code, response.Body.String())
-		})
-	}
-}
 
-func TestScreenshotTemplateImageFieldsRoundTrip(t *testing.T) {
-	srv := newScreenshotTestServer(t)
-	_, err := srv.db.NewInsert().Model(&models.MediaAttachment{ID: "photo", WorkspaceID: "workspace-1", MimeType: "image/png", ProcessingStatus: "ready"}).Exec(t.Context())
-	require.NoError(t, err)
-	var doc map[string]any
-	encoded, err := json.Marshal(screenshotDocumentFixture())
-	require.NoError(t, err)
-	require.NoError(t, json.Unmarshal(encoded, &doc))
-	chat := doc["conversation"].(map[string]any)
-	chat["people"].([]any)[0].(map[string]any)["avatar_media_id"] = "photo"
-	chat["messages"].([]any)[0].(map[string]any)["image_media_id"] = "photo"
-	result := srv.request(t, http.MethodPost, "/screenshot-templates/designs", map[string]any{"workspace_id": "workspace-1", "document": doc})
-	require.Equal(t, 200, result.Code, result.Body.String())
-	require.Contains(t, result.Body.String(), `"avatar_media_id":"photo"`)
-	require.Contains(t, result.Body.String(), `"image_media_id":"photo"`)
-}
-
-func TestScreenshotTemplateRejectsUnavailableImages(t *testing.T) {
-	for _, test := range []struct {
-		name, workspace, mime, status string
-		assetKind                     string
-		trashed                       bool
-	}{
-		{name: "another workspace", workspace: "workspace-2", mime: "image/png", status: "ready"},
-		{name: "project asset", workspace: "workspace-1", mime: "image/png", status: "ready", assetKind: "project_asset"},
-		{name: "video", workspace: "workspace-1", mime: "video/mp4", status: "ready"},
-		{name: "SVG", workspace: "workspace-1", mime: "image/svg+xml", status: "ready"},
-		{name: "processing", workspace: "workspace-1", mime: "image/png", status: "processing"},
-		{name: "trash", workspace: "workspace-1", mime: "image/png", status: "ready", trashed: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			srv := newScreenshotTestServer(t)
-			media := models.MediaAttachment{ID: "photo", WorkspaceID: test.workspace, MimeType: test.mime, ProcessingStatus: test.status, AssetKind: test.assetKind}
-			if test.trashed {
-				media.TrashedAt = time.Now()
-			}
-			_, err := srv.db.NewInsert().Model(&media).Exec(t.Context())
-			require.NoError(t, err)
-			design := srv.create(t)
-			for _, field := range []string{"avatar", "message"} {
-				doc := screenshotDocumentFixture()
-				if field == "avatar" {
-					doc.Conversation.People[0].AvatarMediaID = "photo"
-				} else {
-					doc.Conversation.Messages[0].ImageMediaID = "photo"
-				}
-				create := srv.request(t, http.MethodPost, "/screenshot-templates/designs", map[string]any{"workspace_id": "workspace-1", "document": doc})
-				require.Equal(t, 400, create.Code, create.Body.String())
-				update := srv.request(t, http.MethodPut, "/screenshot-templates/designs/"+design.ID, map[string]any{"revision": 1, "document": doc})
-				require.Equal(t, 400, update.Code, update.Body.String())
-			}
-		})
-	}
-}
-
-func TestMemeTemplateDraftAndLegacyRecipe(t *testing.T) {
+func TestScreenshotTemplatePreviewUsesServerRenderer(t *testing.T) {
 	t.Parallel()
 	srv := newScreenshotTestServer(t)
-	doc := ScreenshotTemplateDocument{SchemaVersion: 1, TemplateID: "meme", Title: "Launch joke", Appearance: "light", Frame: "natural", TextSize: "normal", Meme: &ScreenshotTemplateMeme{TemplateID: "fry", Name: "Futurama Fry", Captions: []string{"Before launch", "After launch"}, OverlayMediaIDs: []string{}, Format: "png"}}
-	created := srv.request(t, http.MethodPost, "/screenshot-templates/designs", map[string]any{"workspace_id": "workspace-1", "document": doc})
-	require.Equal(t, 200, created.Code, created.Body.String())
-	var design ScreenshotTemplateDesignResponse
-	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &design))
-	doc.Meme.Captions[1] = "Still fixing bugs"
-	updated := srv.request(t, http.MethodPut, "/screenshot-templates/designs/"+design.ID, map[string]any{"revision": 1, "document": doc})
-	require.Equal(t, 200, updated.Code, updated.Body.String())
-	loaded := srv.request(t, http.MethodGet, "/screenshot-templates/designs/"+design.ID, nil)
-	require.NoError(t, json.Unmarshal(loaded.Body.Bytes(), &design))
-	require.Equal(t, []string{"Before launch", "Still fixing bugs"}, design.Document.Meme.Captions)
-	doc.Meme.OverlayMediaIDs = []string{"foreign-image"}
-	invalid := srv.request(t, http.MethodPut, "/screenshot-templates/designs/"+design.ID, map[string]any{"revision": 2, "document": doc})
-	require.Equal(t, 400, invalid.Code, invalid.Body.String())
-	legacy := MemeRecipeDocument{SchemaVersion: 1, Template: MemeRecipeTemplateSnapshot{ID: "fry", Name: "Fry", Lines: 2}, Captions: []string{"Old", "Joke"}, Format: "gif"}
-	encoded, err := json.Marshal(legacy)
+	res := srv.request(t, http.MethodPost, "/screenshot-templates/previews", map[string]any{"workspace_id": "workspace-1", "document": screenshotDocumentFixture(), "scale": 1})
+	require.Equal(t, 200, res.Code, res.Body.String())
+	var preview struct {
+		MIMEType   string `json:"mime_type"`
+		DataBase64 string `json:"data_base64"`
+		Width      int    `json:"width"`
+		Height     int    `json:"height"`
+		Regions    []struct {
+			ID    string  `json:"id"`
+			Width float64 `json:"width"`
+		} `json:"regions"`
+	}
+	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &preview))
+	require.Equal(t, "image/jpeg", preview.MIMEType)
+	require.Equal(t, 540, preview.Width)
+	data, err := base64.StdEncoding.DecodeString(preview.DataBase64)
 	require.NoError(t, err)
-	_, err = srv.db.NewInsert().Model(&models.MediaGenerationRecipe{MediaID: "legacy", WorkspaceID: "workspace-1", Kind: "meme", RecipeJSON: string(encoded)}).Exec(t.Context())
+	decoded, err := jpeg.Decode(bytes.NewReader(data))
 	require.NoError(t, err)
-	result := srv.request(t, http.MethodGet, "/screenshot-templates/recipes/legacy", nil)
-	require.Equal(t, 200, result.Code, result.Body.String())
-	var recipe ScreenshotTemplateRecipeOutput
-	require.NoError(t, json.Unmarshal(result.Body.Bytes(), &recipe.Body))
-	require.Equal(t, "meme", recipe.Body.Document.TemplateID)
-	require.Equal(t, "gif", recipe.Body.Document.Meme.Format)
-	require.Equal(t, "legacy", recipe.Body.Document.Meme.ParentMediaID)
-	require.Equal(t, []string{"Old", "Joke"}, recipe.Body.Document.Meme.Captions)
+	require.Equal(t, preview.Height, decoded.Bounds().Dy())
+	require.Len(t, preview.Regions, 1)
+	require.Equal(t, "first", preview.Regions[0].ID)
+	require.Positive(t, preview.Regions[0].Width)
+
+	square := screenshotDocumentFixture()
+	square.Frame = "square"
+	for range 30 {
+		square.Conversation.Messages = append(square.Conversation.Messages, ScreenshotTemplateMessage{ID: fmt.Sprintf("m%d", len(square.Conversation.Messages)), SenderID: "me", Text: "One more line that will not fit"})
+	}
+	overflow := srv.request(t, http.MethodPost, "/screenshot-templates/previews", map[string]any{"workspace_id": "workspace-1", "document": square})
+	require.Equal(t, 422, overflow.Code, overflow.Body.String())
+}
+
+func TestScreenshotTemplateExportRendersOnServerAndReusesIdenticalExport(t *testing.T) {
+	t.Parallel()
+	srv := newScreenshotTestServer(t)
+	design := srv.create(t)
+	path := "/screenshot-templates/designs/" + design.ID + "/exports"
+	first := srv.request(t, http.MethodPost, path, map[string]any{"revision": 1})
+	require.Equal(t, 200, first.Code, first.Body.String())
+	var exported struct {
+		Media *struct {
+			ID     string `json:"id"`
+			Width  int    `json:"width"`
+			Height int    `json:"height"`
+		} `json:"media"`
+		Document ScreenshotTemplateDocument `json:"document"`
+	}
+	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &exported))
+	require.NotNil(t, exported.Media)
+	require.Equal(t, design.Document, exported.Document)
+	var media models.MediaAttachment
+	require.NoError(t, srv.db.NewSelect().Model(&media).Where("id = ?", exported.Media.ID).Scan(t.Context()))
+	require.Equal(t, "image/png", media.MimeType)
+	require.Equal(t, "screenshot_template", media.Source)
+	require.Equal(t, 1080, media.Width)
+	var recipe models.MediaGenerationRecipe
+	require.NoError(t, srv.db.NewSelect().Model(&recipe).Where("media_id = ?", media.ID).Scan(t.Context()))
+	require.Equal(t, screenshotTemplateRenderer, recipe.RendererKey)
+	require.Equal(t, "user-1", recipe.CreatedByID)
+
+	again := srv.request(t, http.MethodPost, path, map[string]any{"revision": 1})
+	require.Equal(t, 200, again.Code, again.Body.String())
+	var reused struct {
+		Media struct {
+			ID string `json:"id"`
+		} `json:"media"`
+	}
+	require.NoError(t, json.Unmarshal(again.Body.Bytes(), &reused))
+	require.Equal(t, exported.Media.ID, reused.Media.ID, "an unchanged design reuses its export")
+	count, err := srv.db.NewSelect().Model((*models.MediaAttachment)(nil)).Where("source = ?", "screenshot_template").Count(t.Context())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, count)
 }

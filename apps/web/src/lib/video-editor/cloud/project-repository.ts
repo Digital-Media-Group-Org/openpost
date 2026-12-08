@@ -1,3 +1,4 @@
+import { captureTelemetryEvent } from '@openpost/telemetry';
 import { isAudioCodecSupported } from '../media/audio-codec-support';
 import { isProResCodec } from '../media/prores-decoder';
 import { editorAssetMetadataSchema, type EditorAssetMetadata } from './asset-metadata';
@@ -16,28 +17,29 @@ import {
 	videoProjectAssetsQueryOptions,
 	videoProjectConflictsQueryOptions,
 	videoProjectDetailQueryOptions,
-	videoProjectListQueryOptions,
+	videoProjectSummariesQueryOptions,
 	videoProjectQueryKeys,
 	videoProjectRevisionsQueryOptions
 } from '@openpost/query-catalog';
 import { z } from 'zod';
-import { browser } from '$app/environment';
-import { client } from '$lib/api/client';
-import { queryClient } from '$lib/query/client';
-import { mediaQueryAPI } from '$lib/query/media';
-import { videoProjectQueryAPI } from '$lib/query/video-projects';
-import type { MediaMetadata } from '$lib/video-editor/media/types';
+import { browser } from '$app/env';
+import { client } from '#lib/api/client.ts';
+import { queryClient } from '#lib/query/client.ts';
+import { mediaQueryAPI } from '#lib/query/media.ts';
+import { videoProjectQueryAPI } from '#lib/query/video-projects.ts';
+import type { MediaMetadata } from '@openpost/editor-shared/media';
 import {
 	cacheCloudProjectDocument,
 	offlineMediaURL,
-	purgeCloudVideoProjectOfflineData,
 	readOfflineCloudProject
 } from './offline-project-cache';
+import {
+	VIDEO_PROJECT_DEVICE_KEY as DEVICE_KEY,
+	VIDEO_PROJECT_OUTBOX_DATABASE as OUTBOX_DATABASE
+} from './device-data';
 
-const OUTBOX_DATABASE = 'openpost-video-project-sync';
 const OUTBOX_STORE = 'state';
 const OUTBOX_KEY = 'mutation-outbox-v1';
-const DEVICE_KEY = 'openpost:video-project-device-id:v1';
 
 const pendingVideoProjectMutationSchema = z.object({
 	projectId: z.string(),
@@ -59,33 +61,13 @@ const pendingVideoProjectMutationSchema = z.object({
 	attempts: z.number()
 });
 const cloudDocumentSchema = z.looseObject({});
-const cloudDocumentFamilySchema = z.looseObject({
-	schemaFamily: z.string().optional()
-});
 type CloudVideoProjectDocument = components['schemas']['VideoProjectResponse']['document'];
 
-export function purgeCloudVideoProjectDeviceData(): void {
-	if (!browser) return;
-	localStorage.removeItem(DEVICE_KEY);
-	indexedDB.deleteDatabase(OUTBOX_DATABASE);
-	purgeCloudVideoProjectOfflineData();
-}
+import type { CloudVideoProject } from './types';
+export type { CloudVideoProject };
 
-export interface CloudVideoProject<TDocument extends object> {
-	id: string;
-	workspaceId: string;
-	name: string;
-	headRevision: number;
-	document: TDocument;
-	syncStatus: 'pending' | 'uploading' | 'saving' | 'synced' | 'needs_attention';
-	attentionReason: string;
-	trashedAt: string;
-	updatedAt: string;
-}
-
-export function cloudVideoProjectFamily(project: CloudVideoProject<object>): string {
-	const result = cloudDocumentFamilySchema.safeParse(project.document);
-	return result.success ? (result.data.schemaFamily ?? '') : '';
+export interface CloudVideoProjectSummary extends Omit<CloudVideoProject<object>, 'document'> {
+	schemaFamily: string;
 }
 
 export interface CloudVideoProjectRevision<TDocument extends object> {
@@ -172,28 +154,25 @@ function deviceId(): string {
 	return created;
 }
 
-function cloudProject<TDocument extends object>(raw: {
-	id: string;
-	workspace_id: string;
-	name: string;
-	head_revision: number;
-	document: CloudVideoProjectDocument;
-	sync_status: CloudVideoProject<TDocument>['syncStatus'];
-	attention_reason?: string;
-	trashed_at?: string;
-	updated_at: string;
-}): CloudVideoProject<TDocument> {
+function cloudProjectMetadata(
+	raw: Omit<components['schemas']['VideoProjectResponse'], 'document'>
+): Omit<CloudVideoProject<object>, 'document'> {
 	return {
 		id: raw.id,
 		workspaceId: raw.workspace_id,
 		name: raw.name,
 		headRevision: raw.head_revision,
-		document: documentFromAPI<TDocument>(raw.document),
 		syncStatus: raw.sync_status,
 		attentionReason: raw.attention_reason ?? '',
 		trashedAt: raw.trashed_at ?? '',
 		updatedAt: raw.updated_at
 	};
+}
+
+function cloudProject<TDocument extends object>(
+	raw: components['schemas']['VideoProjectResponse']
+): CloudVideoProject<TDocument> {
+	return { ...cloudProjectMetadata(raw), document: documentFromAPI<TDocument>(raw.document) };
 }
 
 function documentFromAPI<TDocument extends object>(value: CloudVideoProjectDocument): TDocument {
@@ -235,11 +214,14 @@ export class CloudVideoProjectRepository<TDocument extends object> {
 		]);
 	}
 
-	async list(includeTrash = false): Promise<CloudVideoProject<TDocument>[]> {
+	async listSummaries(includeTrash = false): Promise<CloudVideoProjectSummary[]> {
 		const data = await queryClient.query(
-			videoProjectListQueryOptions(videoProjectQueryAPI, this.workspaceId, includeTrash)
+			videoProjectSummariesQueryOptions(videoProjectQueryAPI, this.workspaceId, includeTrash)
 		);
-		return data.map((project) => cloudProject<TDocument>(project));
+		return data.map((project) => ({
+			...cloudProjectMetadata(project),
+			schemaFamily: project.schema_family
+		}));
 	}
 
 	async get(id: string): Promise<CloudVideoProject<TDocument>> {
@@ -289,6 +271,10 @@ export class CloudVideoProjectRepository<TDocument extends object> {
 		if (error || !data) throw new Error('Could not create Cloud Video Project');
 		queryClient.setQueryData(videoProjectQueryKeys.detail(this.workspaceId, data.id), data);
 		await this.invalidateLists();
+		captureTelemetryEvent('video project created', {
+			source: 'unknown',
+			storage: 'cloud'
+		});
 		return cloudProject<TDocument>(data);
 	}
 
@@ -492,6 +478,7 @@ export class CloudVideoProjectRepository<TDocument extends object> {
 				const fileSize = item.size ?? asset.size;
 				const duration =
 					(item.duration_ms ?? 0) > 0 ? (item.duration_ms ?? 0) / 1000 : (probe?.duration ?? 0);
+
 				const mediaKind =
 					probe?.codec === 'lottie' &&
 					(mimeType === 'application/zip' || mimeType === 'application/json')
@@ -510,7 +497,7 @@ export class CloudVideoProjectRepository<TDocument extends object> {
 					remoteThumbnailUrl: item.thumbnail_url || item.poster_thumbnail_url || undefined,
 					offlineUrl: offlineMediaURL(this.workspaceId, id, asset.stable_media_id),
 					contentHash: asset.sha256 || undefined,
-					fileName: asset.original_filename,
+					fileName: item.original_filename || asset.original_filename,
 					fileSize,
 					mimeType,
 					duration,
@@ -575,6 +562,23 @@ export class CloudVideoProjectRepository<TDocument extends object> {
 		]);
 	}
 
+	/** Renames the Workspace media behind a project asset; the extension stays. */
+	async renameMedia(id: string, stableMediaId: string, fileName: string): Promise<void> {
+		const asset = (await this.listAssets(id)).find(
+			(candidate) => candidate.stable_media_id === stableMediaId
+		);
+		if (!asset?.media_id) throw new Error('Could not find the Cloud Video Project asset');
+		const { error } = await client.PATCH('/media/{id}', {
+			params: { path: { id: asset.media_id } },
+			body: { original_filename: fileName }
+		});
+		if (error) throw new Error('Could not rename the Cloud Video Project media');
+		await queryClient.invalidateQueries({
+			queryKey: mediaQueryKeys.all(this.workspaceId),
+			refetchType: 'none'
+		});
+	}
+
 	async reserveAsset(
 		id: string,
 		input: {
@@ -596,7 +600,12 @@ export class CloudVideoProjectRepository<TDocument extends object> {
 				size: input.size,
 				sha256: input.sha256,
 				preparation: input.mediaMetadata
-					? { editorMedia: editorAssetMetadataSchema.parse({ version: 1, ...input.mediaMetadata }) }
+					? {
+							editorMedia: editorAssetMetadataSchema.parse({
+								version: 1,
+								...input.mediaMetadata
+							})
+						}
 					: {},
 				device_id: deviceId()
 			}

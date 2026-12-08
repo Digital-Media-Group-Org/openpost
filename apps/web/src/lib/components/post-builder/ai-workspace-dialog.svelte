@@ -1,10 +1,10 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { Button } from '$lib/components/ui/button';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { cn } from '$lib/utils';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { cn } from '#lib/utils.ts';
 	import AIAngleGrid from './ai-angle-grid.svelte';
 	import AIGenerationProgress from './ai-generation-progress.svelte';
 	import AIOpportunityGrid from './ai-opportunity-grid.svelte';
@@ -40,6 +40,7 @@
 		applyPending?: boolean;
 		error?: string;
 		context?: Snippet;
+		results?: Snippet;
 		onSelectOpportunity: (opportunity: AIOpportunity) => void;
 		onSelectAngle: (angle: AIAngle) => void;
 		onDiscover?: () => void;
@@ -77,6 +78,7 @@
 		applyPending = false,
 		error = '',
 		context,
+		results,
 		onSelectOpportunity,
 		onSelectAngle,
 		onDiscover,
@@ -106,7 +108,7 @@
 		)}
 		data-testid="ai-workspace-dialog"
 	>
-		<Dialog.Header class="shrink-0 border-b px-4 py-3 pr-14 text-left sm:px-6 sm:py-4">
+		<Dialog.Header class="shrink-0 border-b px-4 py-3 pe-14 text-start sm:px-6 sm:py-4">
 			<div class="flex items-start gap-3">
 				<span
 					class="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
@@ -148,7 +150,9 @@
 				</InlineNotice>
 			{/if}
 
-			{#if step === 'opportunities' && !error}
+			{#if step === 'options' && results}
+				{@render results()}
+			{:else if step === 'opportunities' && !error}
 				<AIOpportunityGrid
 					{opportunities}
 					selectedId={selectedOpportunityId}

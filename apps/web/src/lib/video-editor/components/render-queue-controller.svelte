@@ -1,5 +1,7 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { UserFacingError, isAbortError, toUserMessage } from '#lib/errors.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { onMount, untrack } from 'svelte';
 	import { renderQueueRunner } from '../export/render-queue-runner';
 	import { renderQueueStore } from '../export/render-queue-store';
 	import {
@@ -26,6 +28,11 @@
 	let saveTimer: ReturnType<typeof setTimeout> | null = null;
 	let saveChain = Promise.resolve();
 
+	function reportError(cause: unknown, context: string): void {
+		if (isAbortError(cause)) return;
+		onerror(new UserFacingError(toUserMessage(cause, context)));
+	}
+
 	function signature(): string {
 		return renderQueuePersistenceSignature($renderQueueStore.jobs, $renderQueueStore.isPaused);
 	}
@@ -36,7 +43,7 @@
 		saveChain = saveChain
 			.catch(() => undefined)
 			.then(() => saveQueue(projectId, jobs, isPaused))
-			.catch((cause) => onerror(cause instanceof Error ? cause : new Error(String(cause))));
+			.catch((cause) => reportError(cause, m.video_editor_queue_save_failed()));
 	}
 
 	function persist(projectId: string, delay = 250): void {
@@ -63,8 +70,17 @@
 		scheduleSave();
 	});
 
+	// Only a new project id reloads the queue. The parent re-provides the id (and the
+	// loaders) whenever its project object changes, and a reload then would drop jobs
+	// queued or running since the last save.
+	const targetProjectId = $derived(projectId);
+
 	$effect(() => {
-		const targetId = projectId;
+		const targetId = targetProjectId;
+		untrack(() => loadProject(targetId));
+	});
+
+	function loadProject(targetId: string): void {
 		const version = ++loadVersion;
 		if (loadedProjectId) persist(loadedProjectId, 0);
 		loadedProjectId = null;
@@ -84,9 +100,9 @@
 				renderQueueStore.setPaused(false);
 				loadedProjectId = targetId;
 				lastSignature = signature();
-				onerror(cause instanceof Error ? cause : new Error(String(cause)));
+				reportError(cause, m.video_editor_queue_load_failed());
 			});
-	});
+	}
 
 	onMount(() => {
 		renderQueueRunner.start();

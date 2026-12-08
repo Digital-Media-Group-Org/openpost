@@ -19,6 +19,7 @@ import (
 )
 
 func TestProviderReadinessReportsOnlyAuthoritativePerSubjectDecisions(t *testing.T) {
+	t.Parallel()
 	srv := newProviderReadinessTestServer(t)
 
 	resp := srv.get(t, "/api/v1/provider-readiness?workspace_id=ws-1")
@@ -82,6 +83,7 @@ func newProviderReadinessTestServer(t *testing.T) *providerReadinessTestServer {
 	ctx := context.Background()
 	_, err := db.NewInsert().Model(&models.Workspace{ID: "ws-1", Name: "Readiness"}).Exec(ctx)
 	require.NoError(t, err)
+	seedHandlerUsers(t, db, "user-1")
 	_, err = db.NewInsert().Model(&models.WorkspaceMember{WorkspaceID: "ws-1", UserID: "user-1", Role: models.WorkspaceRoleAdmin}).Exec(ctx)
 	require.NoError(t, err)
 	_, err = db.NewInsert().Model(&models.SocialAccount{ID: "ig-1", WorkspaceID: "ws-1", Slug: "ig", Platform: "instagram", AccountID: "ig", AccessTokenEnc: []byte("token"), IsActive: true}).Exec(ctx)
@@ -120,7 +122,7 @@ func newProviderReadinessTestServer(t *testing.T) *providerReadinessTestServer {
 	})
 
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	NewProviderReadinessHandler(db, testAuthenticator{}, service, map[string]platform.Adapter{
 		"x": providerAvailabilityAdapter{},
 	}).RegisterRoutes(api)

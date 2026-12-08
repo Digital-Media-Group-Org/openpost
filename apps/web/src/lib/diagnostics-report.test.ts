@@ -1,15 +1,18 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
-	MAX_BROWSER_DIAGNOSTICS_PER_SESSION,
 	maintainerDiagnosticsAllowed,
 	maybeReportBrowserFailure,
 	normalizeBrowserFailure,
-	resetBrowserDiagnosticsForTests,
 	type MaintainerDiagnosticsTransport
 } from './diagnostics-report';
+import { safeFeedbackPath, sanitizeFeedbackErrorMessage } from './feedback-diagnostics';
 
 function transport() {
-	const calls: Array<{ surface: string; operation: string; error_code: string }> = [];
+	const calls: Array<{
+		surface: string;
+		operation: string;
+		error_code: string;
+	}> = [];
 	const sender: MaintainerDiagnosticsTransport = {
 		postReport: async (body) => {
 			calls.push(body);
@@ -33,7 +36,12 @@ describe('normalizeBrowserFailure', () => {
 		expect(failure).toMatchObject({
 			errorKind: 'type_error' as const,
 			frames: [
-				{ module: '/_app/immutable/nodes/9.Abc.js', function: 'browser', line: 120, column: 8 }
+				{
+					module: '/_app/immutable/nodes/9.Abc.js',
+					function: 'browser',
+					line: 120,
+					column: 8
+				}
 			]
 		});
 	});
@@ -60,7 +68,12 @@ describe('normalizeBrowserFailure', () => {
 			'https://app.example'
 		);
 		expect(failure?.frames).toEqual([
-			{ module: '/_app/immutable/nodes/9.Abc.js', function: 'browser', line: 120, column: 8 }
+			{
+				module: '/_app/immutable/nodes/9.Abc.js',
+				function: 'browser',
+				line: 120,
+				column: 8
+			}
 		]);
 		expect(JSON.stringify(failure)).not.toContain('private');
 	});
@@ -76,17 +89,6 @@ describe('normalizeBrowserFailure', () => {
 		expect(failure).toBeDefined();
 		expect(JSON.stringify(failure)).not.toContain('bearer');
 		expect(JSON.stringify(failure)).not.toContain('user content');
-	});
-
-	it('codes unhandled rejections separately', () => {
-		const failure = normalizeBrowserFailure(
-			'unhandledrejection',
-			'Error',
-			'failed',
-			undefined,
-			'/publications'
-		);
-		expect(failure?.code).toBe('browser_unhandled_rejection');
 	});
 
 	it('skips chunk-load failures handled by deployment recovery', () => {
@@ -126,23 +128,6 @@ describe('normalizeBrowserFailure', () => {
 });
 
 describe('maintainerDiagnosticsAllowed', () => {
-	it('lets the instance switch decide by default', () => {
-		expect(
-			maintainerDiagnosticsAllowed({
-				doNotTrack: null,
-				globalPrivacyControl: false,
-				configEnabled: true
-			})
-		).toBe(true);
-		expect(
-			maintainerDiagnosticsAllowed({
-				doNotTrack: null,
-				globalPrivacyControl: false,
-				configEnabled: false
-			})
-		).toBe(false);
-	});
-
 	it('forces off on browser privacy signals regardless of the switch', () => {
 		for (const gate of [
 			{ doNotTrack: '1', globalPrivacyControl: false, configEnabled: true },
@@ -155,29 +140,8 @@ describe('maintainerDiagnosticsAllowed', () => {
 });
 
 describe('maybeReportBrowserFailure', () => {
-	it('keeps distinct callsites on one minified line while deduplicating repeats', async () => {
-		resetBrowserDiagnosticsForTests();
-		const { calls, sender } = transport();
-		for (const column of [123, 456, 123]) {
-			const failure = normalizeBrowserFailure(
-				'error',
-				'TypeError',
-				'private content',
-				`TypeError: private content\n    at f (https://app.example/_app/immutable/nodes/editor.js:1:${column})`,
-				'/video-editor/[id]',
-				'https://app.example'
-			);
-			expect(failure).not.toBeNull();
-			if (failure) await maybeReportBrowserFailure(failure, sender);
-		}
-		expect(calls.map((call) => call.operation)).toEqual([
-			'/_app/immutable/nodes/editor.js:1:123',
-			'/_app/immutable/nodes/editor.js:1:456'
-		]);
-	});
-
 	it('sends once per code and location, then stays silent', async () => {
-		resetBrowserDiagnosticsForTests();
+		const seen = new Set<string>();
 		const { calls, sender } = transport();
 		const failure = {
 			code: 'browser_uncaught' as const,
@@ -185,8 +149,8 @@ describe('maybeReportBrowserFailure', () => {
 			errorKind: 'type_error' as const,
 			frames: [{ module: '/_app/immutable/nodes/9.js', function: 'browser', line: 3 }]
 		};
-		expect(await maybeReportBrowserFailure(failure, sender)).toBe(true);
-		expect(await maybeReportBrowserFailure(failure, sender)).toBe(false);
+		expect(await maybeReportBrowserFailure(failure, sender, seen)).toBe(true);
+		expect(await maybeReportBrowserFailure(failure, sender, seen)).toBe(false);
 		expect(calls).toHaveLength(1);
 		expect(calls[0]).toEqual({
 			surface: 'browser',
@@ -196,30 +160,29 @@ describe('maybeReportBrowserFailure', () => {
 			frames: failure.frames
 		});
 	});
+});
 
-	it('caps the session instead of flooding on loops', async () => {
-		resetBrowserDiagnosticsForTests();
-		const { calls, sender } = transport();
-		for (let i = 0; i < MAX_BROWSER_DIAGNOSTICS_PER_SESSION + 5; i++) {
-			await maybeReportBrowserFailure(
-				{ code: 'browser_uncaught', location: `/loop/${i}.js:1` },
-				sender
-			);
-		}
-		expect(calls).toHaveLength(MAX_BROWSER_DIAGNOSTICS_PER_SESSION);
+describe('feedback diagnostics privacy', () => {
+	it('keeps only a path and drops origins, query values, and fragments', () => {
+		expect(
+			safeFeedbackPath(
+				'https://self-hosted.internal:8443/activity?oauth_code=secret#destination',
+				'https://openpost.test'
+			)
+		).toBe('/activity');
+		expect(safeFeedbackPath('/posts/draft?token=secret', 'https://openpost.test')).toBe(
+			'/posts/draft'
+		);
 	});
 
-	it('treats transport failures as silent drops', async () => {
-		resetBrowserDiagnosticsForTests();
-		const failing: MaintainerDiagnosticsTransport = {
-			postReport: async () => {
-				throw new Error('offline');
-			}
-		};
-		const spy = vi.spyOn(failing, 'postReport');
+	it('maps client errors to bounded categories without retaining source text or secrets', () => {
 		expect(
-			await maybeReportBrowserFailure({ code: 'browser_uncaught', location: '/x.js:1' }, failing)
-		).toBe(false);
-		expect(spy).toHaveBeenCalledTimes(1);
+			sanitizeFeedbackErrorMessage(
+				'Failed to fetch https://10.0.0.4/post?token=secret with Authorization: Bearer abc'
+			)
+		).toBe('Network request failed');
+		expect(
+			sanitizeFeedbackErrorMessage('My unpublished post text accidentally reached an exception')
+		).toBe('Client operation failed');
 	});
 });

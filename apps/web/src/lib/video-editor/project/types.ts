@@ -16,8 +16,7 @@ import type {
 	WipeDirection as TransitionDirection
 } from '../transitions/types';
 import type { AudioEqFieldSource } from '../audio/audio-eq';
-import type { AudioEqSettings } from '../audio/types';
-import type { AudioNoiseReductionFieldSource } from '../audio/audio-noise-reduction';
+import type { AudioEqSettings, AudioNoiseReductionFieldSource } from '../audio/types';
 import type { AudioPitchFieldSource } from '../audio/audio-pitch';
 
 export type {
@@ -106,30 +105,6 @@ export interface TransformParentBinding {
 	parentReference?: TransformReference;
 	childLocalReference: TransformReference;
 	childWorldReference: TransformReference;
-}
-
-export type MotionModifierType = 'float-drift' | 'breath-pulse' | 'micro-shake' | 'sway' | 'spin';
-export type MotionModifierChannel =
-	| 'x'
-	| 'y'
-	| 'width'
-	| 'height'
-	| 'scaleX'
-	| 'scaleY'
-	| 'rotation'
-	| 'opacity';
-export type MotionModifierChannelGains = Partial<Record<MotionModifierChannel, number>>;
-
-export interface MotionModifier {
-	version?: 2;
-	id: string;
-	type: MotionModifierType;
-	enabled: boolean;
-	amplitude: number;
-	frequency: number;
-	phaseFrames: number;
-	seed: number;
-	channelGains?: MotionModifierChannelGains;
 }
 
 export type MotionLayerBlendMode = 'add' | 'multiply';
@@ -262,19 +237,26 @@ export interface SpeedRampPoint {
 	speed: number;
 	/** Interpolation from this anchor to the next anchor. */
 	easing: EasingType;
+	easingConfig?: EasingConfig;
 }
 
-/**
- * Ported from FreeCut (MIT) - types/keyframe.ts.
- */
-export type EasingType =
+/** The twelve named easing curves, defined in `timeline/easing.ts`. */
+export type NamedEasing =
 	| 'linear'
+	| 'hold'
+	| 'smooth'
 	| 'ease-in'
 	| 'ease-out'
-	| 'ease-in-out'
-	| 'hold'
-	| 'cubic-bezier'
-	| 'spring';
+	| 'snappy'
+	| 'anticipate'
+	| 'overshoot'
+	| 'gentle-spring'
+	| 'bouncy-spring'
+	| 'snappy-spring'
+	| 'wobbly-spring';
+
+/** A named curve, a custom bezier (`cubic-bezier`) or a custom spring (`spring`). */
+export type EasingType = NamedEasing | 'cubic-bezier' | 'spring';
 
 export interface BezierControlPoints {
 	x1: number;
@@ -289,8 +271,9 @@ export interface SpringParameters {
 	mass: number;
 }
 
+/** Parameters of a custom curve. Named curves carry no config. */
 export interface EasingConfig {
-	type: EasingType;
+	type: 'cubic-bezier' | 'spring';
 	bezier?: BezierControlPoints;
 	spring?: SpringParameters;
 }
@@ -308,7 +291,7 @@ export const DEFAULT_BEZIER_POINTS: BezierControlPoints = {
 	y2: 1
 };
 
-/** Stable effect-parameter lane, matching FreeCut's persisted property format. */
+/** Stable effect-parameter lane in the persisted keyframe map. */
 export type EffectKeyframeProperty = `effect:${string}:${string}:${string}`;
 
 export type PathVertexKeyframeComponent =
@@ -399,43 +382,7 @@ export interface KeyframeTrack {
 /** Per-property keyframe tracks stored on a timeline item. */
 export type ItemKeyframes = Partial<Record<KeyframeProperty, KeyframeTrack>>;
 
-export type ShapeLinkableProperty =
-	| 'trimPathStart'
-	| 'trimPathEnd'
-	| 'trimPathOffset'
-	| 'taperStartWidth'
-	| 'taperEndWidth'
-	| 'taperStartLength'
-	| 'taperEndLength';
-export type ScalarLinkableProperty =
-	| 'x'
-	| 'y'
-	| 'width'
-	| 'height'
-	| 'anchorX'
-	| 'anchorY'
-	| 'rotation'
-	| 'opacity'
-	| 'cornerRadius'
-	| ShapeLinkableProperty;
 export type VectorKeyframeProperty = 'position' | 'scale' | 'anchor';
-export type DirectLinkableProperty = ScalarLinkableProperty | VectorKeyframeProperty;
-
-export interface DirectPropertyLink {
-	type: 'link';
-	targetProperty: DirectLinkableProperty;
-	sourceItemId: string;
-	sourceProperty: DirectLinkableProperty;
-	enabled: boolean;
-	timeOffsetFrames: number;
-}
-
-export interface PropertyExpression {
-	type: 'expression';
-	targetProperty: DirectLinkableProperty;
-	source: string;
-	enabled: boolean;
-}
 
 export const COMPOSITION_CONTROLS_VERSION = 1 as const;
 export type CompositionControlProperty =
@@ -451,6 +398,8 @@ export interface CompositionControlDefinition {
 	property: CompositionControlProperty;
 	kind: CompositionControlKind;
 	defaultValue: string;
+	/** One line of a multi-line text template (`textSpans[spanIndex]`); unset for plain text. */
+	spanIndex?: number;
 }
 export interface CompositionControlSchema {
 	version: typeof COMPOSITION_CONTROLS_VERSION;
@@ -514,7 +463,6 @@ export interface AnimationPreset {
 	properties: AnimationPresetProperty[];
 	vectorProperties?: AnimationPresetVectorProperty[];
 	effects: import('../effects/types').ItemEffect[];
-	motionModifiers?: MotionModifier[];
 	motionLayers?: MotionAnimationLayer[];
 	textMotion?: TextMotionSpec;
 	sourceDurationInFrames: number;
@@ -607,6 +555,14 @@ export interface TranscriptCaptionSource extends CaptionSourceBase {
 	playbackSpeed?: number;
 	/** Whether cue frames advance from the source window end toward its start. */
 	isReversed?: boolean;
+	/**
+	 * Set once the cue text is edited directly. Detached captions keep their own text when the
+	 * transcript changes; attached ones are rebuilt from it.
+	 */
+	detached?: boolean;
+	/** Cue layout used when the layer is built from the transcript. */
+	wordsPerLine?: number;
+	maxLines?: number;
 }
 
 export interface SubtitleImportCaptionSource extends CaptionSourceBase {
@@ -623,19 +579,10 @@ export interface EmbeddedSubtitleCaptionSource extends CaptionSourceBase {
 	codecId: string;
 }
 
-export interface AiCaptionsCaptionSource extends CaptionSourceBase {
-	type: 'ai-captions';
-	sourceStartSeconds?: number;
-	sourceEndSeconds?: number;
-	playbackSpeed?: number;
-	isReversed?: boolean;
-}
-
 export type CaptionSource =
 	| TranscriptCaptionSource
 	| SubtitleImportCaptionSource
-	| EmbeddedSubtitleCaptionSource
-	| AiCaptionsCaptionSource;
+	| EmbeddedSubtitleCaptionSource;
 
 export interface SubtitleCue {
 	id: string;
@@ -716,6 +663,8 @@ export interface TimelineItem
 	durationInFrames: number;
 	label: string;
 	type: TimelineItemKind;
+	/** Disabled clips (Shift+E) keep their place but are neither seen nor heard in export. */
+	disabled?: boolean;
 	/** Dedicated sequence-wide adjustment layer used by the Color workspace. */
 	sequenceColorGrade?: boolean;
 	mediaId?: string;
@@ -733,6 +682,10 @@ export interface TimelineItem
 	sourceEnd?: number;
 	sourceDuration?: number;
 	sourceFps?: number;
+	/** Which of the source file's audio streams this clip plays; absent means the primary one. */
+	audioStreamIndex?: number;
+	/** Which of the source file's video streams this clip shows; absent means the primary one. */
+	videoStreamIndex?: number;
 	speed?: number;
 	/** Source-anchored speed curve shared by preview, audio, transcript edits, and export. */
 	speedRamp?: SpeedRampPoint[];
@@ -837,6 +790,10 @@ export interface TimelineItem
 	audioFadeInCurveX?: number;
 	audioFadeOutCurveX?: number;
 	audioDucking?: AudioDuckingSettings;
+	/** Enhance voice is on at this strength; its chain lives in the EQ, rack, NR and loudness fields. */
+	audioEnhanceVoice?: import('../audio/types').AudioEnhanceVoiceSettings;
+	/** Loudness normalization after the effect rack, shared by preview and export. */
+	audioLoudness?: import('../audio/types').AudioLoudnessSettings;
 
 	// Video properties
 	videoFadeOffsets?: ClipFadeOffsets;
@@ -853,19 +810,13 @@ export interface TimelineItem
 	vectorKeyframes?: ItemVectorKeyframes;
 	animationVersion?: 2;
 	separatedVectorProperties?: VectorKeyframeProperty[];
-	/** Small deterministic live-motion records evaluated during preview and export. */
-	motionModifiers?: MotionModifier[];
-	/** Named additive animation layers evaluated after base keyframes and before modifiers. */
+	/** Named additive animation layers (applied motion presets) evaluated after base keyframes. */
 	motionLayers?: MotionAnimationLayer[];
-	/** Same-sequence property followers evaluated after keyframes. */
-	propertyLinks?: DirectPropertyLink[];
-	/** Sandboxed property expressions evaluated after direct links. */
-	expressions?: PropertyExpression[];
 	/** Independent per-unit text animation slots evaluated in preview and export. */
 	textMotion?: TextMotionSpec;
 
-	// Clip effects (CSS-filter-semantics color/blur stack; see effects/types.ts)
-	effects?: import('$lib/video-editor/effects/types').ItemEffect[];
+	// Clip effects (GPU effect stack; see effects/types.ts)
+	effects?: import('#lib/video-editor/effects/types.ts').ItemEffect[];
 
 	// Ordered audio effect rack after EQ and fades, shared by preview and export
 	audioEffects?: import('../audio/audio-effects').AudioEffect[];
@@ -875,7 +826,7 @@ export interface TimelineItem
 
 	// Per-clip compositing blend mode for the GPU pipeline (25 modes; see
 	// effects/gpu/blend-modes.ts). Absent/'normal' keeps opacity-only blending.
-	blendMode?: import('$lib/video-editor/effects/gpu/blend-modes').BlendMode;
+	blendMode?: import('#lib/video-editor/effects/gpu/blend-modes.ts').BlendMode;
 }
 
 export interface TimelineTrack {
@@ -910,7 +861,7 @@ export interface TimelineMarker {
 	sourceItemId?: string;
 }
 
-export type TransitionPropertyValue = number | [number, number, number];
+export type TransitionPropertyValue = number | string | [number, number, number];
 
 export interface TimelineTransition {
 	id: string;
@@ -960,7 +911,7 @@ export interface SubComposition {
 	reusableHold?: { start: number; end: number };
 	id: string;
 	name: string;
-	editorKind?: 'sequence' | 'composite-2d';
+	/** Template fields: layer properties each instance of this sequence can override. */
 	compositionControls?: CompositionControlSchema;
 	items: TimelineItem[];
 	tracks: TimelineTrack[];
@@ -1006,10 +957,14 @@ export interface Project {
 	 * Schema version for migrations. Projects without this field are version 1.
 	 */
 	schemaVersion?: number;
-	/** Distinguishes OpenPost's schema history from compatible foreign project formats. */
+	/** Identifies OpenPost's project schema history. */
 	schemaFamily?: 'openpost';
 	thumbnailId?: string;
 	metadata: ProjectResolution;
+	/** Splits and trims of video clips snap to source keyframes, so exports can copy packets. */
+	snapCutsToKeyframes?: boolean;
+	/** Opens in Quick trim: a kept-range list over one source with instant export. */
+	quickTrim?: boolean;
 	timeline?: ProjectTimeline;
 	/** Saved animation recipes that travel with this project document. */
 	animationPresets?: AnimationPreset[];

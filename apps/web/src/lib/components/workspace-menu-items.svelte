@@ -1,16 +1,16 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { resolveAppPath } from '$lib/app-path';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { getAuthenticatedMediaURL } from '$lib/media-url';
-	import { m } from '$lib/paraglide/messages';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import * as Avatar from '$lib/components/ui/avatar';
-	import { ThemeIcon } from '$lib/themes/icons';
-	import type { Workspace } from '$lib/api/client';
-	import { getOptionalUnsavedChanges } from '$lib/unsaved-changes.svelte';
-	import { workspaceColor } from '$lib/workspace-color';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { getAuthenticatedMediaURL } from '#lib/media-url.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import * as Avatar from '#lib/components/ui/avatar/index.ts';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
+	import type { Workspace } from '#lib/api/client.ts';
+	import { getOptionalUnsavedChanges } from '#lib/unsaved-changes.svelte.ts';
+	import { workspaceColor } from '#lib/workspace-color.ts';
 
 	interface Props {
 		touchSize?: boolean;
@@ -41,7 +41,7 @@
 
 	async function switchWorkspace(workspace: Workspace) {
 		if (workspace.id !== workspaceCtx.currentWorkspace?.id) {
-			if (unsavedChanges && !unsavedChanges.confirmDiscard()) return;
+			if (unsavedChanges && !(await unsavedChanges.confirmDiscard('workspace-switch'))) return;
 			const switched = await workspaceCtx.setWorkspace(workspace);
 			if (!switched) return;
 		}
@@ -61,7 +61,7 @@
 
 {#if showLabel}<DropdownMenu.Label>{m.sidebar_switch_workspace()}</DropdownMenu.Label>{/if}
 {#each workspaceCtx.workspaces as workspace (workspace.id)}
-	<DropdownMenu.Item class={itemClass} onclick={() => switchWorkspace(workspace)}>
+	<DropdownMenu.Item class={itemClass} onSelect={() => switchWorkspace(workspace)}>
 		<Avatar.Root class="size-8 rounded-md">
 			{@const imageURL = avatarURL(workspace)}
 			{#if imageURL}<Avatar.Image src={imageURL} alt={workspace.name} />{/if}
@@ -89,24 +89,14 @@
 	<DropdownMenu.Separator />
 {/if}
 {#if onCreate}
-	<DropdownMenu.Item class={touchSize ? 'min-h-11' : ''} onclick={createWorkspace}>
-		<ThemeIcon role="add" class="mr-2 size-4 text-muted-foreground" />
-		{m.onboarding_submit()}
+	<DropdownMenu.Item class={touchSize ? 'min-h-11' : ''} onSelect={createWorkspace}>
+		<ThemeIcon role="add" class="size-4 text-muted-foreground" />
+		{m.workspace_create_submit()}
 	</DropdownMenu.Item>
 {/if}
 {#if showSettings}
-	<DropdownMenu.Item
-		class={touchSize ? 'min-h-11' : ''}
-		onclick={() => {
-			onSelect?.();
-			goto(resolveAppPath('/settings?tab=accounts'));
-		}}
-	>
-		<ThemeIcon role="users" class="mr-2 size-4 text-muted-foreground" />
-		{m.navigation_connected_accounts()}
-	</DropdownMenu.Item>
-	<DropdownMenu.Item class={touchSize ? 'min-h-11' : ''} onclick={openWorkspaceSettings}>
-		<ThemeIcon role="settings" class="mr-2 size-4 text-muted-foreground" />
+	<DropdownMenu.Item class={touchSize ? 'min-h-11' : ''} onSelect={openWorkspaceSettings}>
+		<ThemeIcon role="settings" class="size-4 text-muted-foreground" />
 		{m.sidebar_workspace_settings()}
 	</DropdownMenu.Item>
 {/if}

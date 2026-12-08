@@ -92,6 +92,7 @@ func TestPromptReadsFilterCredentialAccessibleActiveMemberships(t *testing.T) {
 }
 
 func TestPromptUpdatesRespectCreatorAdminAndCredentialWorkspace(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, token, promptID string
 		admin                 bool
@@ -113,10 +114,8 @@ func TestPromptUpdatesRespectCreatorAdminAndCredentialWorkspace(t *testing.T) {
 				"bound-token":   {UserID: "user-1", Email: "user@example.com", Scope: apitokens.ScopeCLI, TokenID: promptCredentialBoundTokenID, WorkspaceID: promptCredentialSSOWorkspaceID},
 			})
 			seedPromptCredentialFixture(t, server.db)
-			_, err := server.db.NewInsert().Model(&models.User{ID: "user-2", Email: "other@example.com", PasswordHash: "hash"}).Exec(t.Context())
-			require.NoError(t, err)
 			if tc.admin {
-				_, err = server.db.NewUpdate().Model((*models.WorkspaceMember)(nil)).Set("role = ?", models.WorkspaceRoleAdmin).Where("workspace_id = ?", promptCredentialPublicWorkspaceID).Where("user_id = ?", "user-1").Exec(t.Context())
+				_, err := server.db.NewUpdate().Model((*models.WorkspaceMember)(nil)).Set("role = ?", models.WorkspaceRoleAdmin).Where("workspace_id = ?", promptCredentialPublicWorkspaceID).Where("user_id = ?", "user-1").Exec(t.Context())
 				require.NoError(t, err)
 			}
 			var before models.Prompt
@@ -156,7 +155,7 @@ func newPromptCredentialTestServer(
 		(*models.Prompt)(nil),
 	)
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	handler := NewPromptHandler(db, authenticator)
 	handler.ListPrompts(api)
 	handler.UpdatePrompt(api)
@@ -183,6 +182,7 @@ func seedPromptCredentialFixture(t *testing.T, db *bun.DB) {
 	now := time.Now().UTC().Truncate(time.Second)
 	rows := []any{
 		&models.User{ID: "user-1", Email: "user@example.com", PasswordHash: "hash"},
+		&models.User{ID: "user-2", Email: "other@example.com", PasswordHash: "hash"},
 		&models.Organization{
 			ID: promptCredentialOrganizationID, Name: "Prompt SSO", CreatedByID: "user-1", CreatedAt: now,
 		},

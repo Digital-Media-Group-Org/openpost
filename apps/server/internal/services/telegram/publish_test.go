@@ -1,7 +1,6 @@
 package telegram
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,13 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/platform"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
-	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/sqlitedialect"
-	"github.com/uptrace/bun/driver/sqliteshim"
 )
 
 func TestTelegramVerifiedChatPublishesTextImageAndVideoWithAcceptedReceipts(t *testing.T) {
@@ -29,17 +25,9 @@ func TestTelegramVerifiedChatPublishesTextImageAndVideoWithAcceptedReceipts(t *t
 		{name: "video", method: "sendVideo", kind: "video", mime: "video/mp4", filename: "launch.mp4", mediaBody: "video-bytes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sqlDB, err := sql.Open(sqliteshim.ShimName, "file:"+uuid.NewString()+"?mode=memory&cache=shared")
-			require.NoError(t, err)
-			sqlDB.SetMaxOpenConns(1)
-			db := bun.NewDB(sqlDB, sqlitedialect.New())
-			t.Cleanup(func() { require.NoError(t, db.Close()) })
-			for _, model := range []any{(*models.TelegramConnection)(nil), (*models.TelegramPublishReceipt)(nil)} {
-				_, err := db.NewCreateTable().Model(model).Exec(t.Context())
-				require.NoError(t, err)
-			}
+			db := testdb.NewNoFK(t)
 			now := time.Now().UTC()
-			_, err = db.NewInsert().Model(&models.TelegramConnection{
+			_, err := db.NewInsert().Model(&models.TelegramConnection{
 				SocialAccountID: "account-1", WorkspaceID: "workspace-1", ChatID: "-100123", ChatType: "channel",
 				InstalledAt: now, CoverageStartedAt: now, CoverageKind: CoverageSinceInstallation,
 				PermissionsVerifiedAt: now, CreatedAt: now,
@@ -127,4 +115,19 @@ func TestTelegramVerifiedChatPublishesTextImageAndVideoWithAcceptedReceipts(t *t
 			require.Equal(t, 1, sends)
 		})
 	}
+}
+
+func TestTelegramPublishPlanCarriesVideoSize(t *testing.T) {
+	steps, err := telegramPublishPlan("-100123", &platform.PublishRequest{Content: "Launch update"}, []platform.UploadMediaRequest{{
+		MimeType: "video/mp4", Filename: "launch.mp4", Size: 11, Reader: strings.NewReader("video-bytes"),
+		Width: 1080, Height: 1920, DurationMS: 46863,
+	}})
+
+	require.NoError(t, err)
+	require.Len(t, steps, 1)
+	require.Len(t, steps[0].request.Media, 1)
+	media := steps[0].request.Media[0]
+	require.Equal(t, 1080, media.Width)
+	require.Equal(t, 1920, media.Height)
+	require.Equal(t, int64(46863), media.DurationMS)
 }

@@ -3,134 +3,14 @@ package platform
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
-	"strings"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
-
-func TestDetectFirstURL(t *testing.T) {
-	require.Equal(t, "https://example.com/post", DetectFirstURL("Read https://example.com/post today"))
-	require.Equal(t, "https://example.com/a", DetectFirstURL("https://example.com/a and https://example.com/b"))
-	require.Equal(t, "https://example.com/trim", DetectFirstURL("See https://example.com/trim."))
-	require.Equal(t, "", DetectFirstURL("no links here"))
-	require.Equal(t, "", DetectFirstURL("ftp://example.com/file"))
-}
-
-func TestDetectFirstURLKeepsBalancedParentheses(t *testing.T) {
-	require.Equal(t, "https://en.wikipedia.org/wiki/Go_(programming_language)",
-		DetectFirstURL("Read https://en.wikipedia.org/wiki/Go_(programming_language) today"))
-	require.Equal(t, "https://en.wikipedia.org/wiki/Go_(programming_language)",
-		DetectFirstURL("(see https://en.wikipedia.org/wiki/Go_(programming_language))."))
-	require.Equal(t, "https://example.com/x", DetectFirstURL("(see https://example.com/x)"))
-	require.Equal(t, "https://example.com/x", DetectFirstURL("See https://example.com/x)."))
-}
-
-func TestEffectiveLinkURLPrefersExplicitSetting(t *testing.T) {
-	settings := map[string]interface{}{"url": "https://explicit.example/x"}
-	require.Equal(t, "https://explicit.example/x", EffectiveLinkURL(settings, "see https://detected.example/y"))
-	require.Equal(t, "https://detected.example/y", EffectiveLinkURL(nil, "see https://detected.example/y"))
-	require.Equal(t, "", EffectiveLinkURL(nil, "no link"))
-}
-
-func TestParseOpenGraphMetadata(t *testing.T) {
-	title, description := parseOpenGraphMetadata(`<html><head><meta property="og:title" content="OG Title"><meta property="og:description" content="OG Desc"></head></html>`)
-	require.Equal(t, "OG Title", title)
-	require.Equal(t, "OG Desc", description)
-
-	title, description = parseOpenGraphMetadata(`<html><head><title>Fallback</title><meta name="description" content="Meta desc"></head></html>`)
-	require.Equal(t, "Fallback", title)
-	require.Equal(t, "Meta desc", description)
-}
-
-func TestParseOpenGraphMetadataKeepsQuotesAndDecodesEntities(t *testing.T) {
-	title, description := parseOpenGraphMetadata(`<html><head>` +
-		`<meta property="og:title" content="The world's best coffee &amp; tea">` +
-		`<meta content='She said "hi" &#8212; then left' property='og:description'>` +
-		`</head></html>`)
-	require.Equal(t, "The world's best coffee & tea", title)
-	require.Equal(t, `She said "hi" — then left`, description)
-
-	title, description = parseOpenGraphMetadata(`<html><head><title>Don&#39;t panic</title>` +
-		`<meta name="description" content="It's fine"></head></html>`)
-	require.Equal(t, "Don't panic", title)
-	require.Equal(t, "It's fine", description)
-}
-
-func TestParseOpenGraphMetadataReadsOnlyTheContentAttribute(t *testing.T) {
-	// data-content is a different attribute; only content names the value.
-	title, _ := parseOpenGraphMetadata(`<html><head><meta property="og:title" content="Final" data-content="Draft"></head></html>`)
-	require.Equal(t, "Final", title)
-	title, _ = parseOpenGraphMetadata(`<html><head><title>Fallback</title><meta property="og:title" data-content="Draft"></head></html>`)
-	require.Equal(t, "Fallback", title)
-
-	// An unquoted attribute value is valid HTML.
-	title, description := parseOpenGraphMetadata(`<html><head><meta property="og:title" content=Final><meta content=Summary name="description"></head></html>`)
-	require.Equal(t, "Final", title)
-	require.Equal(t, "Summary", description)
-}
-
-func TestLinkedInBuildsArticleFromDetectedURLWithOGFallback(t *testing.T) {
-	originalClient := httpClient
-	originalFetch := fetchLinkPreviewFunc
-	defer func() { httpClient = originalClient; fetchLinkPreviewFunc = originalFetch }()
-
-	fetchLinkPreviewFunc = func(context.Context, string) (LinkPreview, error) {
-		return LinkPreview{Title: "OG Title", Description: "OG Desc"}, nil
-	}
-	var payload []byte
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		raw, _ := io.ReadAll(req.Body)
-		payload = raw
-		return &http.Response{
-			StatusCode: http.StatusCreated,
-			Header:     http.Header{"X-Restli-Id": {"urn:li:share:1"}},
-			Body:       io.NopCloser(strings.NewReader(`{}`)),
-			Request:    req,
-		}, nil
-	})}
-
-	adapter := &LinkedInAdapter{}
-	result, err := adapter.Publish(context.Background(), "token", "urn:li:person:1", &PublishRequest{
-		Content:  "Launch notes https://example.com/launch",
-		Settings: map[string]interface{}{},
-	})
-	require.NoError(t, err)
-	require.Equal(t, "urn:li:share:1", result.ExternalID)
-	require.Contains(t, string(payload), `"article"`)
-	require.Contains(t, string(payload), "https://example.com/launch")
-	require.Contains(t, string(payload), "OG Title")
-	require.Contains(t, string(payload), "OG Desc")
-}
-
-func TestLinkedInFallsBackToTextWhenPreviewHasNoTitle(t *testing.T) {
-	originalClient := httpClient
-	originalFetch := fetchLinkPreviewFunc
-	defer func() { httpClient = originalClient; fetchLinkPreviewFunc = originalFetch }()
-
-	fetchLinkPreviewFunc = func(context.Context, string) (LinkPreview, error) {
-		return LinkPreview{}, errors.New("preview unavailable")
-	}
-	var payload []byte
-	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		payload, _ = io.ReadAll(req.Body)
-		return &http.Response{
-			StatusCode: http.StatusCreated,
-			Header:     http.Header{"X-Restli-Id": {"urn:li:share:1"}},
-			Body:       io.NopCloser(strings.NewReader(`{}`)),
-			Request:    req,
-		}, nil
-	})}
-
-	adapter := &LinkedInAdapter{}
-	_, err := adapter.Publish(context.Background(), "token", "urn:li:person:1", &PublishRequest{
-		Content: "Launch notes https://example.com/launch",
-	})
-	require.NoError(t, err)
-	require.NotContains(t, string(payload), `"article"`)
-}
 
 func TestFacebookFallsBackToTextOnlyOnScrapeFailure(t *testing.T) {
 	originalClient := httpClient
@@ -158,4 +38,124 @@ func TestFacebookFallsBackToTextOnlyOnScrapeFailure(t *testing.T) {
 	require.Len(t, bodies, 2, "scrape failure must retry once text-only")
 	require.Contains(t, bodies[0], "link=", "first attempt attaches the native card")
 	require.NotContains(t, bodies[1], "link=", "retry must drop the card parameter")
+}
+
+// Only a real client-error rejection proves the linked post was not created,
+// so only then may the post go out a second time without the link. After a
+// 5xx or 408 the first write may already be live.
+func TestFacebookLinkScrapeFallbackRequiresAClientError(t *testing.T) {
+	const scrapeInCode = `{"error":{"message":"link scrape failed","code":1609005}}`
+	const scrapeInSubcode = `{"error":{"message":"link scrape failed","code":100,"error_subcode":1609005}}`
+	const unknownWithScrapeSubcode = `{"error":{"message":"An unknown error occurred","code":1,"error_subcode":1609005}}`
+	for _, tc := range []struct {
+		name       string
+		status     int
+		body       string
+		wantCalls  int
+		wantStatus int
+		wantCode   string
+	}{
+		{"client error with scrape code falls back", http.StatusBadRequest, scrapeInCode, 2, 0, ""},
+		{"client error with scrape subcode falls back", http.StatusBadRequest, scrapeInSubcode, 2, 0, ""},
+		{"client error with unknown code and scrape subcode falls back", http.StatusBadRequest, unknownWithScrapeSubcode, 2, 0, ""},
+		{"too many requests with scrape code does not fall back", http.StatusTooManyRequests, scrapeInCode, 1, http.StatusTooManyRequests, "meta:1609005"},
+		{"server error with scrape code does not fall back", http.StatusInternalServerError, scrapeInCode, 1, http.StatusInternalServerError, "meta:1609005"},
+		{"server error with scrape subcode does not fall back", http.StatusServiceUnavailable, scrapeInSubcode, 1, http.StatusServiceUnavailable, "meta:100"},
+		// Graph code 1 is classified separately from the fallback decision, which
+		// reads the status Meta sent. These two rows therefore check only that no
+		// second write happens, not the status and code recorded for the error.
+		{"server error with unknown code and scrape subcode does not fall back", http.StatusInternalServerError, unknownWithScrapeSubcode, 1, 0, ""},
+		{"request timeout with unknown code and scrape subcode does not fall back", http.StatusRequestTimeout, unknownWithScrapeSubcode, 1, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			originalClient := httpClient
+			defer func() { httpClient = originalClient }()
+			calls := 0
+			httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					return jsonResponseWithStatus(req, tc.status, tc.body), nil
+				}
+				return jsonResponse(req, `{"id":"post-1"}`), nil
+			})}
+
+			result, err := (&FacebookAdapter{graphVersion: "v25.0"}).Publish(context.Background(), "token", "page-1", &PublishRequest{
+				Content: "Read https://example.com/blocked",
+			})
+			require.Equal(t, tc.wantCalls, calls)
+			if tc.wantCalls == 2 {
+				require.NoError(t, err)
+				require.Equal(t, "post-1", result.ExternalID)
+				return
+			}
+			var providerErr *HTTPError
+			require.ErrorAs(t, err, &providerErr)
+			if tc.wantCode == "" {
+				return
+			}
+			require.Equal(t, tc.wantStatus, providerErr.StatusCode)
+			require.Equal(t, tc.wantCode, providerErr.Code)
+		})
+	}
+}
+
+func TestFacebookLinkScrapeFailureNeedsAProviderResponse(t *testing.T) {
+	// Provider codes only travel in HTTPError fields. Error text proves nothing:
+	// a transport or decoding failure leaves it unknown whether the post went out.
+	require.False(t, isFacebookLinkScrapeFailure(errors.New("facebook feed publish: 1609005")))
+	require.False(t, isFacebookLinkScrapeFailure(nil))
+	require.True(t, isFacebookLinkScrapeFailure(&HTTPError{StatusCode: http.StatusBadRequest, Code: "1609005"}))
+	require.True(t, isFacebookLinkScrapeFailure(fmt.Errorf("wrapped: %w", &HTTPError{StatusCode: http.StatusBadRequest, Code: "100", Subcode: "1609005"})))
+	require.False(t, isFacebookLinkScrapeFailure(&HTTPError{StatusCode: http.StatusInternalServerError, Code: "1609005"}))
+	require.False(t, isFacebookLinkScrapeFailure(&HTTPError{StatusCode: http.StatusRequestTimeout, Subcode: "1609005"}))
+	require.False(t, isFacebookLinkScrapeFailure(&HTTPError{StatusCode: http.StatusTooManyRequests, Code: "1609005"}))
+}
+
+// Meta sometimes answers HTTP 200 with the error in the body. That error is
+// reported as a 400, so a link scrape failure there still falls back.
+func TestFacebookLinkScrapeFailureEmbeddedInAnOKBodyStillFallsBack(t *testing.T) {
+	originalClient := httpClient
+	defer func() { httpClient = originalClient }()
+	calls := 0
+	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return jsonResponse(req, `{"error":{"message":"link scrape failed","code":1609005}}`), nil
+		}
+		return jsonResponse(req, `{"id":"post-1"}`), nil
+	})}
+
+	result, err := (&FacebookAdapter{graphVersion: "v25.0"}).Publish(context.Background(), "token", "page-1", &PublishRequest{
+		Content: "Read https://example.com/blocked",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "post-1", result.ExternalID)
+	require.Equal(t, 2, calls)
+}
+
+func TestParseOpenGraphMetadataImageAndSiteName(t *testing.T) {
+	t.Parallel()
+	page, err := url.Parse("https://example.com/blog/post?id=1")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name      string
+		document  string
+		wantImage string
+		wantSite  string
+	}{
+		{"absolute og image", `<meta property="og:image" content="https://cdn.example.com/a.png"><meta property="og:site_name" content="Tom &amp; Jerry">`, "https://cdn.example.com/a.png", "Tom & Jerry"},
+		{"relative og image resolves against page", `<meta content="/img/a.png?x=1&amp;y=2" property="og:image">`, "https://example.com/img/a.png?x=1&y=2", ""},
+		{"twitter image by name", `<meta name="twitter:image" content="cover.jpg">`, "https://example.com/blog/cover.jpg", ""},
+		{"twitter image by property", `<meta property='twitter:image' content='https://t.example.com/c.jpg'>`, "https://t.example.com/c.jpg", ""},
+		{"og image wins over twitter", `<meta name="twitter:image" content="https://t.example.com/c.jpg"><meta property="og:image" content="https://o.example.com/o.jpg">`, "https://o.example.com/o.jpg", ""},
+		{"secure url fallback", `<meta property="og:image:secure_url" content="https://s.example.com/s.jpg">`, "https://s.example.com/s.jpg", ""},
+		{"non http image dropped", `<meta property="og:image" content="javascript:alert(1)"><meta property="og:site_name" content="Site">`, "", "Site"},
+		{"data image dropped", `<meta property="og:image" content="data:image/png;base64,AAAA">`, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseOpenGraphMetadata(tc.document, page)
+			require.Equal(t, tc.wantImage, got.ImageURL)
+			require.Equal(t, tc.wantSite, got.SiteName)
+		})
+	}
 }

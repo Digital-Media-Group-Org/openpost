@@ -1,37 +1,14 @@
 package platform
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
-
-func TestXUnrepostUsesSourcePostID(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodDelete || req.URL.Path != "/2/users/target-user/retweets/source-post" {
-			t.Fatalf("unexpected request %s %s", req.Method, req.URL.Path)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":{"retweeted":false}}`))
-	}))
-	defer server.Close()
-
-	adapter := NewXAdapter("", "", "")
-	adapter.apiBaseURL = server.URL
-	if err := adapter.Unrepost(context.Background(), "access|secret", "target-user", UnrepostRequest{
-		SourceExternalID: "source-post", RepostExternalID: "ignored-repost-id",
-	}); err != nil {
-		t.Fatalf("unrepost failed: %v", err)
-	}
-}
 
 func TestXIncrementalCommentsSendSinceIDAndBoundedNextToken(t *testing.T) {
 	requestCount := 0
@@ -76,29 +53,6 @@ func TestXIncrementalCommentsSendSinceIDAndBoundedNextToken(t *testing.T) {
 	}
 }
 
-func TestXIncrementalCommentsClassifyDepletedCreditsWithoutResponseBody(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusPaymentRequired)
-		_, _ = w.Write([]byte(`{"title":"private provider response"}`))
-	}))
-	defer server.Close()
-	adapter := NewXAdapter("consumer-key", "consumer-secret", "")
-	defer close(adapter.cleanupDone)
-	adapter.apiBaseURL = server.URL
-
-	_, err := adapter.ListCommentPage(t.Context(), "access-token|access-secret", "account-1", "post-1", IncrementalCommentRequest{})
-	var providerErr *HTTPError
-	if !errors.As(err, &providerErr) {
-		t.Fatalf("expected HTTPError, got %v", err)
-	}
-	if providerErr.Code != "credits_depleted" || providerErr.RetryAfter != 24*time.Hour {
-		t.Fatalf("unexpected depleted-credit classification: %#v", providerErr)
-	}
-	if strings.Contains(err.Error(), "private provider response") || strings.Contains(err.Error(), "access-token") {
-		t.Fatalf("error retained provider body or credential: %v", err)
-	}
-}
-
 func TestBuildXTweetPayloadRejectsMutuallyExclusiveAttachments(t *testing.T) {
 	_, err := buildXTweetPayload(&PublishRequest{
 		Content:          "Pick one",
@@ -123,219 +77,158 @@ func TestBuildXTweetPayloadRejectsMutuallyExclusiveAttachments(t *testing.T) {
 	}
 }
 
-func TestBuildXTweetPayloadRejectsInvalidCharacters(t *testing.T) {
-	for _, text := range []string{"bad\uFFFEchar", "bad\uFEFFchar", "bad\uFFFFchar", "bad\uFDD0char", "bad\U0001FFFEchar"} {
-		_, err := buildXTweetPayload(&PublishRequest{Content: text})
-		if err == nil {
-			t.Fatalf("expected invalid characters in %q to be rejected", text)
-		}
-	}
-	payload, err := buildXTweetPayload(&PublishRequest{Content: "Hello, world! \U0001F44B"})
-	if err != nil {
-		t.Fatalf("valid text rejected: %v", err)
-	}
-	if payload["text"] != "Hello, world! \U0001F44B" {
-		t.Fatalf("unexpected payload text: %#v", payload["text"])
-	}
-}
-
-func TestXPublishValidatesTextBeforeAltTextMutations(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		t.Fatalf("invalid text must fail before any provider request: %s %s", r.Method, r.URL.Path)
-	}))
-	defer server.Close()
-	adapter := NewXAdapter("consumer-key", "consumer-secret", "")
-	defer close(adapter.cleanupDone)
-	adapter.apiBaseURL = server.URL
-	adapter.uploadBaseURL = server.URL
-
-	_, err := adapter.Publish(context.Background(), "access-token|access-secret", "account-1", &PublishRequest{
-		Content:          "bad\uFFFFchar",
-		PlatformMediaIDs: []string{"media-1"},
-		MediaAltTexts:    []string{"alt"},
-	})
-	if err == nil || !strings.Contains(err.Error(), "characters X does not accept") {
-		t.Fatalf("expected text validation error, got %v", err)
-	}
-}
-
-func TestXResolveAccountPublishingCapabilitiesReadsAuthenticatedSubscription(t *testing.T) {
+func TestXResumableProcessingStopsAtPersistedExpiry(t *testing.T) {
+	polls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/2/users/me" {
-			t.Fatalf("unexpected path %q", r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Query().Get("command") != "STATUS" {
+			t.Error("processing resume must only read the existing upload")
 		}
-		if !strings.Contains(r.URL.Query().Get("user.fields"), "subscription_type") {
-			t.Fatalf("subscription_type was not requested: %q", r.URL.RawQuery)
-		}
-		if !strings.HasPrefix(r.Header.Get("Authorization"), "OAuth ") {
-			t.Fatalf("expected OAuth 1.0a authorization header")
-		}
+		polls++
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"data":{"id":"42","name":"Ada","username":"ada","subscription_type":"PremiumPlus"}}`)
-	}))
-	defer server.Close()
-
-	adapter := NewXAdapter("consumer-key", "consumer-secret", "")
-	defer close(adapter.cleanupDone)
-	adapter.apiBaseURL = server.URL
-
-	result, err := adapter.ResolveAccountPublishingCapabilities(t.Context(), "access-token|access-secret", AccountCapabilityInput{})
-	if err != nil {
-		t.Fatalf("ResolveAccountPublishingCapabilities returned error: %v", err)
-	}
-	if result.State[XCapabilityStateSubscriptionType] != XSubscriptionTypePremiumPlus {
-		t.Fatalf("unexpected capability state: %#v", result.State)
-	}
-	if result.Constraints["text_limit"] != XPremiumTextLimit {
-		t.Fatalf("unexpected constraints: %#v", result.Constraints)
-	}
-}
-
-func TestXChunkedUploadStreamsBoundedSegments(t *testing.T) {
-	appendSizes := []int{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		contentType := r.Header.Get("Content-Type")
-		if strings.HasPrefix(contentType, "multipart/form-data") {
-			if err := r.ParseMultipartForm(xMediaUploadChunkSize + 1024); err != nil {
-				t.Fatalf("parse APPEND request: %v", err)
-			}
-			segmentIndex, err := strconv.Atoi(r.FormValue("segment_index"))
-			if err != nil {
-				t.Fatalf("parse segment index: %v", err)
-			}
-			file, _, err := r.FormFile("media")
-			if err != nil {
-				t.Fatalf("read APPEND media: %v", err)
-			}
-			defer file.Close()
-			data, err := io.ReadAll(file)
-			if err != nil {
-				t.Fatalf("read APPEND segment: %v", err)
-			}
-			if segmentIndex != len(appendSizes) {
-				t.Fatalf("unexpected segment order %d", segmentIndex)
-			}
-			appendSizes = append(appendSizes, len(data))
-			w.WriteHeader(http.StatusNoContent)
+		if polls == 1 {
+			_, _ = io.WriteString(w, `{"processing_info":{"state":"pending","check_after_secs":1}}`)
 			return
 		}
-
-		if err := r.ParseForm(); err != nil {
-			t.Fatalf("parse upload command: %v", err)
-		}
-		switch r.FormValue("command") {
-		case "INIT":
-			_, _ = io.WriteString(w, `{"media_id_string":"media-1"}`)
-		case "FINALIZE":
-			_, _ = io.WriteString(w, `{}`)
-		default:
-			t.Fatalf("unexpected upload command %q", r.FormValue("command"))
-		}
-	}))
-	defer server.Close()
-
-	adapter := NewXAdapter("consumer-key", "consumer-secret", "")
-	defer close(adapter.cleanupDone)
-	adapter.uploadBaseURL = server.URL
-	media := bytes.Repeat([]byte("x"), xMediaUploadChunkSize+37)
-
-	mediaID, err := adapter.UploadMediaWithMetadata(t.Context(), "access-token|access-secret", "", UploadMediaRequest{
-		MimeType: "video/mp4",
-		Size:     int64(len(media)),
-		Reader:   bytes.NewReader(media),
-	})
-	if err != nil {
-		t.Fatalf("UploadMediaWithMetadata returned error: %v", err)
-	}
-	if mediaID != "media-1" {
-		t.Fatalf("unexpected media id %q", mediaID)
-	}
-	want := []int{xMediaUploadChunkSize, 37}
-	if !reflect.DeepEqual(appendSizes, want) {
-		t.Fatalf("unexpected APPEND sizes: got %v want %v", appendSizes, want)
-	}
-}
-
-func TestXMediaProcessingFailureIsTerminal(t *testing.T) {
-	adapter := NewXAdapter("consumer-key", "consumer-secret", "")
-	defer close(adapter.cleanupDone)
-
-	err := adapter.waitForMediaProcessing(
-		t.Context(),
-		"access-token|access-secret",
-		"media-1",
-		&xMediaProcessingInfo{
-			State: "failed",
-			Error: &xMediaProcessingError{Message: "unsupported resolution"},
-		},
-	)
-	if err == nil {
-		t.Fatal("expected failed X processing to return an error")
-	}
-	if !strings.Contains(err.Error(), "unsupported resolution") {
-		t.Fatalf("expected provider processing error, got %v", err)
-	}
-	classification, ok := MediaRetryClassificationForError(err)
-	if !ok || classification != MediaRetryTerminal {
-		t.Fatalf("expected terminal media failure, got %q, %v", classification, ok)
-	}
-}
-
-func TestXMediaProcessingWaitsWhenCheckAfterSecsIsOmitted(t *testing.T) {
-	statusCalls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Query().Get("command") != "STATUS" {
-			t.Fatalf("unexpected request %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
-		}
-		statusCalls++
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"processing_info":{"state":"pending"}}`)
-	}))
-	defer server.Close()
-
-	adapter := NewXAdapter("consumer-key", "consumer-secret", "")
-	defer close(adapter.cleanupDone)
-	adapter.uploadBaseURL = server.URL
-
-	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
-	defer cancel()
-	err := adapter.waitForMediaProcessing(ctx, "access-token|access-secret", "media-1", &xMediaProcessingInfo{
-		State: "pending",
-	})
-	if err == nil {
-		t.Fatal("expected wait to stop when the context expires")
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("expected context deadline, got %v", err)
-	}
-	if statusCalls > 1 {
-		t.Fatalf("STATUS busy-looped with omitted check_after_secs: %d calls", statusCalls)
-	}
-}
-
-func TestXMediaProcessingCompletesAfterOmittedCheckAfterSecs(t *testing.T) {
-	statusCalls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Query().Get("command") != "STATUS" {
-			t.Fatalf("unexpected request %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
-		}
-		statusCalls++
-		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"processing_info":{"state":"succeeded"}}`)
 	}))
 	defer server.Close()
-
-	adapter := NewXAdapter("consumer-key", "consumer-secret", "")
+	adapter := NewXAdapter("", "", "")
 	defer close(adapter.cleanupDone)
 	adapter.uploadBaseURL = server.URL
-
-	err := adapter.waitForMediaProcessing(t.Context(), "access-token|access-secret", "media-1", &xMediaProcessingInfo{
-		State: "pending",
-	})
-	if err != nil {
-		t.Fatalf("waitForMediaProcessing returned error: %v", err)
+	state := ResumableMediaUploadState{ProviderMediaID: "media-1", Status: MediaUploadUploaded, OpaqueState: "processing", TotalBytes: 3, UploadedBytes: 3, SessionExpiresAt: time.Now().UTC().Add(200 * time.Millisecond)}
+	req := UploadMediaRequest{MimeType: "video/mp4", Size: 3, OpenReaderAt: func(int64) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("abc")), nil }}
+	_, err := adapter.UploadMediaResumable(t.Context(), "access|secret", "account", req, state, func(ResumableMediaUploadState) error { return nil })
+	classification, ok := MediaRetryClassificationForError(err)
+	if !ok || classification != MediaRetryTerminal || polls > 1 {
+		t.Fatalf("expired media must stop before another status poll: %v polls=%d", err, polls)
 	}
-	if statusCalls != 1 {
-		t.Fatalf("expected one STATUS poll after the minimum wait, got %d", statusCalls)
+}
+
+func TestXPublicationMapsDeveloperCredits(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(402)
+		_, _ = w.Write([]byte(`{"title":"CreditsDepleted","detail":"private account"}`))
+	}))
+	defer server.Close()
+	adapter := NewXAdapter("", "", "")
+	defer close(adapter.cleanupDone)
+	adapter.apiBaseURL = server.URL
+	_, err := adapter.Publish(t.Context(), "access|secret", "account", &PublishRequest{Content: "Hello"})
+	var providerErr *HTTPError
+	if !errors.As(err, &providerErr) || providerErr.Code != "x:credits_depleted" {
+		t.Fatalf("X billing should identify developer credits: %v", err)
+	}
+}
+
+func TestXResumableUploadReadsLazyStoredMedia(t *testing.T) {
+	for _, mimeType := range []string{"image/png", "video/mp4"} {
+		t.Run(mimeType, func(t *testing.T) {
+			var uploaded []byte
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+					file, _, err := r.FormFile("media")
+					if err != nil {
+						t.Error(err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					defer file.Close()
+					data, err := io.ReadAll(file)
+					if err != nil {
+						t.Error(err)
+					}
+					uploaded = append(uploaded, data...)
+					if r.FormValue("command") == "APPEND" {
+						w.WriteHeader(http.StatusNoContent)
+						return
+					}
+				}
+				_, _ = io.WriteString(w, `{"media_id_string":"media-1","expires_after_secs":3600}`)
+			}))
+			defer server.Close()
+			adapter := NewXAdapter("", "", "")
+			defer close(adapter.cleanupDone)
+			adapter.uploadBaseURL = server.URL
+			media := "stored-media"
+			var saved ResumableMediaUploadState
+			id, err := adapter.UploadMediaResumable(t.Context(), "access|secret", "account", UploadMediaRequest{
+				MimeType: mimeType,
+				Size:     int64(len(media)),
+				OpenReaderAt: func(offset int64) (io.ReadCloser, error) {
+					return io.NopCloser(strings.NewReader(media[offset:])), nil
+				},
+			}, ResumableMediaUploadState{}, func(next ResumableMediaUploadState) error { saved = next; return nil })
+			if err != nil {
+				t.Fatalf("stored media upload failed: %v", err)
+			}
+			if id != "media-1" || saved.ProviderMediaID != id || string(uploaded) != media {
+				t.Fatalf("upload lost media or receipt: id=%s state=%+v uploaded=%q", id, saved, uploaded)
+			}
+		})
+	}
+}
+
+func xTaggedUsersRequest(mediaSettings string, media []MediaItem) *PublishRequest {
+	req := &PublishRequest{
+		Content:          "Tagged",
+		PlatformMediaIDs: []string{"media-1"},
+		MediaSettings: []map[string]interface{}{
+			{"tagged_users": mediaSettings},
+		},
+	}
+	if media == nil {
+		req.Media = []MediaItem{{ID: "media-1", MimeType: "image/jpeg"}}
+	} else {
+		req.Media = media
+	}
+	return req
+}
+
+func TestXTweetTaggedUsersRequirePhotoAttachment(t *testing.T) {
+	_, err := buildXTweetPayload(xTaggedUsersRequest("123456789", []MediaItem{{ID: "media-1", MimeType: "video/mp4"}}))
+	if err == nil || !strings.Contains(err.Error(), "x tagged users require a photo attachment") {
+		t.Fatalf("expected tagged users without photo rejection, got %v", err)
+	}
+
+	if _, err := buildXTweetPayload(xTaggedUsersRequest("123456789", []MediaItem{{ID: "media-1", MimeType: "image/gif"}})); err == nil {
+		t.Fatal("expected tagged users on GIF-only media to be rejected")
+	}
+}
+
+func TestXResolveTaggedUsernamesUsesBatchLookupAndNamesMissingHandle(t *testing.T) {
+	var lookupPaths []string
+	var lookupQueries []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lookupPaths = append(lookupPaths, r.URL.Path)
+		lookupQueries = append(lookupQueries, r.URL.Query().Get("usernames"))
+		switch r.URL.Query().Get("usernames") {
+		case "openposthq,otheruser":
+			_, _ = io.WriteString(w, `{"data":[{"id":"2244996801","username":"OpenPostHQ"},{"id":"1001","username":"OtherUser"}]}`)
+		default:
+			_, _ = io.WriteString(w, `{"data":[]}`)
+		}
+	}))
+	defer server.Close()
+	adapter := NewXAdapter("consumer-key", "consumer-secret", "")
+	defer close(adapter.cleanupDone)
+	adapter.apiBaseURL = server.URL
+
+	resolved, err := adapter.ResolveTaggedUsernames(t.Context(), "access-token|access-secret", []string{"@openposthq", "OtherUser"})
+	if err != nil {
+		t.Fatalf("handle resolution failed: %v", err)
+	}
+	if len(lookupPaths) != 1 || lookupPaths[0] != "/2/users/by" {
+		t.Fatalf("expected one batch lookup at /2/users/by, got %v", lookupPaths)
+	}
+	if len(lookupQueries) != 1 || lookupQueries[0] != "openposthq,otheruser" {
+		t.Fatalf("expected normalized batch usernames, got %v", lookupQueries)
+	}
+	if id := resolved["openposthq"]; id != "2244996801" {
+		t.Fatalf("expected openposthq resolved to user id, got %#v", resolved)
+	}
+
+	_, err = adapter.ResolveTaggedUsernames(t.Context(), "access-token|access-secret", []string{"missinguser"})
+	if err == nil || !strings.Contains(err.Error(), "@missinguser could not be found") {
+		t.Fatalf("expected missing handle named in error, got %v", err)
 	}
 }

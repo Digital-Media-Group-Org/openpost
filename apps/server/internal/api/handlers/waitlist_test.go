@@ -15,10 +15,12 @@ import (
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/auth"
 	"github.com/openpost/backend/internal/services/waitlist"
+	"github.com/openpost/backend/internal/telemetry"
 	"github.com/stretchr/testify/require"
 )
 
 func TestHostedWaitlistPersistsOnceAndRetriesDiscordWithoutCreatingAnAccount(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db := newHandlerSchemaTestDB(t)
 	var attempts atomic.Int32
@@ -41,10 +43,12 @@ func TestHostedWaitlistPersistsOnceAndRetriesDiscordWithoutCreatingAnAccount(t *
 	}))
 	defer discord.Close()
 	service := waitlist.NewService(db, discord.URL)
+	recorder := &telemetry.MemoryRecorder{}
+	service.SetTelemetry(recorder)
 	handler := NewAuthHandler(db, auth.NewService("test-secret"), nil, nil, nil, false)
 	handler.SetWaitlist(service)
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	handler.JoinWaitlist(api)
 	handler.Register(api)
 	handler.Configuration(api)
@@ -60,9 +64,13 @@ func TestHostedWaitlistPersistsOnceAndRetriesDiscordWithoutCreatingAnAccount(t *
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		require.Empty(t, response.Header().Values("Set-Cookie"))
 	}
+	require.Len(t, recorder.Events, 1)
+	require.Equal(t, "hosted waitlist joined", recorder.Events[0].Name)
+	require.Empty(t, recorder.Events[0].Properties)
+	require.NotContains(t, recorder.Events[0].DistinctID, "example.com")
 	count, err := db.NewSelect().Table("hosted_waitlist_entries").Count(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 1, count)
+	require.EqualValues(t, 1, count)
 	var jobs []models.Job
 	require.NoError(t, db.NewSelect().Model(&jobs).Where("type = ?", jobregistry.TypeWaitlistNotification).Scan(ctx))
 	require.Len(t, jobs, 1)

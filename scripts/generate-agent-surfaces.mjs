@@ -1,9 +1,8 @@
 import { constants } from "node:fs";
-import { access, readFile, realpath, writeFile } from "node:fs/promises";
+import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { load as parseYaml } from "js-yaml";
 import { parse, parseFragment } from "parse5";
 import {
   docsSiteUrl,
@@ -201,8 +200,8 @@ const documentationDiscoverySections = [
   ["user-guide", "User guide", "Create, schedule, publish, and review work in the OpenPost app."],
   ["video-editor", "Video Editor", "Create, edit, export, and publish video."],
   ["image-editor", "Image Editor", "Create, edit, export, and publish images and carousels."],
-  ["workflows", "Workflows", "Build, test, and manage built-in content workflows."],
-  ["automate", "Automate", "Use the SDK, HTTP API, CLI, or n8n with OpenPost."],
+  ["workflows", "Automations", "Build, test, and manage built-in content workflows."],
+  ["automate", "Developers", "Use the SDK, HTTP API, CLI, or n8n with OpenPost."],
   ["mcp", "AI assistants", "Connect an AI assistant to your OpenPost workspace."],
   ["self-hosting", "Self-hosting", "Run and maintain the complete OpenPost service."],
   ["api", "API", "Read the API guide and follow its authoritative OpenAPI JSON contract."],
@@ -415,15 +414,6 @@ function marketingRepresentation(source, page) {
   };
 }
 
-function parseFrontmatter(source) {
-  const match = source.match(/^---\n([\s\S]*?)\n---\n?/u);
-  if (!match) return { data: {}, body: source };
-  return {
-    data: parseYaml(match[1]) ?? {},
-    body: source.slice(match[0].length),
-  };
-}
-
 function mapFenceAwareLines(source, transform) {
   let fenced = false;
   return source
@@ -476,37 +466,6 @@ function rewriteMarkdownLinks(source, canonical) {
   );
 }
 
-function normalizeContainers(source, sourcePath) {
-  const defaultLabels = {
-    danger: "Danger",
-    details: "Details",
-    info: "Info",
-    tip: "Tip",
-    warning: "Warning",
-  };
-  return transformOutsideFencedBlocks(source, (plainSource) => {
-    const normalized = plainSource.replace(
-      /^:::[ \t]*(info|tip|warning|danger|details)(?:[ \t]+([^\n]*?))?[ \t]*\r?\n([\s\S]*?)^:::[ \t]*$/gimu,
-      (_all, type, label, body) => {
-        const lines = body.trim().split("\n");
-        const title = label?.trim() || defaultLabels[type.toLowerCase()];
-        return [`> **${title}**`, ">", ...lines.map((line) => `> ${line}`)].join("\n");
-      },
-    );
-    const unsupported = normalized.match(/^:::[ \t]*([^\s\n]+)?[^\n]*$/mu);
-    if (unsupported) {
-      throw new Error(
-        `${sourcePath}: unsupported VitePress container ::: ${unsupported[1] ?? "(unclosed directive)"}`,
-      );
-    }
-    return normalized;
-  });
-}
-
-function normalizeMaintainedClientOnly(source) {
-  return source.replace(/<ClientOnly>\s*<OASpec\s+hideBranding\s*\/>\s*<\/ClientOnly>/gu, "");
-}
-
 function transformOutsideFencedBlocks(source, transform) {
   const lines = source.split("\n");
   const output = [];
@@ -531,7 +490,88 @@ function transformOutsideFencedBlocks(source, transform) {
   return output.join("\n");
 }
 
+function componentAttributes(tag) {
+  return Object.fromEntries(
+    [...tag.matchAll(/\b([A-Za-z]+)=(?:"([^"]*)"|'([^']*)')/gu)].map((match) => [
+      match[1],
+      match[2] ?? match[3],
+    ]),
+  );
+}
+
+const calloutLabels = {
+  note: "Note",
+  info: "Note",
+  tip: "Tip",
+  idea: "Tip",
+  warning: "Warning",
+  warn: "Warning",
+  error: "Warning",
+  todo: "This page is being written",
+};
+
+// Documentation MDX components (apps/docs/components/mdx) rendered as plain
+// Markdown. Tags are handled one at a time because fenced code may sit
+// between an opening and a closing tag.
+function renderDocsComponents(source, sourcePath, state) {
+  const cardLine = (tag) => {
+    const { href, title, description, meta } = componentAttributes(tag);
+    if (!href || !title) throw new Error(`${sourcePath}: cards require href and title`);
+    const details = [description, meta].filter(Boolean).join(" ");
+    return `- [${title}](${href})${details ? `: ${details}` : ""}`;
+  };
+  return (
+    source
+      // The formatter wraps text inside components, splitting link labels;
+      // links are rewritten line by line, so join them first.
+      .replace(/\[([^\]\n]*)\n\s*([^\]\n]*)\]\(/gu, "[$1 $2](")
+      .replace(/<(?:Card|TaskCard|FeatureTile)\b[^>]*\/>/gu, cardLine)
+      .replace(/<Screenshot\b[^>]*\/>/gu, (tag) => {
+        const { src, alt, caption } = componentAttributes(tag);
+        if (!src || !alt) throw new Error(`${sourcePath}: Screenshot requires src and alt`);
+        return `![${alt}](${src})${caption ? `\n\n${caption}` : ""}`;
+      })
+      .replace(/<(?:Demo|Video)\b[^>]*\/>/gu, (tag) => {
+        const { src, poster, alt, caption } = componentAttributes(tag);
+        if (!src || !poster || !alt) {
+          throw new Error(`${sourcePath}: Demo requires src, poster, and alt`);
+        }
+        return `![${alt}](${poster})\n\n[Watch the demo](${src})${caption ? `: ${caption}` : "."}`;
+      })
+      .replace(/<Kbd>([^<]*)<\/Kbd>/gu, "`$1`")
+      .replace(/<Callout\b[^>]*>/gu, (tag) => {
+        const { type = "note", title } = componentAttributes(tag);
+        return `**${title ?? calloutLabels[type] ?? "Note"}:** `;
+      })
+      .replace(/<Steps>/gu, () => {
+        state.step = 0;
+        return "";
+      })
+      .replace(/<Step\b[^>]*?(\/)?>/gu, (tag, selfClosing) => {
+        state.step += 1;
+        const { title } = componentAttributes(tag);
+        return `**Step ${state.step}${title ? `: ${title}` : ""}**${selfClosing ? "" : "\n"}`;
+      })
+      .replace(/<Tab\b[^>]*>/gu, (tag) => `**${componentAttributes(tag).title ?? "Option"}**\n`)
+      .replace(/<WhatsNext>/gu, "## What's next\n")
+      .replace(/<BeforeYouStart>/gu, "**Before you start:**\n")
+      .replace(/<AgentPrompt\b[^>]*>/gu, (tag) => {
+        const { title = "Hand this to your coding agent" } = componentAttributes(tag);
+        return `**${title}:**\n`;
+      })
+      .replace(/<SectionHero\b[^>]*>/gu, (tag) => {
+        const { href, action } = componentAttributes(tag);
+        return href && action ? `[${action}](${href})\n` : "";
+      })
+      .replace(
+        /<\/?(?:Callout|Steps|Step|Tabs|Tab|Cards|TaskCards|FeatureTiles|Journey|WhatsNext|LinkGrid|BeforeYouStart|SectionHero|AgentPrompt)\b[^>]*>/gu,
+        "",
+      )
+  );
+}
+
 function normalizeRawHtml(source, canonical, sourcePath) {
+  const componentState = { step: 0 };
   return transformOutsideFencedBlocks(source, (plainSource) => {
     let markerPrefix = "\u{e000}OPENPOST_INLINE_CODE_";
     while (plainSource.includes(markerPrefix)) markerPrefix = `\u{e000}${markerPrefix}`;
@@ -541,6 +581,7 @@ function normalizeRawHtml(source, canonical, sourcePath) {
       return `${markerPrefix}${inlineCode.length - 1}\u{e001}`;
     });
     normalized = normalized.replace(/<!--[\s\S]*?-->/gu, "");
+    normalized = renderDocsComponents(normalized, sourcePath, componentState);
     normalized = normalized.replace(
       /^import \{ SetupScreenshot \} from ["']@\/components\/setup-screenshot["'];?\s*$/gmu,
       "",
@@ -584,84 +625,23 @@ function normalizeRawHtml(source, canonical, sourcePath) {
   });
 }
 
-async function expandControlledIncludes(source, sourcePath, sourceRoot, stack = []) {
-  const includePattern = /<!--@include:\s+([^\s{}]+)\s*-->/gu;
-  let expanded = "";
-  let cursor = 0;
-  for (const match of source.matchAll(includePattern)) {
-    expanded += source.slice(cursor, match.index);
-    const includeReference = match[1];
-    const includePath = path.resolve(path.dirname(sourcePath), includeReference);
-    const resolvedRoot = await realpath(sourceRoot);
-    const resolvedInclude = await realpath(includePath).catch(() => includePath);
-    if (
-      resolvedInclude !== resolvedRoot &&
-      !resolvedInclude.startsWith(`${resolvedRoot}${path.sep}`)
-    ) {
-      throw new Error(
-        `${sourcePath}: controlled include escapes the documentation root: ${includeReference}`,
-      );
-    }
-    if (stack.includes(resolvedInclude)) {
-      throw new Error(`${sourcePath}: controlled include cycle: ${includeReference}`);
-    }
-    await requireSource(resolvedInclude);
-    const included = await readFile(resolvedInclude, "utf8");
-    expanded += await expandControlledIncludes(included, resolvedInclude, sourceRoot, [
-      ...stack,
-      resolvedInclude,
-    ]);
-    cursor = match.index + match[0].length;
-  }
-  expanded += source.slice(cursor);
-  if (/<!--@include:/u.test(expanded)) {
-    throw new Error(`${sourcePath}: unsupported controlled include directive`);
-  }
-  return expanded;
-}
-
-async function documentationRepresentation(source, page, sourceRoot) {
-  source = await expandControlledIncludes(source, page.sourcePath, sourceRoot);
-  const { data, body: maintainedBody } = parseFrontmatter(source);
-  const hero = data.hero ?? {};
-  const sections = [`# ${hero.name ?? page.title}`];
-  if (hero.text) sections.push(String(hero.text));
-  if (hero.tagline) sections.push(String(hero.tagline));
-  if (Array.isArray(hero.actions)) {
-    sections.push(
-      hero.actions
-        .filter(
-          (action) =>
-            action?.text &&
-            action?.link &&
-            !privateApplicationOrigins.has(new URL(action.link, page.canonical).origin),
-        )
-        .map((action) => `- [${action.text}](${absoluteUrl(action.link, page.canonical)})`)
-        .join("\n"),
-    );
-  }
-  if (Array.isArray(data.features)) {
-    for (const feature of data.features) {
-      if (feature?.title) sections.push(`## ${feature.title}\n\n${feature.details ?? ""}`);
-    }
+function documentationRepresentation(source, page) {
+  const maintainedBody = source.replace(/^---\n[\s\S]*?\n---\n?/u, "");
+  if (/<!--@include:|^:::[ \t]/mu.test(withoutFencedContent(maintainedBody))) {
+    throw new Error(`${page.sourcePath}: unsupported legacy documentation directive`);
   }
   const bodyWithoutSourceHeading = maintainedBody.replace(/^\s*#\s+.+(?:\n+|$)/u, "");
   const normalizedBody = rewriteMarkdownLinks(
-    normalizeRawHtml(
-      normalizeContainers(normalizeMaintainedClientOnly(bodyWithoutSourceHeading), page.sourcePath),
-      page.canonical,
-      page.sourcePath,
-    ),
+    normalizeRawHtml(bodyWithoutSourceHeading, page.canonical, page.sourcePath),
     page.canonical,
   );
-  sections.push(normalizedBody);
   return {
     title: page.title,
     description: page.description,
     canonical: page.canonical,
     markdown: representation({
       ...page,
-      body: sections.filter(Boolean).join("\n\n"),
+      body: [`# ${page.title}`, normalizedBody].filter(Boolean).join("\n\n"),
     }),
   };
 }
@@ -998,11 +978,7 @@ export async function generateAgentSurface(projection) {
     const rendered =
       projection.surface === "marketing"
         ? marketingRepresentation(source, page)
-        : await documentationRepresentation(
-            source,
-            page,
-            projection.sourceRoot ?? path.dirname(page.sourcePath),
-          );
+        : documentationRepresentation(source, page);
     const generated = { ...page, ...rendered };
     if (privateRoutePattern.test(new URL(generated.canonical).pathname)) {
       throw new Error(`generated page exposes a private application route: ${generated.canonical}`);
@@ -1214,7 +1190,6 @@ export const productionProjections = {
   documentation: {
     surface: "documentation",
     originHeadersRequired: true,
-    sourceRoot: path.join(repositoryRoot, "apps/docs/content/docs"),
     corpus: { title: "OpenPost Documentation Full Corpus" },
     outputDirectory: path.join(repositoryRoot, "apps/docs/out"),
     pages: docsSocialEntries

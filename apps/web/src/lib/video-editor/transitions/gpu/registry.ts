@@ -8,7 +8,6 @@ import {
 	additiveDissolve,
 	blurDissolve,
 	dipToColorDissolve,
-	nonAdditiveDissolve,
 	smoothCut
 } from './transitions/dissolve-variants';
 import { sparkles } from './transitions/sparkles';
@@ -27,7 +26,7 @@ import { lensWarpZoom } from './transitions/lens-warp-zoom';
 import { lightLeakBurn } from './transitions/light-leak-burn';
 import { filmGateSlip } from './transitions/film-gate-slip';
 
-export const GPU_TRANSITION_REGISTRY = new Map<string, GpuTransitionDefinition>();
+const GPU_TRANSITION_REGISTRY = new Map<string, GpuTransitionDefinition>();
 
 function register(def: GpuTransitionDefinition) {
 	GPU_TRANSITION_REGISTRY.set(def.id, def);
@@ -37,7 +36,6 @@ register(dissolve);
 register(additiveDissolve);
 register(blurDissolve);
 register(dipToColorDissolve);
-register(nonAdditiveDissolve);
 register(smoothCut);
 register(sparkles);
 register(glitch);
@@ -57,8 +55,4 @@ register(filmGateSlip);
 
 export function getGpuTransition(id: string): GpuTransitionDefinition | undefined {
 	return GPU_TRANSITION_REGISTRY.get(id);
-}
-
-export function getGpuTransitionIds(): string[] {
-	return Array.from(GPU_TRANSITION_REGISTRY.keys());
 }

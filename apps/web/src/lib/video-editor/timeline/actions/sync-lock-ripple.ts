@@ -197,7 +197,7 @@ function insertedGapPreviewUpdatesForTrack(
 	return [...updatesById.values()];
 }
 
-export function buildRemovedIntervalPreviewUpdatesForSyncLockedTracks(params: {
+function buildRemovedIntervalPreviewUpdatesForSyncLockedTracks(params: {
 	items: TimelineItem[];
 	tracks: TimelineTrack[];
 	editedTrackIds: ReadonlySet<string>;
@@ -216,6 +216,34 @@ export function buildRemovedIntervalPreviewUpdatesForSyncLockedTracks(params: {
 			intervals
 		)
 	);
+}
+
+/** Content a ripple removal cuts from one clip on a sync-locked track. */
+export interface SyncLockCut {
+	itemId: string;
+	label: string;
+	frames: number;
+}
+
+/**
+ * What removing `intervals` will cut from clips on sync-locked tracks, read
+ * before the edit runs so the editor can name the side effect.
+ */
+export function syncLockCutsForRemovedIntervals(params: {
+	items: TimelineItem[];
+	tracks: TimelineTrack[];
+	editedTrackIds: ReadonlySet<string>;
+	intervals: TimeInterval[];
+}): SyncLockCut[] {
+	const itemById = new Map(params.items.map((item) => [item.id, item]));
+	return buildRemovedIntervalPreviewUpdatesForSyncLockedTracks(params).flatMap((update) => {
+		const item = itemById.get(update.id);
+		if (!item) return [];
+		const frames = update.hidden
+			? item.durationInFrames
+			: item.durationInFrames - (update.durationInFrames ?? item.durationInFrames);
+		return frames > 0 ? [{ itemId: item.id, label: item.label, frames }] : [];
+	});
 }
 
 export function buildInsertedGapPreviewUpdatesForSyncLockedTracks(params: {
@@ -287,11 +315,7 @@ function linkedGroupsWithinTracks(trackIds: readonly string[]): Set<string> {
 type CaptionRippleMode = 'track' | 'source';
 
 function followsSource(item: TimelineItem, mode: CaptionRippleMode): boolean {
-	return (
-		mode === 'source' &&
-		item.type === 'subtitle' &&
-		(item.captionSource?.type === 'transcript' || item.captionSource?.type === 'ai-captions')
-	);
+	return mode === 'source' && item.type === 'subtitle' && item.captionSource?.type === 'transcript';
 }
 
 function removeItemsOnTrackInterval(

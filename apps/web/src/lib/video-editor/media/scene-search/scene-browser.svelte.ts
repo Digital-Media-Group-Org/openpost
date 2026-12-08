@@ -1,7 +1,7 @@
 /** Reactive Scene Browser state. Ported from FreeCut (MIT), adapted to Svelte. */
 
 import { mediaPool } from '../pool.svelte';
-import type { MediaMetadata } from '../types';
+import type { MediaMetadata } from '@openpost/editor-shared/media';
 import { getSceneAnalysis } from '../../workspace-fs/scene-analysis';
 import { analyzeMediaScenes, isSceneAnalyzableMedia } from './scene-analysis-client';
 import { parseColorQuery } from './color-boost';
@@ -15,13 +15,11 @@ import type { PaletteEntry } from './dominant-colors';
 import { mediaTaskId, mediaTasks } from '../media-tasks.svelte';
 import { editorSettings } from '../../settings/editor-settings.svelte';
 
-export type SceneBrowserViewMode = 'grid' | 'list';
 export type SceneBrowserSortMode = 'relevance' | 'time' | 'name';
 
 interface SceneBrowserState {
 	query: string;
 	scope: string | null;
-	viewMode: SceneBrowserViewMode;
 	sortMode: SceneBrowserSortMode;
 	analyses: Record<string, SceneAnalysis>;
 	progress: Record<string, SceneAnalysisProgress>;
@@ -36,7 +34,6 @@ interface SceneBrowserState {
 const state = $state<SceneBrowserState>({
 	query: '',
 	scope: null,
-	viewMode: 'grid',
 	sortMode: 'time',
 	analyses: {},
 	progress: {},
@@ -113,12 +110,6 @@ export const sceneBrowser = {
 	set scope(value: string | null) {
 		state.scope = value;
 	},
-	get viewMode(): SceneBrowserViewMode {
-		return state.viewMode;
-	},
-	set viewMode(value: SceneBrowserViewMode) {
-		state.viewMode = value;
-	},
 	get sortMode(): SceneBrowserSortMode {
 		return state.sortMode;
 	},
@@ -187,10 +178,6 @@ export const sceneBrowser = {
 		state.querying = false;
 		state.colorMode = false;
 		state.referencePalette = null;
-	},
-
-	__setAnalysisForTesting(analysis: SceneAnalysis): void {
-		state.analyses[analysis.mediaId] = analysis;
 	},
 
 	async load(mediaId: string): Promise<void> {

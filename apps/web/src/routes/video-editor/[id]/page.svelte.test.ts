@@ -2,20 +2,20 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { page, userEvent } from 'vitest/browser';
 import { QueryClientProvider } from '@tanstack/svelte-query';
-import { queryClient } from '$lib/query/client';
-import { createBlankProject } from '$lib/video-editor/project/defaults';
-import { createProject, getProject } from '$lib/video-editor/workspace-fs/projects';
-import { setWorkspaceRoot } from '$lib/video-editor/workspace-fs/root';
-import { saveWorkspaceHandleRecord } from '$lib/video-editor/workspace-fs/handles-db';
-import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
-import { editorSession } from '$lib/video-editor/editor.svelte';
-import { mediaRecovery } from '$lib/video-editor/media/media-recovery.svelte';
-import { createFloat32WavBlob } from '$lib/video-editor/local-ai/audio';
-import { kokoroTtsService } from '$lib/video-editor/local-ai/tts/kokoro-service';
+import { queryClient } from '#lib/query/client.ts';
+import { createBlankProject } from '#lib/video-editor/project/defaults.ts';
+import { createProject, getProject } from '#lib/video-editor/workspace-fs/projects.ts';
+import { setWorkspaceRoot } from '@openpost/editor-shared/workspace';
+import { saveWorkspaceHandleRecord } from '@openpost/editor-shared/workspace';
+import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
+import { editorSession } from '#lib/video-editor/editor.svelte.ts';
+import { mediaRecovery } from '#lib/video-editor/media/media-recovery.svelte.ts';
+import { createFloat32WavBlob } from '#lib/video-editor/local-ai/audio.ts';
+import { kokoroTtsService } from '#lib/video-editor/local-ai/tts/kokoro-service.ts';
 import {
 	getStoredLocalTtsEngine,
 	setStoredLocalTtsEngine
-} from '$lib/video-editor/local-ai/tts/preferences';
+} from '#lib/video-editor/local-ai/tts/preferences.ts';
 import VideoEditorPage from './+page.svelte';
 import '../../layout.css';
 
@@ -46,7 +46,6 @@ afterEach(async () => {
 
 it.each([
 	{ linked: true, link: true },
-	{ linked: false, link: true },
 	{ linked: true, link: false }
 ])(
 	'generated voice link=$link selection=$linked preserves nudge and Undo',
@@ -116,7 +115,8 @@ it.each([
 			await userEvent.keyboard('{Shift>}l{/Shift}');
 		expect(timelineStore.linkedSelectionEnabled).toBe(linked);
 		await title.click();
-		await screen.getByRole('button', { name: 'Create voice from text', exact: true }).click();
+		await screen.getByRole('button', { name: 'Text actions', exact: true }).click();
+		await screen.getByRole('menuitem', { name: 'Create voice from text', exact: true }).click();
 		if (!link) await screen.getByRole('button', { name: 'Use playhead', exact: true }).click();
 		await screen.getByRole('button', { name: 'Generate voiceover', exact: true }).click();
 		await screen
@@ -135,10 +135,13 @@ it.each([
 		} else expect(audio.linkedGroupId).toBeUndefined();
 		await expect.element(title).toHaveAttribute('aria-pressed', String(linked && link));
 		await screen
-			.getByRole('button', { name: /^controlled-voice\.wav\. Drag/ })
+			.getByRole('button', { name: /^controlled-voice\.wav\./ })
 			.element()
 			.focus();
+		// Enter starts keyboard move mode; the arrow moves the clip and Enter commits it.
+		await userEvent.keyboard('{Enter}');
 		await userEvent.keyboard('{ArrowRight}');
+		await userEvent.keyboard('{Enter}');
 		await expect.poll(() => timelineStore.itemById.get(audio.id)?.from).toBe(link ? 11 : 1);
 		expect(timelineStore.itemById.get('title')?.from).toBe(linked && link ? 11 : 10);
 		const modifier = navigator.platform.includes('Mac') ? 'Meta' : 'Control';

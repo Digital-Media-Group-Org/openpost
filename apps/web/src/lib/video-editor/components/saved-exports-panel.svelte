@@ -1,18 +1,20 @@
 <script lang="ts">
 	import { exportFolderName } from '../workspace-fs/export-storage';
-	import DestructiveConfirmDialog from '$lib/components/destructive-confirm-dialog.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import * as ContextMenu from '$lib/components/ui/context-menu';
-	import { m } from '$lib/paraglide/messages';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import DestructiveConfirmDialog from '#lib/components/destructive-confirm-dialog.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as ContextMenu from '#lib/components/ui/context-menu/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
 	import {
 		deleteExportEntry,
 		listExportEntries,
 		readExportFile,
 		type ExportEntry
 	} from '../workspace-fs/exports';
-	import { createLogger } from '../workspace-fs/logger';
+	import { createLogger } from '@openpost/editor-shared/workspace';
+	import { formatBytes as formatByteSize } from '#lib/byte-size.ts';
 
 	const logger = createLogger('SavedExports');
 
@@ -23,6 +25,10 @@
 		readFile?: typeof readExportFile;
 		deleteEntry?: typeof deleteExportEntry;
 		getFolderName?: typeof exportFolderName;
+		/** Path of the export being uploaded for a post. */
+		postingPath?: string;
+		onopen?: (savedPath: string) => void;
+		onpost?: (savedPath: string, name: string) => void;
 	}
 	type LoadTrigger = Pick<Props, 'projectId' | 'refreshKey'>;
 
@@ -32,7 +38,10 @@
 		listFiles = listExportEntries,
 		readFile = readExportFile,
 		deleteEntry = deleteExportEntry,
-		getFolderName = exportFolderName
+		getFolderName = exportFolderName,
+		postingPath = '',
+		onopen,
+		onpost
 	}: Props = $props();
 
 	let entries = $state<ExportEntry[] | null>(null);
@@ -50,8 +59,8 @@
 		return entry.path.join('/');
 	}
 
-	function asError(cause: unknown): Error {
-		return cause instanceof Error ? cause : new Error(String(cause));
+	function isArchive(name: string): boolean {
+		return /\.zip$/i.test(name);
 	}
 
 	function isAudioFile(name: string): boolean {
@@ -59,16 +68,7 @@
 	}
 
 	function formatBytes(bytes: number): string {
-		if (bytes < 1024) return `${bytes} B`;
-		const units = ['KB', 'MB', 'GB', 'TB'];
-		let value = bytes / 1024;
-		let unit = 0;
-		while (value >= 1024 && unit < units.length - 1) {
-			value /= 1024;
-			unit += 1;
-		}
-		const digits = value >= 10 || Number.isInteger(value) ? 0 : 1;
-		return `${value.toFixed(digits)} ${units[unit]}`;
+		return formatByteSize(bytes, { base: 'iec' }) ?? '—';
 	}
 
 	function formatDate(timestamp: number): string {
@@ -90,7 +90,7 @@
 			if (generation === loadGeneration) {
 				entries = null;
 				loadError = m.video_editor_saved_exports_load_failed();
-				logger.error('Failed to list saved exports', asError(cause));
+				logger.error('Failed to list saved exports', cause);
 			}
 		} finally {
 			if (generation === loadGeneration) loading = false;
@@ -119,7 +119,7 @@
 			anchor.click();
 			anchor.remove();
 		} catch (cause) {
-			logger.error('Failed to download saved export', asError(cause));
+			logger.error('Failed to download saved export', cause);
 			operationError = m.video_editor_saved_exports_download_failed();
 		} finally {
 			if (url) window.setTimeout(() => URL.revokeObjectURL(url), 0);
@@ -146,7 +146,7 @@
 				successMessage: m.video_editor_saved_exports_deleted({ name: entry.name })
 			};
 		} catch (cause) {
-			logger.error('Failed to delete saved export', asError(cause));
+			logger.error('Failed to delete saved export', cause);
 			return { ok: false, message: m.video_editor_saved_exports_delete_failed() };
 		} finally {
 			busyPath = '';
@@ -158,33 +158,9 @@
 	});
 </script>
 
-<div class="space-y-3" data-testid="saved-exports-panel">
-	<div
-		class="flex items-start gap-2 rounded-md border border-[var(--video-editor-border)] bg-[var(--video-editor-control)] px-3 py-2 text-xs text-[var(--video-editor-muted)]"
-	>
-		<ThemeIcon role="folder" class="mt-0.5 size-4 shrink-0" />
-		<span>
-			{folderName
-				? m.video_editor_saved_exports_location({ folder: folderName })
-				: m.video_editor_saved_exports()}
-		</span>
-	</div>
-
-	<div class="flex items-center justify-end">
-		<Button
-			size="sm"
-			variant="ghost"
-			disabled={loading}
-			onclick={() => void load()}
-			aria-label={m.video_editor_saved_exports_refresh()}
-		>
-			<ThemeIcon role="refresh" class={loading ? 'animate-spin motion-reduce:animate-none' : ''} />
-			{m.common_refresh()}
-		</Button>
-	</div>
-
+<div class="space-y-2" data-testid="saved-exports-panel">
 	{#if loadError}
-		<InlineNotice tone="error" message={loadError}>
+		<InlineNotice tone="error" size="compact" message={loadError}>
 			{#snippet actions()}
 				<Button size="sm" variant="outline" onclick={() => void load()}>
 					{m.video_editor_saved_exports_retry()}
@@ -194,120 +170,170 @@
 	{:else if operationError}
 		<InlineNotice
 			tone="error"
+			size="compact"
 			message={operationError}
 			onDismiss={() => (operationError = '')}
 			dismissLabel={m.common_dismiss()}
 		/>
 	{/if}
 
-	<div class="max-h-[50dvh] min-h-0 overflow-y-auto pr-1">
-		{#if loading && entries === null}
-			<div
-				class="flex items-center justify-center gap-2 py-6 text-sm text-[var(--video-editor-muted)]"
-				role="status"
-			>
-				<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
-				{m.common_loading()}
-			</div>
-		{:else if entries?.length === 0}
-			<div
-				class="flex flex-col items-center gap-2 py-6 text-center text-sm text-[var(--video-editor-muted)]"
-			>
-				<ThemeIcon role="folder" class="size-6" />
-				<p class="max-w-72">{m.video_editor_saved_exports_empty()}</p>
-			</div>
-		{:else if entries}
-			<ul class="space-y-2">
-				{#each entries as entry (pathKey(entry))}
-					<li>
-						<ContextMenu.Root>
-							<ContextMenu.Trigger>
-								<div
-									data-export-path={pathKey(entry)}
-									class="flex items-center gap-2.5 rounded-lg border border-[var(--video-editor-border)] bg-[var(--video-editor-control)] p-3"
-								>
-									{#if entry.kind === 'directory'}
-										<ThemeIcon
-											role="folder"
-											class="size-4 shrink-0 text-[var(--video-editor-muted)]"
-										/>
-									{:else if isAudioFile(entry.name)}
-										<ProtectedIcon
-											icon="media-audio"
-											class="size-4 shrink-0 text-[var(--video-editor-muted)]"
-										/>
-									{:else}
-										<ProtectedIcon
-											icon="media-video"
-											class="size-4 shrink-0 text-[var(--video-editor-muted)]"
-										/>
-									{/if}
-									<div class="min-w-0 flex-1">
-										<p class="text-sm leading-tight font-medium break-words">{entry.name}</p>
-										<p class="mt-0.5 text-[11px] text-[var(--video-editor-muted)] tabular-nums">
-											{entry.kind === 'directory'
-												? m.video_editor_saved_exports_folder()
-												: formatBytes(entry.size)}{#if entry.lastModified > 0}
-												· {formatDate(entry.lastModified)}{/if}
-										</p>
-									</div>
-									<div class="flex shrink-0 gap-0.5">
-										{#if entry.kind === 'file'}
-											<Button
-												variant="ghost"
-												size="icon-sm"
-												disabled={Boolean(busyPath)}
-												onclick={() => void download(entry)}
-												aria-label={m.video_editor_saved_exports_download_named({
-													name: entry.name
-												})}
-											>
-												{#if busyPath === pathKey(entry)}
-													<ProtectedIcon
-														icon="loading"
-														class="animate-spin motion-reduce:animate-none"
-													/>
-												{:else}
-													<ThemeIcon role="download" />
-												{/if}
-											</Button>
-										{/if}
-										<Button
-											variant="ghost"
-											size="icon-sm"
-											disabled={Boolean(busyPath)}
-											onclick={() => requestDelete(entry)}
-											aria-label={m.video_editor_saved_exports_delete_named({ name: entry.name })}
-										>
-											<ThemeIcon role="delete" />
-										</Button>
-									</div>
-								</div>
-							</ContextMenu.Trigger>
-							<ContextMenu.Content class="video-editor-theme w-64">
-								{#if entry.kind === 'file'}
-									<ContextMenu.Item
-										disabled={Boolean(busyPath)}
-										onclick={() => void download(entry)}
-									>
-										{m.video_editor_saved_exports_download_named({ name: entry.name })}
-									</ContextMenu.Item>
-									<ContextMenu.Separator />
+	{#if loading && entries === null}
+		<div
+			class="flex items-center gap-2 py-3 text-xs text-[var(--video-editor-muted)]"
+			role="status"
+		>
+			<ProtectedIcon icon="loading" class="size-3.5 animate-spin motion-reduce:animate-none" />
+			{m.common_loading()}
+		</div>
+	{:else if entries?.length === 0}
+		<p class="py-2 text-xs text-[var(--video-editor-muted)]">
+			{m.video_editor_saved_exports_empty()}
+		</p>
+	{:else if entries}
+		<ul class="-mx-1">
+			{#each entries as entry (pathKey(entry))}
+				<li>
+					<ContextMenu.Root>
+						<ContextMenu.Trigger>
+							<div
+								data-export-path={pathKey(entry)}
+								class="flex items-center gap-2 rounded-md px-1 py-1.5 hover:bg-[var(--video-editor-control-hover)]"
+							>
+								{#if entry.kind === 'directory'}
+									<ThemeIcon
+										role="folder"
+										class="size-4 shrink-0 text-[var(--video-editor-muted)]"
+									/>
+								{:else if isAudioFile(entry.name)}
+									<ProtectedIcon
+										icon="media-audio"
+										class="size-4 shrink-0 text-[var(--video-editor-muted)]"
+									/>
+								{:else}
+									<ProtectedIcon
+										icon="media-video"
+										class="size-4 shrink-0 text-[var(--video-editor-muted)]"
+									/>
 								{/if}
-								<ContextMenu.Item
-									variant="destructive"
-									disabled={Boolean(busyPath)}
-									onclick={() => requestDelete(entry)}
-								>
-									{m.video_editor_saved_exports_delete_named({ name: entry.name })}
+								<div class="min-w-0 flex-1">
+									<Tip label={entry.name}>
+										{#snippet trigger(props)}
+											<p {...props} class="truncate text-sm leading-tight">{entry.name}</p>
+										{/snippet}
+									</Tip>
+									<p class="text-xs text-[var(--video-editor-muted)] tabular-nums">
+										{entry.kind === 'directory'
+											? m.video_editor_saved_exports_folder()
+											: formatBytes(entry.size)}{#if entry.lastModified > 0}
+											· {formatDate(entry.lastModified)}{/if}
+									</p>
+								</div>
+								{#if entry.kind === 'file'}
+									<div class="flex shrink-0 gap-0.5">
+										{#if onpost && !isArchive(entry.name)}
+											<Tip label={m.video_editor_use_in_post()}>
+												{#snippet trigger(props)}
+													<Button
+														{...props}
+														variant="ghost"
+														size="icon-xs"
+														disabled={Boolean(postingPath)}
+														onclick={() => onpost(pathKey(entry), entry.name)}
+														aria-label={m.video_editor_use_in_post()}
+													>
+														{#if postingPath === pathKey(entry)}
+															<ProtectedIcon
+																icon="loading"
+																class="animate-spin motion-reduce:animate-none"
+															/>
+														{:else}
+															<ThemeIcon role="send" />
+														{/if}
+													</Button>
+												{/snippet}
+											</Tip>
+										{/if}
+										{#if onopen && !isArchive(entry.name)}
+											<Tip label={m.video_editor_export_open()}>
+												{#snippet trigger(props)}
+													<Button
+														{...props}
+														variant="ghost"
+														size="icon-xs"
+														onclick={() => onopen(pathKey(entry))}
+														aria-label={m.video_editor_export_open()}
+													>
+														<ThemeIcon role="external-link" />
+													</Button>
+												{/snippet}
+											</Tip>
+										{/if}
+										<Tip label={m.video_editor_export_download()}>
+											{#snippet trigger(props)}
+												<Button
+													{...props}
+													variant="ghost"
+													size="icon-xs"
+													disabled={Boolean(busyPath)}
+													onclick={() => void download(entry)}
+													aria-label={m.video_editor_saved_exports_download_named({
+														name: entry.name
+													})}
+												>
+													{#if busyPath === pathKey(entry)}
+														<ProtectedIcon
+															icon="loading"
+															class="animate-spin motion-reduce:animate-none"
+														/>
+													{:else}
+														<ThemeIcon role="download" />
+													{/if}
+												</Button>
+											{/snippet}
+										</Tip>
+									</div>
+								{/if}
+							</div>
+						</ContextMenu.Trigger>
+						<ContextMenu.Content class="video-editor-theme w-64">
+							{#if entry.kind === 'file'}
+								<ContextMenu.Item disabled={Boolean(busyPath)} onclick={() => void download(entry)}>
+									{m.video_editor_export_download()}
 								</ContextMenu.Item>
-							</ContextMenu.Content>
-						</ContextMenu.Root>
-					</li>
-				{/each}
-			</ul>
-		{/if}
-	</div>
+								{#if onopen && !isArchive(entry.name)}
+									<ContextMenu.Item onclick={() => onopen(pathKey(entry))}>
+										{m.video_editor_export_open()}
+									</ContextMenu.Item>
+								{/if}
+								{#if onpost && !isArchive(entry.name)}
+									<ContextMenu.Item
+										disabled={Boolean(postingPath)}
+										onclick={() => onpost(pathKey(entry), entry.name)}
+									>
+										{m.video_editor_use_in_post()}
+									</ContextMenu.Item>
+								{/if}
+								<ContextMenu.Separator />
+							{/if}
+							<ContextMenu.Item
+								variant="destructive"
+								disabled={Boolean(busyPath)}
+								onclick={() => requestDelete(entry)}
+							>
+								{m.video_editor_saved_exports_delete_named({ name: entry.name })}
+							</ContextMenu.Item>
+						</ContextMenu.Content>
+					</ContextMenu.Root>
+				</li>
+			{/each}
+		</ul>
+	{/if}
+	{#if folderName}
+		<p class="flex items-center gap-1.5 text-xs text-[var(--video-editor-muted)]">
+			<ThemeIcon role="folder" class="size-3.5 shrink-0" />
+			<span class="truncate">{m.video_editor_saved_exports_location({ folder: folderName })}</span>
+		</p>
+	{/if}
 </div>
 
 <DestructiveConfirmDialog

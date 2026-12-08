@@ -10,20 +10,30 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/openpost/backend/internal/textutil"
+
 	"github.com/openpost/backend/internal/netguard"
+	"github.com/openpost/backend/internal/posttext"
 	"github.com/openpost/backend/internal/providerlimits"
 	"github.com/rivo/uniseg"
 )
 
 type BlueskyAdapter struct {
+	BaseAdapter
 	pdsURL    string
 	pdsPolicy *netguard.URLPolicy
 	pdsClient *http.Client
+	// chatHosts caches the resolved PDS adapter per account DID for chat.
+	chatHosts sync.Map
 }
 
 // BlueskyDefaultPDSURL is the entryway for Bluesky-hosted repositories. Accounts
@@ -117,10 +127,6 @@ func (b *BlueskyAdapter) AuthorizationGrantDescriptor() AuthorizationGrantDescri
 		ExecutionMode: "app_password",
 		Evidence:      map[string]string{"protocol": "atproto", "exchange": "create_session", "pds_url": b.pdsURL},
 	}
-}
-
-func (b *BlueskyAdapter) GenerateAuthURL(_ string) (string, map[string]string) {
-	return "", nil
 }
 
 func (b *BlueskyAdapter) CreateSession(ctx context.Context, handle, appPassword string) (did string, canonicalHandle string, accessToken string, refreshToken string, expiresIn int, err error) {
@@ -232,11 +238,6 @@ func blueskyJWTExpiresIn(token string) (int, error) {
 }
 
 func (b *BlueskyAdapter) GetProfile(ctx context.Context, accessToken string) (*UserProfile, error) {
-	type blueskySession struct {
-		Did    string `json:"did"`
-		Handle string `json:"handle"`
-	}
-
 	session, err := blueskyDoBearerJSON[blueskySession](ctx, b, "GET", b.pdsURL+"/xrpc/com.atproto.server.getSession", accessToken, nil, "bluesky session")
 	if err != nil {
 		return nil, err
@@ -262,14 +263,22 @@ func (b *BlueskyAdapter) GetProfile(ctx context.Context, accessToken string) (*U
 	}
 
 	return &UserProfile{
-		ID:          firstNonEmptyString(profile.Did, session.Did),
-		Username:    firstNonEmptyString(profile.Handle, session.Handle),
-		DisplayName: profile.DisplayName,
-		AvatarURL:   profile.Avatar,
+		ID:              textutil.FirstNonEmpty(profile.Did, session.Did),
+		Username:        textutil.FirstNonEmpty(profile.Handle, session.Handle),
+		DisplayName:     profile.DisplayName,
+		AvatarURL:       profile.Avatar,
+		CapabilityState: blueskyEmailCapabilityState(session.EmailConfirmed),
 	}, nil
 }
 
 func (b *BlueskyAdapter) UploadMedia(ctx context.Context, accessToken, accountID, mimeType string, reader io.Reader) (string, error) {
+	if isGIFMime(mimeType) {
+		mp4Data, err := blueskyGIFToMP4(ctx, reader)
+		if err != nil {
+			return "", err
+		}
+		return b.uploadVideo(ctx, accessToken, accountID, videoTypeMP4, bytes.NewReader(mp4Data))
+	}
 	if isVideoMime(mimeType) {
 		return b.uploadVideo(ctx, accessToken, accountID, mimeType, reader)
 	}
@@ -305,6 +314,9 @@ func (b *BlueskyAdapter) UploadMedia(ctx context.Context, accessToken, accountID
 }
 
 func (b *BlueskyAdapter) uploadVideo(ctx context.Context, accessToken, did, mimeType string, reader io.Reader) (string, error) {
+	if err := b.checkVideoEmail(ctx, accessToken); err != nil {
+		return "", err
+	}
 	data, err := io.ReadAll(reader)
 	if err != nil {
 		return "", fmt.Errorf("reading video data: %w", err)
@@ -332,7 +344,7 @@ func (b *BlueskyAdapter) uploadVideo(ctx context.Context, accessToken, did, mime
 		"Content-Length":    strconv.Itoa(len(data)),
 	})
 	if err != nil {
-		return "", fmt.Errorf("bluesky video upload: %w", err)
+		return "", fmt.Errorf("bluesky video upload: %w", normalizeBlueskyVideoError(err))
 	}
 
 	jobStatus, err := decodeBlueskyVideoJobStatus(jobResp)
@@ -340,6 +352,9 @@ func (b *BlueskyAdapter) uploadVideo(ctx context.Context, accessToken, did, mime
 		return "", fmt.Errorf("decoding bluesky video job: %w", err)
 	}
 	if jobStatus.State == "JOB_STATE_FAILED" {
+		if jobStatus.Error == "unconfirmed_email" {
+			return "", blueskyUnconfirmedEmailError()
+		}
 		return "", fmt.Errorf("bluesky video processing failed: %s", jobStatus.failureMessage())
 	}
 
@@ -690,6 +705,9 @@ func (b *BlueskyAdapter) pollVideoJob(ctx context.Context, serviceToken, jobID s
 				return jobStatus.Blob, nil
 			}
 		case "JOB_STATE_FAILED":
+			if jobStatus.Error == "unconfirmed_email" {
+				return nil, blueskyUnconfirmedEmailError()
+			}
 			return nil, fmt.Errorf("bluesky video processing failed: %s", jobStatus.failureMessage())
 		}
 
@@ -719,6 +737,7 @@ func (b *BlueskyAdapter) publish(ctx context.Context, accessToken, accountID str
 	if err != nil {
 		return "", err
 	}
+	b.completeBlueskyLinkCard(ctx, accessToken, record)
 
 	payload := map[string]interface{}{
 		"repo":       accountID,
@@ -864,9 +883,16 @@ func (b *BlueskyAdapter) resolveBlueskyComposerReferences(ctx context.Context, a
 		req.Settings["quote_uri"] = uri
 		req.Settings["quote_cid"] = cid
 	}
+	projection, err := posttext.ReadProjection(req.Content, "bluesky", "", req.Settings)
+	if err != nil {
+		return err
+	}
 	mentions := map[string]string{}
-	for _, match := range blueskyMentionPattern.FindAllString(req.Content, -1) {
-		handle := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(match), "@"))
+	for _, match := range blueskyMentionPattern.FindAllStringIndex(req.Content, -1) {
+		if !posttext.LegacyMentionAllowed(projection, match[0], match[1]) {
+			continue
+		}
+		handle := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(req.Content[match[0]:match[1]]), "@"))
 		if handle == "" {
 			continue
 		}
@@ -946,7 +972,7 @@ func (b *BlueskyAdapter) resolveBlueskyHandle(ctx context.Context, accessToken, 
 }
 
 func (b *BlueskyAdapter) putThreadGate(ctx context.Context, accessToken, accountID, postURI string, req *PublishRequest) error {
-	gate := firstNonEmptyString(settingString(req.Settings, "thread_gate"), settingString(req.Settings, "reply_gate"))
+	gate := textutil.FirstNonEmpty(settingString(req.Settings, "thread_gate"), settingString(req.Settings, "reply_gate"))
 	if gate == "" || gate == "everyone" || gate == "inherit" {
 		return nil
 	}
@@ -1020,24 +1046,23 @@ const (
 )
 
 const (
-	blueskyMaxGraphemes = 300
-	blueskyMaxBytes     = 3000
+	blueskyPostGraphemeLimit = providerlimits.BlueskyPostMaxGraphemes
+	blueskyPostByteLimit     = providerlimits.BlueskyPostMaxBytes
 )
 
 // validateBlueskyText enforces the post length the relay enforces: 300
-// graphemes and 3000 UTF-8 bytes. It fails before any record is built so
-// oversized text never reaches the PDS.
+// graphemes and 3000 UTF-8 bytes. Grapheme counting delegates to the shared
+// server counter (providerlimits.TextLength, the implementation behind
+// capabilities.TextLength) so delivery-side validation cannot drift from
+// capability validation. The byte ceiling stays here as the explicit provider
+// limit. It fails before any record is built so oversized text never reaches
+// the PDS.
 func validateBlueskyText(text string) error {
-	if len(text) > blueskyMaxBytes {
-		return fmt.Errorf("bluesky post text exceeds %d bytes", blueskyMaxBytes)
+	if len(text) > blueskyPostByteLimit {
+		return fmt.Errorf("bluesky post text exceeds %d bytes", blueskyPostByteLimit)
 	}
-	graphemes := 0
-	clusters := uniseg.NewGraphemes(text)
-	for clusters.Next() {
-		graphemes++
-	}
-	if graphemes > blueskyMaxGraphemes {
-		return fmt.Errorf("bluesky post text exceeds %d characters", blueskyMaxGraphemes)
+	if graphemes := providerlimits.TextLength(providerBluesky, text); graphemes > blueskyPostGraphemeLimit {
+		return fmt.Errorf("bluesky post text exceeds %d characters", blueskyPostGraphemeLimit)
 	}
 	return nil
 }
@@ -1050,6 +1075,15 @@ type blueskyFacetCandidate struct {
 
 func buildBlueskyFacets(text string, settings map[string]interface{}) []map[string]interface{} {
 	candidates := []blueskyFacetCandidate{}
+	projection, err := posttext.ReadProjection(text, "bluesky", "", settings)
+	if err != nil {
+		return nil
+	}
+	if projection != nil {
+		for _, span := range projection.Spans {
+			candidates = append(candidates, blueskyFacetCandidate{start: span.Start, end: span.End, facet: blueskyFacet(span.Start, span.End, map[string]string{bskyRecordTypeField: "app.bsky.richtext.facet#mention", "did": span.Target.ID})})
+		}
+	}
 	for _, match := range blueskyURLPattern.FindAllStringIndex(text, -1) {
 		start, end := match[0], match[1]
 		uri := strings.TrimRight(text[start:end], ".,;:!?\")']}")
@@ -1090,6 +1124,9 @@ func buildBlueskyFacets(text string, settings map[string]interface{}) []map[stri
 	mentionDIDs := blueskyMentionDIDs(settings)
 	for _, match := range blueskyMentionPattern.FindAllStringIndex(text, -1) {
 		start, end := match[0], match[1]
+		if !posttext.LegacyMentionAllowed(projection, start, end) {
+			continue
+		}
 		handle := strings.ToLower(strings.TrimPrefix(text[start:end], "@"))
 		did := mentionDIDs[handle]
 		if did == "" || !blueskyDIDPattern.MatchString(did) {
@@ -1190,7 +1227,7 @@ func buildBlueskySelfLabels(settings map[string]interface{}) []map[string]string
 }
 
 func attachBlueskySettingsEmbed(record map[string]interface{}, settings map[string]interface{}) error {
-	externalURL := firstNonEmptyString(settingString(settings, "link_url"), settingString(settings, "url"))
+	externalURL := textutil.FirstNonEmpty(settingString(settings, "link_url"), settingString(settings, "url"))
 	quoteURI := settingString(settings, "quote_uri")
 	quoteCID := settingString(settings, "quote_cid")
 	if externalURL != "" && quoteURI != "" {
@@ -1237,20 +1274,145 @@ func attachBlueskySettingsEmbed(record map[string]interface{}, settings map[stri
 	return nil
 }
 
+var blueskyGIFToMP4 = convertGIFToMP4
+
+func isGIFMime(mimeType string) bool {
+	return strings.EqualFold(strings.TrimSpace(mimeType), "image/gif")
+}
+
+// convertGIFToMP4 transcodes an animated GIF into a silent H.264/yuv420p MP4
+// suitable for Bluesky's video service, which renders animated GIFs via
+// app.bsky.embed.video with presentation="gif" (app.bsky.embed.images flattens
+// GIFs into a static frame).
+func convertGIFToMP4(ctx context.Context, reader io.Reader) ([]byte, error) {
+	const maxGIFBytes = providerlimits.BlueskyVideoMaxBytes
+	data, err := io.ReadAll(io.LimitReader(reader, maxGIFBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading bluesky gif: %w", err)
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("bluesky gif upload requires non-empty media")
+	}
+	if int64(len(data)) > maxGIFBytes {
+		return nil, fmt.Errorf("bluesky gif exceeds maximum size of %d bytes", maxGIFBytes)
+	}
+	tmpDir, err := os.MkdirTemp("", "openpost-bluesky-gif-*")
+	if err != nil {
+		return nil, fmt.Errorf("creating temp directory for bluesky gif: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	inputPath := filepath.Join(tmpDir, "input.gif")
+	outputPath := filepath.Join(tmpDir, "output.mp4")
+	if err := os.WriteFile(inputPath, data, 0o600); err != nil {
+		return nil, fmt.Errorf("writing bluesky gif: %w", err)
+	}
+	cmd := exec.CommandContext(
+		ctx,
+		"ffmpeg",
+		"-v", "error",
+		"-y",
+		"-i", inputPath,
+		"-movflags", "+faststart",
+		"-pix_fmt", "yuv420p",
+		"-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+		"-c:v", "libx264",
+		"-an",
+		outputPath,
+	)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		detail := strings.TrimSpace(string(output))
+		if detail != "" {
+			return nil, fmt.Errorf("converting gif for bluesky: %w (%s)", err, detail)
+		}
+		return nil, fmt.Errorf("converting gif for bluesky: %w", err)
+	}
+	mp4Data, err := os.ReadFile(outputPath)
+	if err != nil {
+		return nil, fmt.Errorf("reading converted bluesky mp4: %w", err)
+	}
+	if len(mp4Data) == 0 {
+		return nil, fmt.Errorf("converting gif for bluesky produced empty output")
+	}
+	return mp4Data, nil
+}
+
 func (b *BlueskyAdapter) attachMediaToRecord(record map[string]interface{}, req *PublishRequest) error {
 	if len(req.PlatformMediaIDs) == 0 {
 		return nil
 	}
+	if err := validateBlueskyRecordMedia(req); err != nil {
+		return err
+	}
+
+	if len(req.Media) > 0 && isGIFMime(req.Media[0].MimeType) {
+		if len(req.PlatformMediaIDs) > 1 || len(req.Media) > 1 {
+			return fmt.Errorf("bluesky supports only one gif per post")
+		}
+		return b.attachVideoToRecord(record, req, "gif")
+	}
 
 	isVideo := len(req.Media) > 0 && isVideoMime(req.Media[0].MimeType)
 	if isVideo {
-		return b.attachVideoToRecord(record, req)
+		return b.attachVideoToRecord(record, req, "")
 	}
-
 	return b.attachImagesToRecord(record, req)
 }
 
-func (b *BlueskyAdapter) attachVideoToRecord(record map[string]interface{}, req *PublishRequest) error {
+// validateBlueskyRecordMedia is a provider-adapter invariant, not a
+// resurrection of the removed global media-validator registration system.
+// Publisher preflight enforces these rules earlier, before any blob upload.
+func validateBlueskyRecordMedia(req *PublishRequest) error {
+	count := len(req.PlatformMediaIDs)
+	if count > providerlimits.BlueskyImageMaxCount {
+		return fmt.Errorf("bluesky supports up to %d images per post", providerlimits.BlueskyImageMaxCount)
+	}
+	if len(req.Media) == 0 {
+		// Existing legacy call sites may construct an images record without
+		// attaching dimensions; gallery records still require aspect ratios.
+		return nil
+	}
+	if len(req.Media) != count {
+		return fmt.Errorf("bluesky media metadata count does not match uploaded blobs")
+	}
+	for i, item := range req.Media {
+		mimeType := strings.ToLower(strings.TrimSpace(strings.SplitN(item.MimeType, ";", 2)[0]))
+		switch mimeType {
+		case "video/mp4", "image/gif":
+			if err := validateBlueskyExclusiveMedia(mimeType, item.Size, count); err != nil {
+				return err
+			}
+		case "image/jpeg", "image/png", "image/webp":
+			if count > providerlimits.BlueskyLegacyImageMaxCount && item.Size > providerlimits.BlueskyImageMaxBytes {
+				return fmt.Errorf("bluesky gallery image %d exceeds the supported size limit", i+1)
+			}
+		default:
+			return fmt.Errorf("bluesky attachment %d must be JPEG, PNG, WebP, a single GIF, or a single MP4 video", i+1)
+		}
+	}
+	return nil
+}
+
+// validateBlueskyExclusiveMedia checks a video or GIF, which Bluesky publishes
+// as one app.bsky.embed.video and never mixes with other attachments.
+func validateBlueskyExclusiveMedia(mimeType string, size int64, count int) error {
+	kind := "video"
+	if mimeType == "image/gif" {
+		kind = "gif"
+		if count != 1 {
+			return fmt.Errorf("bluesky supports only one gif per post and cannot mix it with other attachments")
+		}
+	}
+	if count != 1 {
+		return fmt.Errorf("bluesky does not support mixing video with other attachments")
+	}
+	if size > providerlimits.BlueskyVideoMaxBytes {
+		return fmt.Errorf("bluesky %s exceeds the supported size limit", kind)
+	}
+	return nil
+}
+
+func (b *BlueskyAdapter) attachVideoToRecord(record map[string]interface{}, req *PublishRequest, presentation string) error {
 	var blob map[string]interface{}
 	if err := json.Unmarshal([]byte(req.PlatformMediaIDs[0]), &blob); err != nil {
 		return fmt.Errorf("decoding bluesky video blob: %w", err)
@@ -1259,15 +1421,27 @@ func (b *BlueskyAdapter) attachVideoToRecord(record map[string]interface{}, req 
 	if len(req.MediaAltTexts) > 0 {
 		altText = req.MediaAltTexts[0]
 	}
-	record["embed"] = map[string]interface{}{
+	embed := map[string]interface{}{
 		bskyRecordTypeField: "app.bsky.embed.video",
 		jsonFieldVideo:      blob,
 		"alt":               altText,
 	}
+	if presentation != "" {
+		embed["presentation"] = presentation
+	}
+	if ratio := blueskyMediaAspectRatio(req.Media, 0); ratio != nil {
+		embed["aspectRatio"] = ratio
+	}
+	record["embed"] = embed
 	return nil
 }
 
 func (b *BlueskyAdapter) attachImagesToRecord(record map[string]interface{}, req *PublishRequest) error {
+	if len(req.PlatformMediaIDs) > providerlimits.BlueskyImageMaxCount {
+		return fmt.Errorf("bluesky supports up to %d images per post", providerlimits.BlueskyImageMaxCount)
+	}
+
+	gallery := len(req.PlatformMediaIDs) > providerlimits.BlueskyLegacyImageMaxCount
 	images := make([]map[string]interface{}, 0, len(req.PlatformMediaIDs))
 	for i, blobJSON := range req.PlatformMediaIDs {
 		var blob map[string]interface{}
@@ -1278,18 +1452,46 @@ func (b *BlueskyAdapter) attachImagesToRecord(record map[string]interface{}, req
 		if i < len(req.MediaAltTexts) {
 			altText = req.MediaAltTexts[i]
 		}
-		images = append(images, map[string]interface{}{
+		image := map[string]interface{}{
 			"alt":   altText,
 			"image": blob,
-		})
+		}
+		ratio := blueskyMediaAspectRatio(req.Media, i)
+		if gallery {
+			// The gallery image Lexicon requires an aspect ratio for every item.
+			if ratio == nil {
+				return fmt.Errorf("bluesky gallery image %d requires dimensions", i+1)
+			}
+			image[bskyRecordTypeField] = "app.bsky.embed.gallery#image"
+			image["aspectRatio"] = ratio
+		} else if ratio != nil {
+			image["aspectRatio"] = ratio
+		}
+		images = append(images, image)
 	}
-	if len(images) > 0 {
+
+	if len(images) == 0 {
+		return nil
+	}
+	if gallery {
 		record["embed"] = map[string]interface{}{
-			"$type":  "app.bsky.embed.images",
-			"images": images,
+			bskyRecordTypeField: "app.bsky.embed.gallery",
+			"items":             images,
+		}
+	} else {
+		record["embed"] = map[string]interface{}{
+			bskyRecordTypeField: "app.bsky.embed.images",
+			"images":            images,
 		}
 	}
 	return nil
+}
+
+func blueskyMediaAspectRatio(media []MediaItem, index int) map[string]int {
+	if index >= len(media) || media[index].Width <= 0 || media[index].Height <= 0 {
+		return nil
+	}
+	return map[string]int{"width": media[index].Width, "height": media[index].Height}
 }
 
 func attachReplyToRecord(record map[string]interface{}, replyToID string) {
@@ -1317,68 +1519,6 @@ func attachReplyToRecord(record map[string]interface{}, replyToID string) {
 	}
 }
 
-func validateBlueskyMedia(media []MediaItem) []MediaValidationIssue {
-	if len(media) == 0 {
-		return nil
-	}
-
-	hasVideo := false
-	for _, item := range media {
-		if isVideoMime(item.MimeType) {
-			if hasVideo {
-				return []MediaValidationIssue{{
-					Provider: providerBluesky,
-					MediaID:  item.ID,
-					Severity: severityError,
-					Message:  "Bluesky supports only 1 video per post.",
-				}}
-			}
-			hasVideo = true
-			if item.MimeType != videoTypeMP4 {
-				return []MediaValidationIssue{{
-					Provider: providerBluesky,
-					MediaID:  item.ID,
-					Severity: severityError,
-					Message:  "Bluesky supports MP4 video only.",
-				}}
-			}
-			if item.Size > providerlimits.BlueskyVideoMaxBytes {
-				return []MediaValidationIssue{{
-					Provider: providerBluesky,
-					MediaID:  item.ID,
-					Severity: severityError,
-					Message:  fmt.Sprintf("Bluesky video must be %d bytes or less.", providerlimits.BlueskyVideoMaxBytes),
-				}}
-			}
-			if item.DurationMS > int64(providerlimits.BlueskyVideoMaxDurationSeconds)*1000 {
-				return []MediaValidationIssue{{Provider: providerBluesky, MediaID: item.ID, Severity: severityError,
-					Message: fmt.Sprintf("Bluesky video must be %d seconds or less.", providerlimits.BlueskyVideoMaxDurationSeconds)}}
-			}
-		}
-	}
-
-	if hasVideo {
-		if len(media) > 1 {
-			return []MediaValidationIssue{{
-				Provider: providerBluesky,
-				Severity: severityError,
-				Message:  "Bluesky does not support mixing video and images in one post.",
-			}}
-		}
-		return nil
-	}
-
-	if len(media) > 4 {
-		return []MediaValidationIssue{{
-			Provider: providerBluesky,
-			Severity: severityError,
-			Message:  "Bluesky supports up to 4 images per post.",
-		}}
-	}
-
-	return nil
-}
-
 func getParentRoot(replyToID string) interface{} {
 	if replyToID == "" {
 		return nil
@@ -1391,4 +1531,61 @@ func getParentRoot(replyToID string) interface{} {
 		return parent["_root"]
 	}
 	return parent
+}
+
+type blueskySession struct {
+	Did            string `json:"did"`
+	Handle         string `json:"handle"`
+	EmailConfirmed *bool  `json:"emailConfirmed"`
+}
+
+func blueskyEmailCapabilityState(confirmed *bool) map[string]string {
+	if confirmed == nil {
+		return map[string]string{"bluesky_email_confirmation": "unknown"}
+	}
+	state := "unconfirmed"
+	if *confirmed {
+		state = "confirmed"
+	}
+	return map[string]string{"bluesky_email_confirmation": state}
+}
+func blueskyUnconfirmedEmailError() error {
+	return &HTTPError{StatusCode: http.StatusForbidden, Code: "bluesky:unconfirmed_email"}
+}
+func normalizeBlueskyVideoError(err error) error {
+	var providerErr *HTTPError
+	if errors.As(err, &providerErr) && providerErr.Code == "unconfirmed_email" {
+		return blueskyUnconfirmedEmailError()
+	}
+	return err
+}
+func (b *BlueskyAdapter) AccountCapabilityKeyInput(input AccountCapabilityInput) string {
+	return strings.Join([]string{input.OutputProfile, input.Intent, input.MediaShape}, "\x1f")
+}
+
+func (b *BlueskyAdapter) ResolveAccountPublishingCapabilities(ctx context.Context, token string, input AccountCapabilityInput) (AccountCapabilityResult, error) {
+	result := AccountCapabilityResult{Revision: "bluesky-video-email-v1"}
+	if !strings.Contains(input.MediaShape, "video") && input.Intent != "short_video" && input.OutputProfile != "bluesky.video" {
+		return result, nil
+	}
+	session, err := blueskyDoBearerJSON[blueskySession](ctx, b, http.MethodGet, b.pdsURL+"/xrpc/com.atproto.server.getSession", token, nil, "bluesky session")
+	if err != nil {
+		return result, err
+	}
+	result.State = blueskyEmailCapabilityState(session.EmailConfirmed)
+	if session.EmailConfirmed != nil && !*session.EmailConfirmed {
+		result.UnavailableReason = "Verify your email in Bluesky before publishing videos. Text and image posts remain available."
+	}
+	return result, nil
+}
+
+func (b *BlueskyAdapter) checkVideoEmail(ctx context.Context, accessToken string) error {
+	session, err := blueskyDoBearerJSON[blueskySession](ctx, b, http.MethodGet, b.pdsURL+"/xrpc/com.atproto.server.getSession", accessToken, nil, "bluesky session")
+	if err != nil {
+		return err
+	}
+	if session.EmailConfirmed != nil && !*session.EmailConfirmed {
+		return blueskyUnconfirmedEmailError()
+	}
+	return nil
 }

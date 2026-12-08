@@ -32,7 +32,7 @@ func activeGrant(ctx context.Context, db bun.IDB, installationID, sponsorUserID,
 		Where("external_app_workspace_grant.installation_id = ? AND external_app_workspace_grant.workspace_id = ?", strings.TrimSpace(installationID), strings.TrimSpace(workspaceID)).
 		Where("installation.sponsor_user_id = ? AND installation.revoked_at IS NULL AND external_app_workspace_grant.revoked_at IS NULL", strings.TrimSpace(sponsorUserID)).
 		Where("member.status = ? AND member.role = ?", models.WorkspaceMemberStatusActive, models.WorkspaceRoleAdmin).
-		Where("workspace.organization_id = external_app_workspace_grant.organization_id").
+		Where("COALESCE(workspace.organization_id, '') = external_app_workspace_grant.organization_id").
 		Column("external_app_workspace_grant.*").
 		Scan(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -50,7 +50,7 @@ func grantSatisfiesOrganizationPolicy(ctx context.Context, db bun.IDB, grant mod
 	}
 	var policy models.OrganizationSSOPolicy
 	err := db.NewSelect().Model(&policy).Where("organization_id = ?", grant.OrganizationID).Scan(ctx)
-	if errors.Is(err, sql.ErrNoRows) || missingPolicyTable(err) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return true, nil
 	}
 	if err != nil {
@@ -79,13 +79,4 @@ func grantSatisfiesOrganizationPolicy(ctx context.Context, db bun.IDB, grant mod
 
 func delegatedTokenModeAllowed(mode string) bool {
 	return mode == models.OrganizationSSOTokensScoped || mode == "allow"
-}
-
-func missingPolicyTable(err error) bool {
-	if err == nil {
-		return false
-	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "no such table: organization_sso_policies") ||
-		(strings.Contains(message, `relation "organization_sso_policies"`) && strings.Contains(message, "does not exist"))
 }

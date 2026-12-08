@@ -236,13 +236,13 @@ func (s *Service) listOrganizationSummaryRows(ctx context.Context, organizationI
 		ColumnExpr("theme.normalized_name AS normalized_name").
 		ColumnExpr("theme.created_at AS sort_at").
 		ColumnExpr("COALESCE(draft.revision, 0) AS draft_revision").
-		ColumnExpr("COALESCE(draft.manifest_json, '') AS manifest_json").
+		ColumnExpr("COALESCE(draft.manifest_json::text, '') AS manifest_json").
 		ColumnExpr("theme.updated_at AS updated_at").
 		ColumnExpr("theme.updated_at AS published_at").
 		Join("LEFT JOIN organization_theme_drafts AS draft ON draft.theme_id = theme.id AND draft.organization_id = theme.organization_id").
 		Where("theme.organization_id = ?", organizationID)
 	query = applyCustomSummaryCursor(query, cursor, "theme.normalized_name", "theme.created_at")
-	err := query.OrderExpr("theme.normalized_name ASC, theme.created_at ASC, theme.id ASC").Limit(limit).Scan(ctx, &rows)
+	err := query.OrderExpr("theme.normalized_name ASC, theme.created_at ASC, theme.id ASC").Limit(int64(limit)).Scan(ctx, &rows)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: list themes", ErrUnavailable)
 	}
@@ -264,7 +264,7 @@ func (s *Service) listAvailableSummaryRows(ctx context.Context, organizationID s
 		Join("JOIN organization_theme_revisions AS revision ON revision.theme_id = theme.id AND revision.organization_id = theme.organization_id AND revision.revision = theme.latest_published_revision").
 		Where("theme.organization_id = ? AND theme.latest_published_revision > 0", organizationID)
 	query = applyCustomSummaryCursor(query, cursor, "LOWER(revision.name)", "revision.published_at")
-	err := query.OrderExpr("LOWER(revision.name) ASC, revision.published_at ASC, theme.id ASC").Limit(limit).Scan(ctx, &rows)
+	err := query.OrderExpr("LOWER(revision.name) ASC, revision.published_at ASC, theme.id ASC").Limit(int64(limit)).Scan(ctx, &rows)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: list available themes", ErrUnavailable)
 	}
@@ -310,9 +310,8 @@ func applyCustomSummaryCursor(query *bun.SelectQuery, cursor themePageCursor, na
 	if cursor.Segment != cursorSegmentCustom || cursor.NormalizedName == "" {
 		return query
 	}
-	condition := "(" + nameExpression + " > ? OR (" + nameExpression + " = ? AND (" + timeExpression + " > ? OR (" + timeExpression + " = ? AND theme.id > ?))))"
-	return query.Where(condition,
-		cursor.NormalizedName, cursor.NormalizedName, cursor.CreatedAt, cursor.CreatedAt, cursor.ID)
+	return query.Where("("+nameExpression+", "+timeExpression+", theme.id) > (?, ?, ?)",
+		cursor.NormalizedName, cursor.CreatedAt, cursor.ID)
 }
 
 func summaryFromCustomRow(row customSummaryRow, manifest ThemeManifest, draftRevision int, updatedAt time.Time) ThemeSummary {
@@ -367,7 +366,7 @@ func (s *Service) Create(ctx context.Context, actor Actor, input CreateInput) (T
 	}
 	manifest := input.Manifest
 	if builtInID := strings.TrimSpace(input.DuplicateBuiltInID); builtInID != "" {
-		family, ok := BuiltIns()[builtInID]
+		family, ok := builtIn(builtInID)
 		if !ok {
 			return Theme{}, fmt.Errorf("%w: duplicate built-in does not exist", ErrInvalidInput)
 		}

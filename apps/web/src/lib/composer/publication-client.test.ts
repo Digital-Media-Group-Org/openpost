@@ -1,70 +1,35 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openPostQueryKeys, schedulingQueryKeys } from '@openpost/query-catalog';
-import { client } from '$lib/api/client';
-import type { components } from '$lib/api/types';
-import { queryClient } from '$lib/query/client';
-import { registerQueryAuthorizationBoundary } from '$lib/query/authorization-boundary';
+import { client } from '#lib/api/client.ts';
+import type { components } from '#lib/api/types.js';
+import { queryClient } from '#lib/query/client.ts';
+import { registerQueryAuthorizationBoundary } from '#lib/query/authorization-boundary.ts';
 import { createComposerPublicationClient } from './publication-client';
-import { ComposerClientError, type PublicationDraft } from './session';
+import { toUserMessage } from '#lib/errors.ts';
+import { ComposerClientError } from './session';
 
 type Publication = components['schemas']['PublicationResponse'];
 
 const mocks = { post: vi.fn() };
-vi.spyOn(client, 'POST').mockImplementation(mocks.post);
 
 beforeEach(() => {
 	queryClient.clear();
 	mocks.post.mockReset();
+	vi.spyOn(client, 'POST').mockImplementation(mocks.post);
 });
 
 afterEach(() => {
 	registerQueryAuthorizationBoundary(undefined);
+	vi.restoreAllMocks();
 });
 
 describe('composer publication query cache', () => {
-	it('seeds a created publication and invalidates every Workspace list', async () => {
-		const publication = publicationFixture();
-		const listKey = schedulingQueryKeys.publications('workspace-1', { status: 'draft' });
-		queryClient.setQueryData(listKey, []);
-		mocks.post.mockResolvedValue({
-			data: publication,
-			response: new Response(null, { status: 201 })
-		});
-
-		const draft: PublicationDraft = {
-			title: 'Launch update',
-			content_profile: '',
-			source_text: 'We shipped it.'
-		};
-		await createComposerPublicationClient('workspace-1').create('workspace-1', draft);
-
-		expect(
-			queryClient.getQueryData(openPostQueryKeys.publications.detail('workspace-1', publication.id))
-		).toBe(publication);
-		expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true);
-	});
-
-	it('invalidates the exact detail and every list after a publication action', async () => {
-		const publication = publicationFixture();
-		const detailKey = openPostQueryKeys.publications.detail('workspace-1', publication.id);
-		const listKey = schedulingQueryKeys.publications('workspace-1', { status: 'scheduled' });
-		queryClient.setQueryData(detailKey, publication);
-		queryClient.setQueryData(listKey, [publication]);
-		mocks.post.mockResolvedValue({
-			data: { message: 'Scheduled', publication_id: publication.id, revision: 2 },
-			response: new Response(null, { status: 200 })
-		});
-
-		await createComposerPublicationClient('workspace-1').schedule(publication.id, 1);
-
-		expect(queryClient.getQueryState(detailKey)?.isInvalidated).toBe(true);
-		expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true);
-	});
-
 	it('cancels an older list before reconciling a successful mutation', async () => {
 		const stale = publicationFixture();
 		const current = { ...stale, revision: 2, title: 'Current title' };
-		const listKey = schedulingQueryKeys.publications('workspace-1', { status: 'draft' });
+		const listKey = schedulingQueryKeys.publications('workspace-1', {
+			status: 'draft'
+		});
 		let resolveList!: (value: Publication[]) => void;
 		let listSignal: AbortSignal | undefined;
 		const listResponse = new Promise<Publication[]>((resolve) => {
@@ -144,6 +109,39 @@ describe('composer publication query cache', () => {
 		expect(queryClient.getQueryData(newActorKey)).toBeDefined();
 	});
 
+	it('turns a raw API failure into a translated reason instead of the server text', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.post.mockResolvedValue({
+			error: { title: 'Not Found', status: 404, detail: 'publication not found' },
+			response: new Response(null, { status: 404 })
+		});
+
+		const failure = await createComposerPublicationClient('workspace-1')
+			.schedule('publication-1', 3)
+			.catch((cause: unknown) => cause);
+
+		expect(failure).toBeInstanceOf(ComposerClientError);
+		expect(toUserMessage(failure, 'The post could not be scheduled.')).toBe(
+			'The post could not be scheduled. The file or item no longer exists.'
+		);
+	});
+
+	it('keeps the server explanation for a validation failure', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.post.mockResolvedValue({
+			error: { title: 'Unprocessable Entity', status: 422, detail: 'Add a video for YouTube.' },
+			response: new Response(null, { status: 422 })
+		});
+
+		const failure = await createComposerPublicationClient('workspace-1')
+			.schedule('publication-1', 3)
+			.catch((cause: unknown) => cause);
+
+		expect(toUserMessage(failure, 'The post could not be scheduled.')).toBe(
+			'The post could not be scheduled. Add a video for YouTube.'
+		);
+	});
+
 	it('rejects a created publication returned for another Workspace', async () => {
 		mocks.post.mockResolvedValue({
 			data: { ...publicationFixture(), workspace_id: 'workspace-2' },
@@ -157,7 +155,9 @@ describe('composer publication query cache', () => {
 				source_text: 'Wrong response.'
 			})
 		).rejects.toEqual(
-			expect.objectContaining<Partial<ComposerClientError>>({ category: 'not_found' })
+			expect.objectContaining<Partial<ComposerClientError>>({
+				category: 'not_found'
+			})
 		);
 		expect(
 			queryClient.getQueryData(

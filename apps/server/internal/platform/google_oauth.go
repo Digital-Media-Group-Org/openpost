@@ -3,8 +3,12 @@ package platform
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
+
+	"github.com/openpost/backend/internal/textutil"
 )
 
 // Shared Google OAuth 2.0 helpers for Google-backed adapters (YouTube and
@@ -15,7 +19,7 @@ import (
 func exchangeGoogleOAuthToken(ctx context.Context, values map[string]string, label string) (*TokenResult, error) {
 	respBody, err := DoFormURLEncoded(ctx, http.MethodPost, googleTokenURL, values, nil)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", label, err)
+		return nil, fmt.Errorf("%s: %w", label, normalizeGoogleOAuthError(err))
 	}
 
 	var tokenResp struct {
@@ -26,12 +30,13 @@ func exchangeGoogleOAuthToken(ctx context.Context, values map[string]string, lab
 		Scope        string `json:"scope"`
 		Error        string `json:"error"`
 		Description  string `json:"error_description"`
+		Subtype      string `json:"error_subtype"`
 	}
 	if err := json.Unmarshal(respBody, &tokenResp); err != nil {
 		return nil, fmt.Errorf("decoding %s: %w", label, err)
 	}
 	if tokenResp.Error != "" {
-		return nil, fmt.Errorf("%s: %s", label, firstNonEmptyString(tokenResp.Description, tokenResp.Error))
+		return nil, fmt.Errorf("%s: %w", label, normalizeGoogleOAuthError(&HTTPError{StatusCode: http.StatusBadRequest, Code: firstSafeProviderCode([]any{tokenResp.Error}), Subcode: firstSafeProviderCode([]any{tokenResp.Subtype})}))
 	}
 	if tokenResp.AccessToken == "" {
 		return nil, fmt.Errorf("%s: missing access token", label)
@@ -45,7 +50,7 @@ func exchangeGoogleOAuthToken(ctx context.Context, values map[string]string, lab
 		AccessToken:  tokenResp.AccessToken,
 		RefreshToken: tokenResp.RefreshToken,
 		ExpiresIn:    tokenResp.ExpiresIn,
-		TokenType:    firstNonEmptyString(tokenResp.TokenType, tokenTypeBearer),
+		TokenType:    textutil.FirstNonEmpty(tokenResp.TokenType, tokenTypeBearer),
 		Extra:        extra,
 	}, nil
 }
@@ -73,8 +78,29 @@ func fetchGoogleUserProfile(ctx context.Context, accessToken, label string) (*Us
 	}
 	return &UserProfile{
 		ID:          profile.ID,
-		Username:    firstNonEmptyString(profile.Email, profile.Name, profile.ID),
-		DisplayName: firstNonEmptyString(profile.Name, profile.Email, profile.ID),
+		Username:    textutil.FirstNonEmpty(profile.Email, profile.Name, profile.ID),
+		DisplayName: textutil.FirstNonEmpty(profile.Name, profile.Email, profile.ID),
 		AvatarURL:   profile.Picture,
 	}, nil
+}
+
+func revokeGoogleOAuthToken(ctx context.Context, accessToken, label string) error {
+	if strings.TrimSpace(accessToken) == "" {
+		return fmt.Errorf("%s revocation requires an access token", label)
+	}
+	if _, err := DoFormURLEncoded(ctx, http.MethodPost, googleOAuthRevokeURL, map[string]string{"token": accessToken}, nil); err != nil {
+		return fmt.Errorf("%s token revocation: %w", label, err)
+	}
+	return nil
+}
+
+func normalizeGoogleOAuthError(err error) error {
+	var providerErr *HTTPError
+	if errors.As(err, &providerErr) && providerErr.Code == "invalid_grant" && providerErr.Subcode == "invalid_rapt" {
+		normalized := *providerErr
+		normalized.Code = "google:invalid_rapt"
+		normalized.StatusCode = http.StatusUnauthorized
+		return &normalized
+	}
+	return err
 }

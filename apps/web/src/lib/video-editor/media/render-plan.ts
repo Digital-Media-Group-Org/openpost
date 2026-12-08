@@ -58,6 +58,7 @@ import type { ResolvedAudioEqSettings } from '../audio/types';
 import type { AudioEffect } from '../audio/audio-effects';
 import { normalizeAudioEffects } from '../audio/audio-effects';
 import { mixerDbToGain } from '../audio/mixer-utils';
+import { itemLoudnessKey } from '../audio/loudness-key';
 import {
 	normalizeAudioDucking,
 	type AudioDuckingSettings,
@@ -65,49 +66,8 @@ import {
 	DUCKING_DEFAULT_RELEASE_SEC
 } from '../audio/audio-ducking';
 
-/** One scheduled clip in the offline audio mixdown. */
-export interface MixEntry {
-	toneFrequency?: number;
-	ducking?: AudioDuckingSettings;
-	duckStartSeconds?: number;
-	duckEndSeconds?: number;
-	duckTrackAliases?: string[];
-	itemId: string;
-	mediaId: string;
-	/** Root mixer track used by preview channel strips. */
-	trackId?: string;
-	/** Timeline seconds where playback starts in the mixdown. */
-	whenSeconds: number;
-	/** Seconds into the source media where this clip begins. */
-	sourceOffsetSeconds: number;
-	/** Maximum source-time remainder introduced by rounding a clip to timeline frames. */
-	sourceFrameDuration?: number;
-	/** Source seconds played per real second (the item's speed). */
-	playbackRate: number;
-	/** Output-relative tempo samples for a persisted variable-speed curve. */
-	playbackRateCurve?: Array<{ atSeconds: number; rate: number }>;
-	/** Exact source window consumed by a variable-speed entry. */
-	sourceWindowStartSeconds?: number;
-	sourceWindowEndSeconds?: number;
-	/** Independent pitch offset. Tempo remains owned by playbackRate. */
-	pitchShiftSemitones: number;
-	/** Ordered outer-to-inner parametric EQ stages. */
-	audioEqStages: ResolvedAudioEqSettings[];
-	/** Ordered audio effect rack shared by preview and export. */
-	audioEffects: AudioEffect[];
-	/** Per-clip noise reduction applied before time-stretch and EQ. */
-	noiseReduction?: ResolvedAudioNoiseReductionSettings;
-	/** Read the source window backward while keeping timeline time forward. */
-	reversed: boolean;
-	/** Real seconds this clip occupies in the mixdown. */
-	durationSeconds: number;
-	gainPoints: GainPoint[];
-	/** Preview automation before the current root track fader. */
-	previewGainPoints: GainPoint[];
-	/** Current root track fader baked into gainPoints for export. */
-	mixerTrackGain: number;
-	transitionGainSpans: TransitionGainSpan[];
-}
+import type { GainPoint, MixEntry, MixEntryLoudness } from './mix-types';
+export type { MixEntry };
 
 export function masterBusGain(
 	timeline: Pick<ProjectTimeline, 'masterVolumeDb' | 'masterMuted'> | undefined
@@ -130,11 +90,6 @@ export function applyMixEntryGain(entries: MixEntry[], gain: number): MixEntry[]
 	}));
 }
 
-export interface GainPoint {
-	whenSeconds: number;
-	value: number;
-}
-
 export interface TransitionBlend {
 	outgoingId: string;
 	incomingId: string;
@@ -143,7 +98,7 @@ export interface TransitionBlend {
 	transition: TimelineTransition;
 }
 
-export function outputDurationFrames(items: TimelineItem[]): number {
+function outputDurationFrames(items: TimelineItem[]): number {
 	return items.reduce((max, item) => Math.max(max, item.from + item.durationInFrames), 0);
 }
 
@@ -156,7 +111,7 @@ export function projectOutputDurationFrames(project: Project): number {
 }
 
 export function isVisibleAtFrame(item: TimelineItem, frame: number): boolean {
-	return frame >= item.from && frame < item.from + item.durationInFrames;
+	return !item.disabled && frame >= item.from && frame < item.from + item.durationInFrames;
 }
 
 /** Source-media seconds shown by a timeline item at an absolute timeline frame. */
@@ -225,6 +180,7 @@ function planSequenceMixdown(
 	const anySolo = resolvedTracks.some((track) => track.solo);
 	const entries: MixEntry[] = [];
 	for (const item of items) {
+		if (item.disabled) continue;
 		if (item.timer && !item.audioDetached) {
 			const track = trackById.get(item.trackId);
 			if (track && isAudible(track, anySolo)) entries.push(...timerAudioEntries(item, track, fps));
@@ -297,6 +253,7 @@ function planSequenceMixdown(
 			duckStartSeconds,
 			duckEndSeconds,
 			itemId: item.id,
+			audioStreamIndex: item.audioStreamIndex,
 			mediaId: item.mediaId,
 			trackId: track.id,
 			whenSeconds: startFrame / fps,
@@ -313,7 +270,6 @@ function planSequenceMixdown(
 								(beforeFrames / fps) * speed
 						)
 					: Math.max(0, (item.sourceStart ?? 0) / sourceFps - (beforeFrames / fps) * speed),
-			sourceFrameDuration: speed / fps,
 			playbackRate: variableSpeed
 				? playbackRateAtTimelineOffset(item, startFrame - item.from, fps)
 				: speed,
@@ -329,6 +285,7 @@ function planSequenceMixdown(
 			),
 			audioEffects: normalizeAudioEffects(item.audioEffects),
 			noiseReduction: resolveNoiseReductionSettings(item),
+			loudness: mixEntryLoudness(item, track.audioEq, busAudioEq),
 			reversed: item.isReversed === true,
 			durationSeconds: (endFrame - startFrame) / fps,
 			gainPoints: previewGainPoints.map((point) => ({
@@ -341,6 +298,22 @@ function planSequenceMixdown(
 		});
 	}
 	return entries;
+}
+
+function mixEntryLoudness(
+	item: TimelineItem,
+	trackEq: AudioEqSettings | undefined,
+	busEq: AudioEqSettings | null | undefined
+): MixEntryLoudness | undefined {
+	const settings = item.audioLoudness;
+	if (!settings) return undefined;
+	const key = itemLoudnessKey(item, trackEq, busEq);
+	return {
+		targetLufs: settings.targetLufs,
+		ceilingDb: settings.ceilingDb,
+		measuredLufs: settings.measuredKey === key ? settings.measuredLufs : undefined,
+		key
+	};
 }
 
 function hasCompositionAudioCompanion(item: TimelineItem, items: TimelineItem[]): boolean {
@@ -540,6 +513,11 @@ export function planNestedMixdown(
 			}
 			entries.push({
 				...entry,
+				// The wrapper's EQ and timing change the chain; export measures it again.
+				loudness: entry.loudness && {
+					...entry.loudness,
+					measuredLufs: undefined
+				},
 				ducking: namespacedDucking,
 				duckStartSeconds,
 				duckEndSeconds,
@@ -927,6 +905,7 @@ export function paintOrder(
 	const trackById = new Map(resolvedTracks.map((track) => [track.id, track]));
 	return items
 		.filter((item) => {
+			if (item.disabled) return false;
 			const track = trackById.get(item.trackId);
 			return track !== undefined && track.visible !== false;
 		})

@@ -1,16 +1,16 @@
 <script lang="ts">
-	import { m } from '$lib/paraglide/messages';
-	import type { GpuEffect } from '$lib/video-editor/effects/types';
-	import type { GpuParamValues } from '$lib/video-editor/effects/gpu/types';
-	import { getGpuEffectDefaultParams } from '$lib/video-editor/effects/gpu/registry';
-	import { resolveAnimatedEffectsAt } from '$lib/video-editor/effects/effect-keyframes';
-	import { colorPreviewStore } from '$lib/video-editor/effects/color-preview-store.svelte';
-	import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
-	import { autoKeyframeStore } from '$lib/video-editor/timeline/stores/auto-keyframe-store.svelte';
-	import { setAnimatedGpuEffectParamsOnItems } from '$lib/video-editor/timeline/actions/keyframes';
-	import { resolveEditableColorTargetIds } from '$lib/video-editor/effects/color-targets';
+	import { m } from '#lib/paraglide/messages.js';
+	import type { GpuEffect } from '#lib/video-editor/effects/types.ts';
+	import type { GpuParamValues } from '#lib/video-editor/effects/gpu/types.ts';
+	import { getGpuEffectDefaultParams } from '#lib/video-editor/effects/gpu/registry.ts';
+	import { resolveAnimatedEffectsAt } from '#lib/video-editor/effects/effect-keyframes.ts';
+	import { colorPreviewStore } from '#lib/video-editor/effects/color-preview-store.svelte.ts';
+	import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
+	import { autoKeyframeStore } from '#lib/video-editor/timeline/stores/auto-keyframe-store.svelte.ts';
+	import { setAnimatedGpuEffectParamsOnItems } from '#lib/video-editor/timeline/actions/keyframes.ts';
+	import { resolveEditableColorTargetIds } from '#lib/video-editor/effects/color-targets.ts';
 	import ColorEffectHeader from './color-effect-header.svelte';
-	import GpuCurvesEditor from '$lib/components/editor-color-curves.svelte';
+	import GpuCurvesEditor from '#lib/components/editor-color-curves.svelte';
 
 	const EFFECT_ID = 'gpu-curves';
 	const SYNTHETIC_EFFECT_ID = '__color-curves__';
@@ -18,13 +18,11 @@
 	let {
 		itemId,
 		itemIds = [],
-		onedit,
-		forceAutoKey = false
+		onedit
 	}: {
 		itemId: string | null;
 		itemIds?: string[];
 		onedit: () => void;
-		forceAutoKey?: boolean;
 	} = $props();
 	let draftSourceItemId: string | null = null;
 	let draftTargetItemIds: string[] = [];
@@ -97,7 +95,7 @@
 				EFFECT_ID,
 				timelineStore.currentFrame,
 				params,
-				(id, property) => forceAutoKey || autoKeyframeStore.isEnabled(id, property)
+				() => autoKeyframeStore.recording
 			)
 		)
 			onedit();
@@ -113,10 +111,9 @@
 		{itemIds}
 		effectId={EFFECT_ID}
 		label={m['video_editor_gpu_effect_gpu-curves']()}
-		badge="RGB"
 		{onedit}
 	/>
-	<div class="min-h-0 flex-1 overflow-auto p-2">
+	<div class="min-h-0 flex-1 overflow-hidden p-2">
 		<GpuCurvesEditor
 			compact
 			gpuEffect={{ ...displayEffect, enabled: displayEffect.enabled && targetItemIds.length > 0 }}

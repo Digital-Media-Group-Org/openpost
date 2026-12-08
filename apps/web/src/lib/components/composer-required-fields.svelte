@@ -1,16 +1,20 @@
 <script lang="ts">
-	import type { SocialAccount } from '$lib/api/client';
-	import type { components } from '$lib/api/types';
-	import { Button } from '$lib/components/ui/button';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Input } from '$lib/components/ui/input';
-	import { Textarea } from '$lib/components/ui/textarea';
+	import type { SocialAccount } from '#lib/api/client.ts';
+	import type { components } from '#lib/api/types.js';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Textarea } from '#lib/components/ui/textarea/index.ts';
 	import AppSelect from './app-select.svelte';
 	import SocialAccountAvatar from './social-account-avatar.svelte';
-	import { formatSocialAccountLabel, formatSocialAccountName, getPlatformName } from '$lib/utils';
-	import { m } from '$lib/paraglide/messages';
-	import { settingLabel } from '$lib/setting-label';
-	import type { ComposerSettings, ComposerSettingValue } from '$lib/components/compose/modes';
+	import {
+		formatSocialAccountLabel,
+		formatSocialAccountName,
+		getPlatformName
+	} from '#lib/utils.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { settingLabel } from '#lib/setting-label.ts';
+	import type { ComposerSettings, ComposerSettingValue } from '#lib/components/compose/modes.ts';
 	import {
 		activeRequiredDestinationFields,
 		requiredFieldIsMissing
@@ -27,6 +31,7 @@
 		optionGroupsByAccount: Record<string, Record<string, DestinationOption[]>>;
 		optionErrorsByAccount?: Record<string, string>;
 		optionsLoadingAccountId?: string;
+		optionsLoadingAccountIds?: ReadonlySet<string>;
 		onChange: (account: SocialAccount, key: string, value: ComposerSettingValue) => void;
 		onFormatChange: (account: SocialAccount, outputProfile: string) => void;
 		onAddMedia: () => void;
@@ -40,6 +45,7 @@
 		optionGroupsByAccount,
 		optionErrorsByAccount = {},
 		optionsLoadingAccountId = '',
+		optionsLoadingAccountIds,
 		onChange,
 		onFormatChange,
 		onAddMedia,
@@ -71,7 +77,7 @@
 
 	function accountLabel(account: SocialAccount): string {
 		return (
-			formatSocialAccountName(account.account_username, account.platform) ||
+			formatSocialAccountName(account.account_username, account.platform, account.alias) ||
 			account.slug ||
 			getPlatformName(account.platform)
 		);
@@ -111,7 +117,6 @@
 				<h2 id="required-destination-fields-title" class="text-sm font-semibold">
 					{m.compose_required_details()}
 				</h2>
-				<p class="mt-1 text-xs text-muted-foreground">{m.compose_required_details_body()}</p>
 			</div>
 		</div>
 
@@ -175,7 +180,11 @@
 									size="sm"
 								/>
 								<span>{settingLabel(setting)}</span>
-								<span class="sr-only">{accountContextLabel(account)}</span>
+								<span
+									class={account.platform === 'youtube'
+										? 'text-xs text-muted-foreground'
+										: 'sr-only'}>{accountContextLabel(account)}</span
+								>
 							</label>
 						{:else}
 							<label
@@ -204,7 +213,8 @@
 									ariaLabel={`${settingLabel(setting)} · ${accountContextLabel(account)}`}
 									class={singleRequiredField ? 'h-11 w-auto shrink-0' : 'mt-1 h-11'}
 									disabled={setting.control === 'remote_picker' &&
-										optionsLoadingAccountId === account.id}
+										(optionsLoadingAccountId === account.id ||
+											optionsLoadingAccountIds?.has(account.id))}
 									onValueChange={(value) => onChange(account, setting.key, value)}
 								/>
 								{#if setting.control === 'remote_picker' && optionErrorsByAccount[account.id]}
@@ -251,7 +261,7 @@
 						type="button"
 						variant="outline"
 						size="sm"
-						class="h-9 shrink-0"
+						class="shrink-0"
 						disabled={mediaActionDisabled}
 						aria-busy={mediaActionDisabled}
 						onclick={onAddMedia}

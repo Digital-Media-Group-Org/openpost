@@ -5,13 +5,15 @@ export type MediaTaskKind =
 	| 'animated-image'
 	| 'waveform'
 	| 'scene-analysis'
+	| 'beat-detection'
 	| 'transcription'
-	| 'ai-caption'
 	| 'voice-generation'
 	| 'music-generation'
 	| 'reverse-conform'
 	| 'upscale'
-	| 'frame-interpolation';
+	| 'frame-interpolation'
+	| 'project-export'
+	| 'send-to-openpost';
 
 export type MediaTaskStatus = 'queued' | 'running' | 'cancelling';
 

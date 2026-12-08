@@ -7,6 +7,7 @@
 import { HistogramScope } from './histogram-scope';
 import { WaveformScope } from './waveform-scope';
 import { VectorscopeScope } from './vectorscope-scope';
+import { createCanvasGpuDevice } from '../../media/canvas-gpu-device';
 
 export type ScopeRendererLostHandler = (message: string) => void;
 
@@ -25,8 +26,8 @@ export class ScopeRenderer {
 	private srcTexture: GPUTexture | null = null;
 	private srcW = 0;
 	private srcH = 0;
-	private kr = 0.2126;
-	private kb = 0.0722;
+	private readonly kr = 0.2126;
+	private readonly kb = 0.0722;
 	private rangeMin = 0;
 	private rangeMax = 1;
 	private destroyed = false;
@@ -51,13 +52,12 @@ export class ScopeRenderer {
 	}
 
 	static async create(onLost?: ScopeRendererLostHandler): Promise<ScopeRenderer | null> {
-		if (!globalThis.navigator?.gpu) return null;
+		const device = await createCanvasGpuDevice();
+		if (!device) return null;
 		try {
-			const adapter = await navigator.gpu.requestAdapter();
-			if (!adapter) return null;
-			const device = await adapter.requestDevice();
 			return new ScopeRenderer(device, onLost);
 		} catch {
+			device.destroy();
 			return null;
 		}
 	}
@@ -93,16 +93,6 @@ export class ScopeRenderer {
 		}
 	}
 
-	setMatrix(kr: number, kb: number) {
-		this.kr = kr;
-		this.kb = kb;
-	}
-
-	setRange(min: number, max: number) {
-		this.rangeMin = min;
-		this.rangeMax = max;
-	}
-
 	private ensureTexture(w: number, h: number) {
 		this.assertAvailable();
 		if (this.srcTexture && this.srcW === w && this.srcH === h) return;
@@ -120,7 +110,7 @@ export class ScopeRenderer {
 	}
 
 	/** Near-zero-copy: GPU-accelerated transfer from canvas (avoids getImageData CPU readback) */
-	uploadFromCanvas(source: OffscreenCanvas | HTMLCanvasElement) {
+	uploadFromCanvas(source: OffscreenCanvas | HTMLCanvasElement | ImageBitmap) {
 		const w = source.width;
 		const h = source.height;
 		if (w < 2 || h < 2) return;

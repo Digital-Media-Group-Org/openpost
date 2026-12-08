@@ -1,24 +1,24 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import * as Tabs from '$lib/components/ui/tabs';
-	import { Badge } from '$lib/components/ui/badge';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { Skeleton } from '$lib/components/ui/skeleton';
-	import { Textarea } from '$lib/components/ui/textarea';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import EmptyState from '$lib/components/empty-state.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { memeGeneratorAPI, memePreviewDataURL } from '$lib/meme-generator/api';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
+	import * as Tabs from '#lib/components/ui/tabs/index.ts';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { Skeleton } from '#lib/components/ui/skeleton/index.ts';
+	import { Textarea } from '#lib/components/ui/textarea/index.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import EmptyState from '#lib/components/empty-state.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import { memeGeneratorAPI, memePreviewDataURL } from '#lib/meme-generator/api.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
 	import type {
 		MemeGeneratorAPI,
 		MemeSuggestionCandidate,
 		MemeTemplate,
 		MemeTone
-	} from '$lib/meme-generator/types';
+	} from '#lib/meme-generator/types.ts';
 
 	const MAX_IDEA_CHARACTERS = 1000;
 
@@ -491,8 +491,9 @@
 											class="candidate-choice relative min-w-0 overflow-hidden rounded-lg border border-border bg-card hover:border-primary/45 hover:bg-muted/35"
 										>
 											<Button
+												multiline
 												variant="ghost"
-												class="h-auto w-full min-w-0 items-stretch justify-start rounded-none p-2 text-left whitespace-normal md:h-auto"
+												class="h-auto w-full min-w-0 items-stretch justify-start rounded-none p-2 text-start whitespace-normal md:h-auto"
 												disabled={selecting || !rendererConfigured}
 												onclick={() => selectCandidate(candidate)}
 												aria-label={m.meme_generator_candidate_select({
@@ -588,12 +589,12 @@
 							<div class="relative">
 								<ThemeIcon
 									role="search"
-									class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+									class="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
 								/>
 								<Input
 									id={`${uid}-search`}
 									bind:value={templateSearch}
-									class="pl-9"
+									class="ps-9"
 									maxlength={120}
 									placeholder={m.meme_generator_search_placeholder()}
 									disabled={templatesLoading}
@@ -647,8 +648,9 @@
 						<div class="template-grid">
 							{#each templates as template (template.id)}
 								<Button
+									multiline
 									variant="ghost"
-									class="template-choice relative h-auto min-w-0 items-stretch justify-start overflow-hidden rounded-lg border border-border bg-card p-2 text-left whitespace-normal hover:border-primary/45 hover:bg-muted/35 md:h-auto"
+									class="template-choice relative h-auto min-w-0 items-stretch justify-start overflow-hidden rounded-lg border border-border bg-card p-2 text-start whitespace-normal hover:border-primary/45 hover:bg-muted/35 md:h-auto"
 									disabled={selecting || !rendererConfigured}
 									onclick={() => selectTemplate(template)}
 									aria-label={m.meme_generator_template_select({

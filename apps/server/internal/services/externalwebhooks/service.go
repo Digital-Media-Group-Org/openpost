@@ -70,12 +70,6 @@ func NewService(db *bun.DB, encryptor *servicecrypto.TokenEncryptor) *Service {
 	}}
 }
 
-func (s *Service) SetURLValidator(validate func(context.Context, *url.URL) error) {
-	if validate != nil {
-		s.validateURL = validate
-	}
-}
-
 func (s *Service) SetHTTPClient(client *http.Client) {
 	if client != nil {
 		s.httpClient = client
@@ -157,7 +151,7 @@ func (s *Service) ListDeliveries(ctx context.Context, installationID string, lim
 	var deliveries []models.ExternalWebhookDelivery
 	err = s.db.NewSelect().Model(&deliveries).
 		Where("subscription_id IN (?)", bun.List(ids)).
-		Order("created_at DESC").Limit(limit).Scan(ctx)
+		Order("created_at DESC").Limit(int64(limit)).Scan(ctx)
 	return deliveries, err
 }
 
@@ -181,9 +175,6 @@ func EnqueueEvent(ctx context.Context, db bun.IDB, event models.PublicationLifec
 		Where("external_webhook_subscription.workspace_id = ?", event.WorkspaceID).
 		Where("external_webhook_subscription.revoked_at IS NULL").
 		Scan(ctx); err != nil {
-		if missingTable(err) {
-			return nil
-		}
 		return err
 	}
 	metadata := json.RawMessage(event.MetadataJSON)
@@ -223,22 +214,14 @@ func EnqueueEvent(ctx context.Context, db bun.IDB, event models.PublicationLifec
 			continue
 		}
 		jobPayload, _ := json.Marshal(deliveryPayload{DeliveryID: delivery.ID})
-		job, jobErr := jobregistry.NewJob(jobregistry.TypeExternalWebhookDelivery, string(jobPayload), now)
-		if jobErr != nil {
-			return jobErr
-		}
-		job.ScopeID = delivery.ID
-		job.DedupeKey = "external-webhook:" + delivery.ID
-		if _, insertErr := db.NewInsert().Model(job).Exec(ctx); insertErr != nil {
-			return insertErr
+		if _, _, err := jobregistry.Enqueue(ctx, db, jobregistry.Spec{
+			Type: jobregistry.TypeExternalWebhookDelivery, Payload: string(jobPayload), RunAt: now,
+			Identity: jobregistry.Identity{ScopeID: delivery.ID, DedupeKey: "external-webhook:" + delivery.ID},
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
-}
-
-func missingTable(err error) bool {
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "no such table") || strings.Contains(message, "does not exist")
 }
 
 func (s *Service) HandleJob(ctx context.Context, payload string) error {

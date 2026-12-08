@@ -19,7 +19,7 @@
 			title: 'Grow your network',
 			icon: '/assets/brand/features/grow.svg',
 			text: 'Find people to follow on Bluesky and Mastodon. Review recommendations and mutual connections, then choose who to follow.',
-			href: 'https://openpo.st/docs/guides/accounts#turn-on-optional-account-features',
+			href: 'https://openpo.st/docs/guides/find-people',
 			link: 'Explore Grow'
 		},
 		{
@@ -53,9 +53,15 @@
 	];
 </script>
 
-<section id="features" class="product-features marketing-shell" aria-labelledby="features-title">
-	<div class="section-heading">
-		<h2 id="features-title">From the first idea<br />to the next conversation.</h2>
+<section
+	id="features"
+	class="product-features marketing-shell section-pad"
+	aria-labelledby="features-title"
+>
+	<div class="section-head">
+		<h2 id="features-title" class="section-heading">
+			From the first idea<br />to the next conversation.
+		</h2>
 		<p>Write, schedule, publish, and follow up.<br />Keep it all in one workspace.</p>
 	</div>
 	<article class="schedule feature-panel">
@@ -73,10 +79,8 @@
 				Pick a time or use your next free posting slot. Plan the week in your calendar, stagger
 				channels, and get a reminder when the queue runs low.
 			</p>
-			<a
-				class="focus-ring"
-				href="https://openpo.st/docs/guides/publishing#schedule-and-calendar"
-				data-sveltekit-reload>Plan your publishing <ArrowUpRight size={17} /></a
+			<a class="focus-ring" href="https://openpo.st/docs/guides/scheduling" data-sveltekit-reload
+				>Plan your publishing <ArrowUpRight size={17} /></a
 			>
 		</div>
 		<div class="visual mint">
@@ -109,10 +113,8 @@
 					Explore ideas and compare directions. Use Social Sets to choose an account group, build
 					drafts for each channel, and review every version.
 				</p>
-				<a
-					class="focus-ring"
-					href="https://openpo.st/docs/guides/publishing#build-with-ai"
-					data-sveltekit-reload>Explore AI writing <ArrowUpRight size={17} /></a
+				<a class="focus-ring" href="https://openpo.st/docs/guides/ideas" data-sveltekit-reload
+					>Explore AI writing <ArrowUpRight size={17} /></a
 				>
 			</div>
 			<ol class="idea-steps" aria-label="Build with AI">
@@ -273,21 +275,14 @@
 
 <style>
 	.product-features {
-		padding-block: 72px 24px;
 		scroll-margin-top: 4rem;
 	}
-	.section-heading {
+	.section-head {
 		display: flex;
 		align-items: end;
 		justify-content: space-between;
 		gap: 32px;
 		margin-bottom: 36px;
-	}
-	h2 {
-		font-size: clamp(32px, 3.5vw, 48px);
-		font-weight: 550;
-		line-height: 1.12;
-		letter-spacing: -0.035em;
 	}
 	h3 {
 		font-size: clamp(25px, 2.5vw, 34px);
@@ -468,10 +463,7 @@
 			top: -22px;
 			left: 18px;
 		}
-		.product-features {
-			padding-block: 48px 0;
-		}
-		.section-heading {
+		.section-head {
 			display: grid;
 			gap: 20px;
 		}

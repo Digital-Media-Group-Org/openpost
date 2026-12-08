@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openpost/backend/internal/textutil"
+
 	"golang.org/x/oauth2"
 )
 
@@ -37,6 +39,7 @@ func NewThreadsAdapter(clientID, clientSecret, redirectURI string) *ThreadsAdapt
 				"threads_basic",
 				"threads_content_publish",
 				threadsReadRepliesScope,
+				"threads_manage_mentions",
 				"threads_manage_replies",
 				"threads_manage_insights",
 				"threads_location_tagging",
@@ -310,34 +313,71 @@ type threadsGraphComment struct {
 	ID               string `json:"id"`
 	Text             string `json:"text"`
 	Username         string `json:"username"`
+	ProfilePicture   string `json:"profile_picture_url"`
 	Timestamp        string `json:"timestamp"`
 	HideStatus       string `json:"hide_status"`
 	IsReplyOwnedByMe bool   `json:"is_reply_owned_by_me"`
+	MediaURL         string `json:"media_url"`
+	MediaType        string `json:"media_type"`
+	ThumbnailURL     string `json:"thumbnail_url"`
 	RepliedTo        struct {
 		ID string `json:"id"`
 	} `json:"replied_to"`
 }
 
+// threadsCommentAttachment keeps the media a reply carries. Threads returns the
+// reply's own media in media_url, separate from the post the reply answers.
+func threadsCommentAttachment(item threadsGraphComment) []CommentAttachment {
+	link := strings.TrimSpace(item.MediaURL)
+	if link == "" {
+		return nil
+	}
+	kind := "file"
+	switch strings.ToLower(strings.TrimSpace(item.MediaType)) {
+	case "image", "gif":
+		kind = "image"
+	case "video":
+		kind = "video"
+	case "audio":
+		kind = "audio"
+	}
+	return []CommentAttachment{{Type: kind, URL: link, Thumbnail: strings.TrimSpace(item.ThumbnailURL)}}
+}
+
+// Replies can carry their own image, video, or audio. The conversation edge
+// returns it in media_url, separate from the post the reply answers.
+// profile_picture_url is only returned on direct replies.
+const threadsCommentFields = "id,text,username,profile_picture_url,timestamp,hide_status,is_reply_owned_by_me,replied_to,media_url,media_type,thumbnail_url"
+
 func (t *ThreadsAdapter) ListComments(ctx context.Context, accessToken, _ string, externalID string) ([]Comment, error) {
-	fields := "id,text,username,timestamp,hide_status,is_reply_owned_by_me,replied_to"
 	// The conversation edge holds replies at every depth, each naming its parent.
-	endpoint := "https://graph.threads.net/v1.0/" + externalID + "/conversation?fields=" + url.QueryEscape(fields) + "&access_token=" + url.QueryEscape(accessToken)
+	endpoint := "https://graph.threads.net/v1.0/" + externalID + "/conversation?fields=" + url.QueryEscape(threadsCommentFields) + "&access_token=" + url.QueryEscape(accessToken)
 	items, err := fetchMetaGraphEdge[threadsGraphComment](ctx, endpoint, "threads replies", &metaGraphBudget{})
 	if err = metaCommentReadError(err); err != nil {
 		return nil, err
 	}
+	// Nested replies carry no picture, so reuse the one the same author's
+	// direct reply returned.
+	pictures := map[string]string{}
+	for _, item := range items {
+		if picture := strings.TrimSpace(item.ProfilePicture); item.Username != "" && picture != "" {
+			pictures[item.Username] = picture
+		}
+	}
 	comments := make([]Comment, 0, len(items))
 	for _, item := range items {
 		comments = append(comments, Comment{
-			ID:         item.ID,
-			ParentID:   item.RepliedTo.ID,
-			AuthorName: item.Username,
-			Text:       item.Text,
-			CreatedAt:  item.Timestamp,
-			Hidden:     strings.EqualFold(item.HideStatus, "HIDDEN"),
-			IsOurs:     item.IsReplyOwnedByMe,
-			CanReply:   true,
-			CanHide:    true,
+			ID:              item.ID,
+			ParentID:        item.RepliedTo.ID,
+			AuthorName:      item.Username,
+			AuthorAvatarURL: pictures[item.Username],
+			Text:            item.Text,
+			CreatedAt:       item.Timestamp,
+			Hidden:          strings.EqualFold(item.HideStatus, "HIDDEN"),
+			IsOurs:          item.IsReplyOwnedByMe,
+			CanReply:        true,
+			CanHide:         true,
+			Attachments:     threadsCommentAttachment(item),
 		})
 	}
 	return comments, nil
@@ -349,7 +389,7 @@ func (t *ThreadsAdapter) ResolveContentURL(ctx context.Context, accessToken, _ s
 		oauthParamAccessToken: {accessToken},
 	}
 	endpoint := "https://graph.threads.net/v1.0/" + url.PathEscape(externalID) + "?" + query.Encode()
-	body, err := DoRequest(ctx, http.MethodGet, endpoint, nil, nil)
+	body, err := doMetaRequest(ctx, http.MethodGet, endpoint, nil, nil)
 	if err != nil {
 		return "", fmt.Errorf("threads post permalink: %w", err)
 	}
@@ -463,7 +503,8 @@ func (t *ThreadsAdapter) createContainer(ctx context.Context, accessToken, userI
 	if req.ReplyToID != "" {
 		payload["reply_to_id"] = req.ReplyToID
 	}
-	if settingBool(req.Settings, "spoiler") {
+	// Spoiler marks media, so a text-only segment of a thread never sends it.
+	if mediaURL != "" && settingBool(req.Settings, "spoiler") {
 		payload["is_spoiler_media"] = "true"
 	}
 	if altText := mediaAltTextAt(req, 0); altText != "" {
@@ -493,7 +534,7 @@ func applyThreadsSettings(payload map[string]string, req *PublishRequest) error 
 	if locationID := settingString(req.Settings, "location_id"); locationID != "" {
 		payload["location_id"] = locationID
 	}
-	if linkAttachment := firstNonEmptyString(settingString(req.Settings, "url"), settingString(req.Settings, "link_attachment")); linkAttachment != "" {
+	if linkAttachment := textutil.FirstNonEmpty(settingString(req.Settings, "url"), settingString(req.Settings, "link_attachment")); linkAttachment != "" {
 		if len(req.PlatformMediaIDs) > 0 {
 			return fmt.Errorf("threads link attachments require a text post")
 		}
@@ -733,54 +774,4 @@ func (t *ThreadsAdapter) publishContainer(ctx context.Context, accessToken, user
 	}
 
 	return publishResp.ID, nil
-}
-
-func validateThreadsMedia(media []MediaItem) []MediaValidationIssue {
-	if len(media) == 0 {
-		return nil
-	}
-	if len(media) > 20 {
-		return []MediaValidationIssue{{
-			Provider: providerThreads,
-			Severity: severityError,
-			Message:  "Threads supports up to 20 media attachments per post.",
-		}}
-	}
-
-	var issues []MediaValidationIssue
-	for _, item := range media {
-		if isThreadsImageMime(item.MimeType) || isThreadsVideoMime(item.MimeType) {
-			continue
-		}
-		if isVideoMime(item.MimeType) {
-			issues = append(issues, MediaValidationIssue{
-				Provider: providerThreads,
-				MediaID:  item.ID,
-				Severity: severityError,
-				Message:  "Threads supports MP4 or MOV video.",
-			})
-			continue
-		}
-		issues = append(issues, MediaValidationIssue{
-			Provider: providerThreads,
-			MediaID:  item.ID,
-			Severity: severityError,
-			Message:  "Threads supports JPEG, PNG, WebP, MP4, or MOV media.",
-		})
-	}
-	return issues
-}
-
-func isThreadsVideoMime(mimeType string) bool {
-	mimeType = strings.ToLower(strings.TrimSpace(mimeType))
-	return mimeType == videoTypeMP4 || mimeType == "video/quicktime"
-}
-
-func isThreadsImageMime(mimeType string) bool {
-	switch strings.ToLower(strings.TrimSpace(mimeType)) {
-	case "image/jpeg", "image/png", "image/webp":
-		return true
-	default:
-		return false
-	}
 }

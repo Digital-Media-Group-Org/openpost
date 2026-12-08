@@ -2,7 +2,7 @@
  * Project document defaults and normalization.
  *
  * Ported from FreeCut (MIT) - shared/projects/defaults.ts, adapted to
- * OpenPost's append-only project schema history.
+ * Gestión de RRSS's append-only project schema history.
  */
 
 import type {
@@ -15,53 +15,49 @@ import type {
 import { CURRENT_SCHEMA_VERSION, getMigrationsToApply } from './migrations';
 import { clampBackground } from '../backgrounds/types';
 import { mediaTracks, normalizeTrackGroups } from '../timeline/utils/track-groups';
-import { m } from '$lib/paraglide/messages';
+import { m } from '#lib/paraglide/messages.js';
 import { normalizeAudioEffects } from '../audio/audio-effects';
-import { convertFreeCutProjectDocument, isFreeCutProjectDocument } from './freecut-compat';
-import { isValidProjectCreationSettings, type ProjectCreationSettings } from './project-presets';
-import { createUUID } from '$lib/crypto-random-uuid';
+import {
+	DEFAULT_PROJECT_HEIGHT,
+	DEFAULT_PROJECT_WIDTH,
+	isValidProjectCreationSettings,
+	type ProjectCreationSettings
+} from './project-presets';
+import { createUUID } from '#lib/crypto-random-uuid.ts';
+import { normalizeItemKeyframeOrder } from './keyframe-order';
+import { DEFAULT_AUDIO_TRACK_HEIGHT, DEFAULT_VIDEO_TRACK_HEIGHT } from '../timeline/track-resize';
 
 export { CURRENT_SCHEMA_VERSION } from './migrations';
 
-export const DEFAULT_PROJECT_WIDTH = 1920;
-export const DEFAULT_PROJECT_HEIGHT = 1080;
-export const DEFAULT_PROJECT_FPS = 30;
+const DEFAULT_PROJECT_FPS = 30;
 
+/** New projects and sequences start with V1 above A1; more tracks appear on demand. */
 export function createDefaultTracks(): TimelineTrack[] {
 	return [
 		{
-			id: 'track-video-overlay',
-			name: m.video_editor_track_video_name({ number: 2 }),
+			id: 'track-video-main',
+			name: m.video_editor_track_video_name({ number: 1 }),
 			kind: 'video',
-			height: 64,
+			height: DEFAULT_VIDEO_TRACK_HEIGHT,
 			locked: false,
+			syncLock: true,
 			visible: true,
 			muted: false,
 			solo: false,
 			order: 0
 		},
 		{
-			id: 'track-video-main',
-			name: m.video_editor_track_video_name({ number: 1 }),
-			kind: 'video',
-			height: 96,
-			locked: false,
-			visible: true,
-			muted: false,
-			solo: false,
-			order: 1
-		},
-		{
 			id: 'track-audio',
-			name: m.video_editor_property_audio(),
+			name: m.video_editor_track_audio_name({ number: 1 }),
 			kind: 'audio',
-			height: 72,
+			height: DEFAULT_AUDIO_TRACK_HEIGHT,
 			locked: false,
+			syncLock: true,
 			visible: true,
 			muted: false,
 			solo: false,
 			volume: 1,
-			order: 2
+			order: 1
 		}
 	];
 }
@@ -200,7 +196,7 @@ export function normalizeProject(project: Project): NormalizedProject {
 				shapeStylesRepaired = true;
 			}
 			if (normalized !== item) shapeStylesRepaired = true;
-			return normalized;
+			return normalizeItemKeyframeOrder(normalized);
 		});
 	const timeline = project.timeline ?? createEmptyTimeline();
 	if (!project.timeline) {
@@ -228,7 +224,7 @@ export function normalizeProject(project: Project): NormalizedProject {
 			id: 'track-video-main',
 			name: m.video_editor_track_video_name({ number: 1 }),
 			kind: 'video',
-			height: 96,
+			height: 44,
 			locked: false,
 			visible: true,
 			muted: false,
@@ -289,7 +285,6 @@ function normalizeSubComposition(
 	const durationInFrames = Math.max(0, composition.durationInFrames ?? 0, contentDuration);
 	return {
 		...composition,
-		editorKind: composition.editorKind === 'composite-2d' ? 'composite-2d' : 'sequence',
 		items,
 		tracks,
 		transitions: composition.transitions ?? [],
@@ -319,23 +314,6 @@ export interface MigratedProject {
 export function migrateProjectDocument(stored: Project): MigratedProject {
 	// SAFETY: documents without schemaVersion are v1 by contract.
 	const version = Number.isFinite(stored.schemaVersion) ? (stored.schemaVersion ?? 1) : 1;
-	if (isFreeCutProjectDocument(stored)) {
-		const normalized = normalizeProject(
-			convertFreeCutProjectDocument(stored, CURRENT_SCHEMA_VERSION)
-		);
-		normalized.warnings.unshift({
-			code: 'FREECUT_SCHEMA_IMPORTED',
-			message: `Converted FreeCut schema ${version} to the Gestión de RRSS project format.`
-		});
-		return {
-			project: normalized.project,
-			migrated: true,
-			appliedMigrations: [CURRENT_SCHEMA_VERSION],
-			fromVersion: version,
-			toVersion: CURRENT_SCHEMA_VERSION,
-			warnings: normalized.warnings
-		};
-	}
 	if (version > CURRENT_SCHEMA_VERSION) {
 		return {
 			project: stored,

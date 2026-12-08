@@ -1,4 +1,4 @@
-import { getPlatformKey } from '$lib/utils';
+import { getPlatformKey } from '#lib/utils.ts';
 
 export type MediaCapabilitySeverity = 'error' | 'warning';
 
@@ -18,6 +18,8 @@ export interface MediaCapabilityIssue {
 const videoTypeMP4 = 'video/mp4';
 const videoTypeQuickTime = 'video/quicktime';
 const blueskyVideoLimitBytes = 100 * 1024 * 1024;
+const blueskyGalleryMaxImages = 10;
+const blueskyGIFLimitBytes = 300_000_000;
 const maxCarouselMedia = 10;
 const maxThreadsCarouselMedia = 20;
 const maxPinterestImages = 5;
@@ -70,6 +72,8 @@ export function validateProviderMedia(
 			return validateCommunityMedia(provider, media);
 		case 'bluesky':
 			return validateBlueskyMedia(media);
+		case 'devnull':
+			return validateDevNullMedia(media);
 		case 'linkedin':
 			return validateLinkedInMedia(media);
 		case 'threads':
@@ -207,6 +211,24 @@ function validateCommunityMedia(
 function validateBlueskyMedia(media: MediaCapabilityItem[]): MediaCapabilityIssue[] {
 	if (media.length === 0) return [];
 
+	const gifItem = media.find((item) => normalizeMime(item.mimeType) === 'image/gif');
+	if (gifItem) {
+		if (media.length > 1) {
+			return [
+				issue(
+					'bluesky',
+					'error',
+					'Bluesky supports one GIF per post and cannot mix GIFs with other media.',
+					gifItem.id
+				)
+			];
+		}
+		if (Number.isFinite(gifItem.size) && Number(gifItem.size) > blueskyGIFLimitBytes) {
+			return [issue('bluesky', 'error', 'Bluesky GIF must be 300 MB or less.', gifItem.id)];
+		}
+		return [];
+	}
+
 	let hasVideo = false;
 	for (const item of media) {
 		if (!isVideoMime(item.mimeType)) continue;
@@ -231,8 +253,39 @@ function validateBlueskyMedia(media: MediaCapabilityItem[]): MediaCapabilityIssu
 		return [];
 	}
 
-	if (media.length > 4) {
-		return [issue('bluesky', 'error', 'Bluesky supports up to 4 images per post.')];
+	if (media.length > blueskyGalleryMaxImages) {
+		return [issue('bluesky', 'error', 'Bluesky supports up to 10 images per post.')];
+	}
+	const unsupported = media.find((item) => !feedImageMimeTypes.has(normalizeMime(item.mimeType)));
+	if (unsupported) {
+		return [
+			issue('bluesky', 'error', 'Bluesky images must be JPEG, PNG, or WebP.', unsupported.id)
+		];
+	}
+	return [];
+}
+
+function validateDevNullMedia(media: MediaCapabilityItem[]): MediaCapabilityIssue[] {
+	if (media.length === 0) return [];
+	if (media.length > 3) {
+		return [issue('devnull', 'error', 'dev/null commits carry up to 3 images.')];
+	}
+	const unsupported = media.find((item) => !feedImageMimeTypes.has(normalizeMime(item.mimeType)));
+	if (unsupported) {
+		return [
+			issue(
+				'devnull',
+				'error',
+				'dev/null commits accept JPEG, PNG, or WebP images.',
+				unsupported.id
+			)
+		];
+	}
+	const oversized = media.find(
+		(item) => Number.isFinite(item.size) && Number(item.size) > 10 * 1024 * 1024
+	);
+	if (oversized) {
+		return [issue('devnull', 'error', 'dev/null images must be 10 MB or less.', oversized.id)];
 	}
 	return [];
 }

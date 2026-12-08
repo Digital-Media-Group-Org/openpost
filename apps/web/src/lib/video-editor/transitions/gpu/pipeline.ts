@@ -1,7 +1,7 @@
 /**
  * Ported from FreeCut (MIT) - src/infrastructure/gpu-transitions/transition-pipeline.ts
  */
-import { createLogger } from '$lib/video-editor/workspace-fs/logger';
+import { createLogger } from '@openpost/editor-shared/workspace';
 import { TRANSITION_COMMON_WGSL } from './common';
 import type { GpuTransitionDefinition } from './types';
 import { getGpuTransition } from './registry';
@@ -377,112 +377,6 @@ export class TransitionPipeline {
 		if (!ok) return null;
 
 		return this.outputCanvas;
-	}
-
-	/**
-	 * Render a GPU transition directly into a caller-owned GPU texture.
-	 *
-	 * This still uploads the participant canvases today, but it keeps the
-	 * transition output GPU-native so a downstream GPU compositor can consume it
-	 * without drawing through an intermediate canvas and uploading again.
-	 */
-	renderToTexture(
-		transitionId: string,
-		leftCanvas: OffscreenCanvas,
-		rightCanvas: OffscreenCanvas,
-		outputTexture: GPUTexture,
-		progress: number,
-		width: number,
-		height: number,
-		direction?: string,
-		properties?: Record<string, unknown>
-	): boolean {
-		if (!this.ensureTransitionPipeline(transitionId)) return false;
-		if (width < 2 || height < 2) return false;
-		if (outputTexture.width !== width || outputTexture.height !== height) return false;
-
-		if (!this.uploadInputs(leftCanvas, rightCanvas, width, height)) return false;
-		return this.renderUploadedInputsToView(
-			transitionId,
-			progress,
-			width,
-			height,
-			outputTexture.createView(),
-			direction,
-			properties
-		);
-	}
-
-	/**
-	 * Render a transition from existing GPU textures into a caller-owned GPU
-	 * texture. This is the zero-upload transition path for render graph nodes that
-	 * already keep clip/effect output on the GPU.
-	 */
-	renderTexturesToTexture(
-		transitionId: string,
-		leftTexture: GPUTexture,
-		rightTexture: GPUTexture,
-		outputTexture: GPUTexture,
-		progress: number,
-		width: number,
-		height: number,
-		direction?: string,
-		properties?: Record<string, unknown>
-	): boolean {
-		const record = this.ensureTransitionPipeline(transitionId);
-		const def = getGpuTransition(transitionId);
-		if (!record || !def) return false;
-		if (width < 2 || height < 2) return false;
-		if (
-			leftTexture.width !== width ||
-			leftTexture.height !== height ||
-			rightTexture.width !== width ||
-			rightTexture.height !== height ||
-			outputTexture.width !== width ||
-			outputTexture.height !== height
-		) {
-			return false;
-		}
-
-		const uniformBuffer = this.writeUniforms(
-			transitionId,
-			def,
-			progress,
-			width,
-			height,
-			direction,
-			properties
-		);
-		if (def.uniformSize > 0 && !uniformBuffer) return false;
-
-		const bindGroup = this.createBindGroup(
-			record.bindGroupLayout,
-			leftTexture.createView(),
-			rightTexture.createView(),
-			uniformBuffer
-		);
-
-		const commandEncoder = this.device.createCommandEncoder();
-		const pass = commandEncoder.beginRenderPass({
-			colorAttachments: [
-				{
-					view: outputTexture.createView(),
-					loadOp: 'clear',
-					storeOp: 'store'
-				}
-			]
-		});
-		pass.setPipeline(record.pipeline);
-		pass.setBindGroup(0, bindGroup);
-		pass.draw(6);
-		pass.end();
-
-		this.device.queue.submit([commandEncoder.finish()]);
-		return true;
-	}
-
-	has(transitionId: string): boolean {
-		return this.ensureTransitionPipeline(transitionId) !== undefined;
 	}
 
 	destroy(): void {

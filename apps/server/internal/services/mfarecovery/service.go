@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"strings"
@@ -107,9 +106,10 @@ func (s *Service) RevokeAllWithDB(ctx context.Context, db bun.IDB, userID string
 }
 
 func (s *Service) CountRemaining(ctx context.Context, userID string) (int, error) {
-	return s.db.NewSelect().Model((*models.UserMFARecoveryCode)(nil)).
+	count, err := s.db.NewSelect().Model((*models.UserMFARecoveryCode)(nil)).
 		Where("user_id = ? AND used_at IS NULL", userID).
 		Count(ctx)
+	return int(count), err
 }
 
 // ConsumeWithDB marks one matching active code used. The partial unique index
@@ -135,16 +135,6 @@ func (s *Service) ConsumeWithDB(
 	}
 	affected, err := result.RowsAffected()
 	return affected == 1, err
-}
-
-func (s *Service) Consume(ctx context.Context, userID, rawCode string, now time.Time) (bool, error) {
-	var consumed bool
-	err := s.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
-		var err error
-		consumed, err = s.ConsumeWithDB(txCtx, tx, userID, rawCode, now)
-		return err
-	})
-	return consumed, err
 }
 
 func Hash(rawCode string) (string, error) {

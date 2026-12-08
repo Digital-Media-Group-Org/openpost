@@ -31,6 +31,7 @@ const (
 	minWebSearchCharacters       = 1
 	maxWebSearchCharacters       = 100_000
 	maxMultimodalSourceIDBytes   = 256
+	maxProviderDetailRunes       = 300
 )
 
 type HTTPClient interface {
@@ -38,12 +39,14 @@ type HTTPClient interface {
 }
 
 type OpenRouterConfig struct {
-	APIKey      string
-	BaseURL     string
-	HTTPClient  HTTPClient
-	HTTPReferer string
-	XTitle      string
-	Timeout     time.Duration
+	APIKey  string
+	BaseURL string
+	// CompatibleEndpoint disables OpenRouter-specific routing and attribution.
+	CompatibleEndpoint bool
+	HTTPClient         HTTPClient
+	HTTPReferer        string
+	XTitle             string
+	Timeout            time.Duration
 	// Provider pins requests to one exact OpenRouter provider slug, such as
 	// azure/eu. An empty value keeps the normal eligible-provider routing.
 	Provider   string
@@ -54,9 +57,10 @@ type OpenRouterConfig struct {
 }
 
 type OpenRouter struct {
-	client     openai.Client
-	provider   string
-	requireZDR bool
+	client         openai.Client
+	customEndpoint bool
+	provider       string
+	requireZDR     bool
 }
 
 // OpenRouter may return assistant content as either a string or an array of
@@ -116,25 +120,29 @@ func NewOpenRouter(config OpenRouterConfig) (*OpenRouter, error) {
 	options := []option.RequestOption{
 		option.WithAPIKey(apiKey),
 		option.WithBaseURL(baseURL),
-		option.WithHeader("HTTP-Referer", httpReferer),
-		option.WithHeader("X-Title", title),
 		option.WithRequestTimeout(timeout),
 		option.WithMaxRetries(maxRetries),
 		option.WithMaxRetryDelay(retryMax),
+	}
+	if !config.CompatibleEndpoint {
+		options = append(options, option.WithHeader("HTTP-Referer", httpReferer), option.WithHeader("X-Title", title))
 	}
 	if config.HTTPClient != nil {
 		options = append(options, option.WithHTTPClient(config.HTTPClient))
 	}
 
 	return &OpenRouter{
-		client:     openai.NewClient(options...),
-		provider:   strings.TrimSpace(config.Provider),
-		requireZDR: config.RequireZDR,
+		client:         openai.NewClient(options...),
+		customEndpoint: config.CompatibleEndpoint,
+		provider:       strings.TrimSpace(config.Provider),
+		requireZDR:     config.RequireZDR,
 	}, nil
 }
 
+func (o *OpenRouter) SupportsWebSearch() bool { return !o.customEndpoint }
+
 func (o *OpenRouter) Generate(ctx context.Context, request GenerateRequest) (GenerateResult, error) {
-	chatRequest, requestOptions, err := buildOpenRouterRequest(request, o.provider, o.requireZDR)
+	chatRequest, requestOptions, err := buildOpenRouterRequest(request, o.provider, o.requireZDR, o.customEndpoint)
 	if err != nil {
 		return GenerateResult{}, err
 	}
@@ -146,6 +154,22 @@ func (o *OpenRouter) Generate(ctx context.Context, request GenerateRequest) (Gen
 		// The SDK exhausted its retry scope before the feature request budget.
 		// Start one fresh read-only generation while the caller can still wait.
 		response = openRouterChatCompletion{}
+		_, err = o.client.Chat.Completions.New(ctx, chatRequest, requestOptions...)
+	}
+	if err != nil && o.customEndpoint && request.ResponseSchema != nil && rejectsRequestShape(openRouterStatusCode(err)) {
+		// Gateways backed by Anthropic or Gemini cap strict grammar size and
+		// branching. Retry once with the schema as instructions and plain JSON
+		// output; callers still validate the result natively.
+		fallback := request
+		fallback.SystemPrompt = schemaInstructions(request)
+		fallback.ResponseSchema = nil
+		chatRequest, requestOptions, err = buildOpenRouterRequest(fallback, o.provider, o.requireZDR, o.customEndpoint)
+		if err != nil {
+			return GenerateResult{}, err
+		}
+		chatRequest.ResponseFormat.OfJSONObject = &shared.ResponseFormatJSONObjectParam{}
+		response = openRouterChatCompletion{}
+		requestOptions = append(requestOptions, option.WithResponseBodyInto(&response))
 		_, err = o.client.Chat.Completions.New(ctx, chatRequest, requestOptions...)
 	}
 	if err != nil {
@@ -174,6 +198,7 @@ func buildOpenRouterRequest(
 	request GenerateRequest,
 	providerSlug string,
 	requireZDR bool,
+	customEndpoint bool,
 ) (openai.ChatCompletionNewParams, []option.RequestOption, error) {
 	model := strings.TrimSpace(request.Model)
 	if model == "" {
@@ -257,7 +282,7 @@ func buildOpenRouterRequest(
 		ReasoningEffort: reasoningEffort,
 	}
 	if request.ResponseSchema != nil {
-		responseFormat, err := openRouterResponseFormat(*request.ResponseSchema)
+		responseFormat, err := openRouterResponseFormat(*request.ResponseSchema, customEndpoint)
 		if err != nil {
 			return openai.ChatCompletionNewParams{}, nil, err
 		}
@@ -268,7 +293,12 @@ func buildOpenRouterRequest(
 	}
 	requestOptions := []option.RequestOption{
 		option.WithJSONSet("stream", false),
-		option.WithJSONSet("provider", providerPreferences),
+	}
+	if !customEndpoint {
+		requestOptions = append(requestOptions, option.WithJSONSet("provider", providerPreferences))
+	}
+	if hasWebSearch && customEndpoint {
+		return openai.ChatCompletionNewParams{}, nil, errors.New("AI web search requires the default OpenRouter endpoint")
 	}
 	if hasWebSearch {
 		requestOptions = append(requestOptions, option.WithJSONSet("tools", []any{webSearchTool}))
@@ -340,13 +370,16 @@ func validMultimodalSourceID(value string) bool {
 	return true
 }
 
-func openRouterResponseFormat(schema JSONSchema) (shared.ResponseFormatJSONSchemaParam, error) {
+func openRouterResponseFormat(schema JSONSchema, compatibleEndpoint bool) (shared.ResponseFormatJSONSchemaParam, error) {
 	name := strings.TrimSpace(schema.Name)
 	if name == "" {
 		return shared.ResponseFormatJSONSchemaParam{}, errors.New("AI response schema name is required")
 	}
 	if len(schema.Schema) == 0 {
 		return shared.ResponseFormatJSONSchemaParam{}, errors.New("AI response schema is required")
+	}
+	if compatibleEndpoint {
+		schema.Schema = compatibleResponseSchema(schema.Schema)
 	}
 	config := shared.ResponseFormatJSONSchemaJSONSchemaParam{
 		Name:   name,
@@ -599,7 +632,11 @@ func sanitizeOpenRouterError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return context.DeadlineExceeded
 	}
-	return &ProviderError{Provider: "OpenRouter", StatusCode: openRouterStatusCode(err)}
+	status, detail := openRouterStatusCode(err), ""
+	if rejectsRequestShape(status) {
+		detail = openRouterRejectionDetail(err)
+	}
+	return &ProviderError{Provider: "OpenRouter", StatusCode: status, Detail: detail}
 }
 
 func openRouterStatusCode(err error) int {
@@ -608,6 +645,33 @@ func openRouterStatusCode(err error) int {
 		return apiError.StatusCode
 	}
 	return 0
+}
+
+func schemaInstructions(request GenerateRequest) string {
+	schema, err := json.Marshal(compatibleResponseSchema(request.ResponseSchema.Schema))
+	if err != nil {
+		return request.SystemPrompt
+	}
+	return strings.TrimSpace(request.SystemPrompt + "\n\nReturn only one JSON object that satisfies this JSON Schema, with no other text:\n" + string(schema))
+}
+
+func rejectsRequestShape(status int) bool {
+	return status == http.StatusBadRequest || status == http.StatusUnprocessableEntity
+}
+
+// openRouterRejectionDetail keeps only the provider's own error message,
+// flattened and bounded, so a rejected schema can be diagnosed without
+// retaining response bodies.
+func openRouterRejectionDetail(err error) string {
+	var apiError *openai.Error
+	if !errors.As(err, &apiError) {
+		return ""
+	}
+	message := strings.Join(strings.Fields(apiError.Message), " ")
+	if runes := []rune(message); len(runes) > maxProviderDetailRunes {
+		message = string(runes[:maxProviderDetailRunes]) + "..."
+	}
+	return message
 }
 
 func durationOrDefault(value, fallback time.Duration) time.Duration {

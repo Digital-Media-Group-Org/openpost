@@ -1,25 +1,29 @@
 <script lang="ts">
-	import { m } from '$lib/paraglide/messages';
-	import { getCurrentLocale, localeLabels, switchLocale } from '$lib/i18n';
-	import { locales, type Locale } from '$lib/paraglide/runtime';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Slider } from '$lib/components/ui/slider';
-	import * as Dialog from '$lib/components/ui/dialog';
+	import { toUserMessage } from '#lib/errors.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { formatBytes as formatByteSize } from '#lib/byte-size.ts';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import { EditorSwitch, SliderRow } from '#lib/components/editor-density/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Slider } from '#lib/components/ui/slider/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
 	import {
 		INTERFACE_SOUND_THEMES,
 		soundPreferences,
 		type InterfaceSoundTheme
-	} from '$lib/stores/sound-preferences.svelte';
-	import type { ThemeIconRole } from '$lib/themes';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
-	import { mediaPool } from '$lib/video-editor/media/pool.svelte';
-	import { editorSession } from '$lib/video-editor/editor.svelte';
+	} from '#lib/stores/sound-preferences.svelte.ts';
+	import type { ThemeIconRole } from '#lib/themes/index.ts';
+	import { ProtectedIcon, ThemeIcon } from '#lib/themes/icons/index.ts';
+	import { mediaPool } from '#lib/video-editor/media/pool.svelte.ts';
+	import { editorSession } from '#lib/video-editor/editor.svelte.ts';
 	import {
 		AUTO_SAVE_INTERVAL_MINUTES,
-		editorSettings
-	} from '$lib/video-editor/settings/editor-settings.svelte';
+		DEFAULT_EDITOR_SETTINGS,
+		editorSettings,
+		type EditorSettingsValue
+	} from '#lib/video-editor/settings/editor-settings.svelte.ts';
 	import {
 		clearProjectDerivedCaches,
 		deleteProjectProxies,
@@ -29,78 +33,119 @@
 		regenerateProjectThumbnails,
 		type MaintenanceBatchResult,
 		type MaintenanceProgress
-	} from '$lib/video-editor/settings/storage-maintenance';
-	import { proxyCacheBytes } from '$lib/video-editor/media/proxy-client';
-	import { timelineStore } from '$lib/video-editor/timeline/stores/timeline-store.svelte';
+	} from '#lib/video-editor/settings/storage-maintenance.ts';
+	import { proxyCacheBytes } from '#lib/video-editor/media/proxy-client.ts';
+	import { timelineStore } from '#lib/video-editor/timeline/stores/timeline-store.svelte.ts';
 	import {
 		TRANSCRIPTION_LANGUAGE_OPTIONS,
 		TRANSCRIPTION_MODEL_OPTIONS,
 		TRANSCRIPTION_QUANTIZATION_OPTIONS
-	} from '$lib/video-editor/transcript/engine/models';
+	} from '#lib/video-editor/transcript/engine/models.ts';
 	import type {
 		TranscriptionModel,
 		TranscriptionQuantization
-	} from '$lib/video-editor/transcript/engine/types';
+	} from '@openpost/editor-shared/transcript';
 	import {
 		transcriptionLanguageUiLabel,
 		transcriptionModelUiLabel,
 		transcriptionQuantizationUiLabel
-	} from '$lib/video-editor/transcript/engine/model-i18n';
-	import LocalModelCacheControl from './local-model-cache-control.svelte';
-	import KeyboardShortcutEditor from './keyboard-shortcut-editor.svelte';
-	import { previewEditorSound } from '$lib/video-editor/sounds/editor-sounds';
+	} from '#lib/video-editor/transcript/engine/model-i18n.ts';
+	import LocalModelsList from './local-models-list.svelte';
+	import { previewEditorSound } from '#lib/video-editor/sounds/editor-sounds.ts';
 	import {
 		CAPTION_STYLE_PRESETS,
 		type CaptionStylePresetId
-	} from '$lib/video-editor/typography/caption-style-presets';
-	import { captionStylePresetLabel } from '$lib/video-editor/typography/caption-style-i18n';
+	} from '#lib/video-editor/typography/caption-style-presets.ts';
+	import { captionStylePresetLabel } from '#lib/video-editor/typography/caption-style-i18n.ts';
 
-	type Section = 'general' | 'timeline' | 'shortcuts' | 'ai' | 'storage';
+	import type { EditorSettingsSection as Section } from '#lib/video-editor/shell/editor-dialogs.svelte.ts';
 	type StorageAction = 'cache' | 'thumbnails' | 'generate-proxies' | 'delete-proxies';
+	type TimelineToggle =
+		| 'snapByDefault'
+		| 'canvasSnapEnabled'
+		| 'showWaveforms'
+		| 'showFilmstrips'
+		| 'extractFilmstrips';
 
-	let { open = $bindable(false) }: { open?: boolean } = $props();
-	let section = $state<Section>('general');
+	let {
+		open = $bindable(false),
+		section = $bindable('general')
+	}: { open?: boolean; section?: Section } = $props();
 	let working = $state<StorageAction | null>(null);
 	let progress = $state<MaintenanceProgress | null>(null);
 	let feedback = $state<{ tone: 'success' | 'error'; text: string } | null>(null);
 	let confirmCacheClear = $state(false);
-	const currentLocale = getCurrentLocale();
+	// Bumped after storage work so the proxy cache size is read again.
+	let storageRevision = $state(0);
 
 	const media = $derived(mediaPool.mediaList);
 	const missingProxyCount = $derived(recommendedProxyMedia(media).length);
 	const proxyCount = $derived(projectProxyCount(media));
-	let proxyBytes = $state(0);
-
-	function formatBytes(bytes: number): string {
-		if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-		if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-		return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
-	}
-
-	$effect(() => {
-		if (open && section === 'storage') proxyBytes = proxyCacheBytes();
+	const proxyBytes = $derived.by(() => {
+		void storageRevision;
+		return open && section === 'storage' ? proxyCacheBytes() : 0;
 	});
-	const sections: Array<{
-		id: Section;
-		label: () => string;
-		themeIcon: ThemeIconRole;
-	}> = [
+
+	const sections: Array<{ id: Section; label: () => string; themeIcon: ThemeIconRole }> = [
 		{ id: 'general', label: m.video_editor_settings_general, themeIcon: 'settings' },
 		{ id: 'timeline', label: m.video_editor_settings_timeline, themeIcon: 'layout' },
-		{ id: 'shortcuts', label: m.video_editor_settings_shortcuts, themeIcon: 'controls' },
 		{ id: 'ai', label: m.video_editor_settings_ai, themeIcon: 'sparkles' },
+		{ id: 'models', label: m.video_editor_settings_models, themeIcon: 'download' },
 		{ id: 'storage', label: m.video_editor_settings_storage, themeIcon: 'storage' }
 	];
 
-	function setBoolean(
-		key:
-			| 'snapByDefault'
-			| 'canvasSnapEnabled'
-			| 'showWaveforms'
-			| 'showFilmstrips'
-			| 'extractFilmstrips',
-		value: boolean
-	): void {
+	const SECTION_KEYS = {
+		general: ['autoSaveIntervalMinutes', 'maxUndoHistory'],
+		timeline: [
+			'snapByDefault',
+			'canvasSnapEnabled',
+			'showWaveforms',
+			'showFilmstrips',
+			'extractFilmstrips'
+		],
+		ai: [
+			'defaultTranscriptionModel',
+			'defaultTranscriptionLanguage',
+			'defaultTranscriptionQuantization',
+			'captionSearchMode',
+			'defaultCaptionStylePresetId'
+		]
+	} satisfies Partial<Record<Section, Array<keyof EditorSettingsValue>>>;
+
+	const timelineToggles = $derived<Array<{ key: TimelineToggle; label: string }>>([
+		{
+			key: 'snapByDefault',
+			label: m.video_editor_settings_snap_default()
+		},
+		{
+			key: 'canvasSnapEnabled',
+			label: m.video_editor_settings_canvas_snap()
+		},
+		{
+			key: 'showWaveforms',
+			label: m.video_editor_settings_show_waveforms()
+		},
+		{
+			key: 'showFilmstrips',
+			label: m.video_editor_settings_show_filmstrips()
+		},
+		{
+			key: 'extractFilmstrips',
+			label: m.video_editor_settings_extract_filmstrips()
+		}
+	]);
+
+	function formatBytes(bytes: number): string {
+		return formatByteSize(bytes, { base: 'iec' }) ?? '-';
+	}
+
+	function showSection(id: Section): void {
+		section = id;
+		feedback = null;
+		confirmCacheClear = false;
+	}
+
+	function setBoolean(key: TimelineToggle, value: boolean): void {
 		editorSettings.set(key, value);
 		if (key === 'snapByDefault') timelineStore._setSnapEnabled(value);
 	}
@@ -120,12 +165,14 @@
 		editorSession.configurePeriodicAutosave();
 	}
 
-	function resetSettings(): void {
-		editorSettings.reset();
-		soundPreferences.reset();
-		editorSession.configurePeriodicAutosave();
-		timelineStore._setSnapEnabled(editorSettings.snapByDefault);
-		timelineStore._setMaxUndoHistory(editorSettings.maxUndoHistory);
+	function resetSection(id: keyof typeof SECTION_KEYS): void {
+		for (const key of SECTION_KEYS[id]) editorSettings.set(key, DEFAULT_EDITOR_SETTINGS[key]);
+		if (id === 'general') {
+			soundPreferences.reset();
+			editorSession.configurePeriodicAutosave();
+			timelineStore._setMaxUndoHistory(editorSettings.maxUndoHistory);
+		}
+		if (id === 'timeline') timelineStore._setSnapEnabled(editorSettings.snapByDefault);
 		feedback = { tone: 'success', text: m.video_editor_settings_reset_done() };
 	}
 
@@ -138,10 +185,6 @@
 	function setSoundTheme(theme: InterfaceSoundTheme): void {
 		soundPreferences.setTheme(theme);
 		previewEditorSound(theme);
-	}
-
-	function progressLabel(value: MaintenanceProgress): string {
-		return `${value.done}/${value.total}`;
 	}
 
 	function resultFeedback(result: MaintenanceBatchResult): void {
@@ -178,54 +221,81 @@
 		} catch (error) {
 			feedback = {
 				tone: 'error',
-				text: error instanceof Error ? error.message : String(error)
+				text: toUserMessage(error, m.video_editor_storage_action_failed())
 			};
 		} finally {
 			working = null;
 			progress = null;
-			proxyBytes = proxyCacheBytes();
+			storageRevision += 1;
 		}
 	}
 
 	function actionText(id: StorageAction, idle: string): string {
-		return working === id && progress ? progressLabel(progress) : idle;
+		return working === id && progress ? `${progress.done}/${progress.total}` : idle;
 	}
 </script>
 
+{#snippet sectionHeader(id: string, title: string, description?: string, reset?: () => void)}
+	<div class="flex items-center justify-between gap-3 pb-1">
+		<div class="min-w-0">
+			<h3 {id} class="text-sm font-medium">{title}</h3>
+			{#if description}
+				<p class="mt-0.5 text-xs text-[var(--video-editor-muted)]">{description}</p>
+			{/if}
+		</div>
+		{#if reset}
+			<Button class="shrink-0" type="button" variant="ghost" size="sm" onclick={reset}>
+				<ThemeIcon role="undo" class="size-3.5" />
+				{m.video_editor_settings_reset_section()}
+			</Button>
+		{/if}
+	</div>
+{/snippet}
+
+{#snippet rowText(title: string, description?: string, forId?: string)}
+	<div class="min-w-0 flex-1">
+		{#if forId}
+			<label for={forId} class="text-sm">{title}</label>
+		{:else}
+			<p class="text-sm">{title}</p>
+		{/if}
+		{#if description}
+			<p class="mt-0.5 text-xs text-[var(--video-editor-muted)]">{description}</p>
+		{/if}
+	</div>
+{/snippet}
+
+{#snippet spinner(id: StorageAction)}
+	{#if working === id}<ProtectedIcon
+			icon="loading"
+			class="size-3.5 animate-spin motion-reduce:animate-none"
+		/>{/if}
+{/snippet}
+
 <Dialog.Root bind:open>
 	<Dialog.Content
-		class="video-editor-theme flex max-h-[min(90vh,820px)] w-[calc(100%-1rem)] max-w-[920px] flex-col overflow-hidden border-border bg-popover p-0 text-popover-foreground shadow-2xl sm:max-w-[920px]"
+		class="video-editor-theme flex h-[min(640px,85vh)] w-[min(860px,94vw)] max-w-none flex-col gap-0 overflow-hidden border-border bg-popover p-0 text-popover-foreground shadow-2xl sm:max-w-none"
 	>
-		<Dialog.Header
-			class="flex-row items-start justify-between gap-3 border-b border-border px-5 py-4 pr-12"
-		>
-			<div>
-				<Dialog.Title class="text-base">{m.video_editor_settings_title()}</Dialog.Title>
-				<Dialog.Description class="mt-0.5 text-xs text-[var(--video-editor-muted)]">
-					{m.video_editor_settings_description()}
-				</Dialog.Description>
-			</div>
-			{#if section !== 'shortcuts'}
-				<Button class="shrink-0" type="button" variant="ghost" size="sm" onclick={resetSettings}>
-					<ThemeIcon role="undo" class="size-3.5" />
-					{m.video_editor_settings_reset()}
-				</Button>
-			{/if}
+		<Dialog.Header class="border-b border-border px-5 py-3 pe-14">
+			<Dialog.Title class="text-base">{m.video_editor_settings_title()}</Dialog.Title>
+			<Dialog.Description class="sr-only">
+				{m.video_editor_settings_description()}
+			</Dialog.Description>
 		</Dialog.Header>
 
 		<div class="flex min-h-0 flex-1 flex-col sm:flex-row">
 			<nav
-				class="flex shrink-0 gap-1 overflow-x-auto border-b border-border p-2 sm:w-40 sm:flex-col sm:border-r sm:border-b-0"
+				class="flex shrink-0 gap-1 overflow-x-auto border-b border-border p-2 sm:w-44 sm:flex-col sm:border-e sm:border-b-0"
 				aria-label={m.video_editor_settings_sections()}
 			>
 				{#each sections as item (item.id)}
 					<button
 						type="button"
-						class="flex min-h-8 shrink-0 items-center gap-2 rounded-md px-3 text-left text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-ring data-[active=true]:bg-selection data-[active=true]:text-selection-foreground [@media(pointer:coarse)]:min-h-11"
+						class="flex min-h-8 shrink-0 items-center gap-2 rounded-md px-3 text-start text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-ring data-[active=true]:bg-selection data-[active=true]:text-selection-foreground [@media(pointer:coarse)]:min-h-11"
 						data-active={section === item.id}
 						aria-current={section === item.id ? 'page' : undefined}
-						data-cuelume-toggle="tick"
-						onclick={() => (section = item.id)}
+						data-cuelume-toggle="select"
+						onclick={() => showSection(item.id)}
 					>
 						<ThemeIcon role={item.themeIcon} class="size-3.5" />
 						{item.label()}
@@ -233,139 +303,95 @@
 				{/each}
 			</nav>
 
-			<div class="min-h-0 flex-1 overflow-y-auto p-3">
+			<div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+				{#if feedback}
+					<p
+						class={[
+							'mb-3 text-xs',
+							feedback.tone === 'error' ? 'text-destructive' : 'text-[var(--video-editor-muted)]'
+						]}
+						role="status"
+					>
+						{feedback.text}
+					</p>
+				{/if}
+
 				{#if section === 'general'}
-					<section class="space-y-4" aria-labelledby="settings-general-title">
-						<div>
-							<h3 id="settings-general-title" class="text-sm font-medium">
-								{m.video_editor_settings_general()}
-							</h3>
-							<p class="mt-1 text-xs text-[var(--video-editor-muted)]">
-								{m.video_editor_settings_autosave_description()}
-							</p>
-						</div>
-						<div class="rounded-lg border border-border p-4">
-							<div class="flex flex-wrap items-center justify-between gap-4">
-								<div class="min-w-0 flex-1">
-									<label for="editor-language" class="text-sm font-medium">
-										{m.language_label()}
-									</label>
-									<p class="mt-0.5 text-xs text-[var(--video-editor-muted)]">
-										{m.video_editor_settings_language_description()}
-									</p>
-								</div>
-								<AppSelect
-									id="editor-language"
-									value={currentLocale}
-									ariaLabel={m.language_label()}
-									options={locales.map((locale) => ({
-										value: locale,
-										label: localeLabels[locale]
-									}))}
-									onValueChange={(value) => switchLocale(value as Locale)}
-									class="h-8 min-w-48 max-[640px]:h-11 max-[640px]:w-full"
-								/>
-							</div>
-						</div>
-						<div class="rounded-lg border border-border p-4">
-							<div class="flex items-center justify-between gap-4">
-								<div>
-									<p class="text-sm font-medium">
-										{m.video_editor_settings_periodic_autosave()}
-									</p>
-									<p class="mt-0.5 text-xs text-[var(--video-editor-muted)]">
-										{m.video_editor_settings_periodic_autosave_description()}
-									</p>
-								</div>
-								<button
-									type="button"
-									role="switch"
-									aria-checked={editorSettings.autoSaveIntervalMinutes > 0}
-									aria-label={m.video_editor_settings_periodic_autosave()}
-									class="relative h-5 w-9 shrink-0 rounded-full bg-field transition-colors data-[checked=true]:bg-primary"
-									data-checked={editorSettings.autoSaveIntervalMinutes > 0}
-									data-cuelume-toggle="toggle"
-									onclick={() => setPeriodicAutosave(editorSettings.autoSaveIntervalMinutes === 0)}
+					<section aria-labelledby="settings-general-title">
+						{@render sectionHeader(
+							'settings-general-title',
+							m.video_editor_settings_general(),
+							undefined,
+							() => resetSection('general')
+						)}
+						<div class="divide-y divide-border">
+							<div class="flex flex-wrap items-center justify-between gap-4 py-3">
+								{@render rowText(m.language_label())}
+								<a
+									class="text-xs text-[var(--video-editor-focus)] underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+									href={resolveAppPath('/settings?tab=profile')}
 								>
-									<span
-										class="absolute top-0.5 left-0.5 size-4 rounded-full bg-background transition-transform data-[checked=true]:translate-x-4"
-										data-checked={editorSettings.autoSaveIntervalMinutes > 0}
-									></span>
-								</button>
+									{m.video_editor_settings_language_link()}
+								</a>
 							</div>
-							{#if editorSettings.autoSaveIntervalMinutes > 0}
-								<div class="mt-4 border-t border-border pt-4">
-									<div class="flex items-center justify-between gap-3 text-xs">
-										<span>
-											{m.video_editor_settings_autosave_interval()}
-										</span>
-										<span class="text-[var(--video-editor-muted)] tabular-nums">
-											{m.video_editor_settings_autosave_interval_minutes({
-												count: editorSettings.autoSaveIntervalMinutes
-											})}
-										</span>
-									</div>
-									<Slider
-										class="mt-3"
-										min={AUTO_SAVE_INTERVAL_MINUTES[0]}
-										max={AUTO_SAVE_INTERVAL_MINUTES.at(-1)}
-										step={5}
-										value={editorSettings.autoSaveIntervalMinutes}
-										ariaLabel={m.video_editor_settings_autosave_interval()}
-										onValueChange={setPeriodicAutosaveInterval}
+							<div class="space-y-3 py-3">
+								<div class="flex items-center justify-between gap-4">
+									{@render rowText(m.video_editor_settings_periodic_autosave())}
+									<EditorSwitch
+										label={m.video_editor_settings_periodic_autosave()}
+										checked={editorSettings.autoSaveIntervalMinutes > 0}
+										onchange={setPeriodicAutosave}
 									/>
 								</div>
-							{/if}
-						</div>
-						<div class="rounded-lg border border-border p-4">
-							<div class="flex items-center justify-between gap-4">
-								<div>
-									<p class="text-sm font-medium">
-										{m.video_editor_settings_interface_sounds()}
-									</p>
-									<p class="mt-0.5 text-xs text-[var(--video-editor-muted)]">
-										{m.video_editor_settings_interface_sounds_description()}
-									</p>
-								</div>
-								<button
-									type="button"
-									role="switch"
-									aria-checked={soundPreferences.enabled}
-									aria-label={m.video_editor_settings_interface_sounds()}
-									class="relative h-6 w-11 shrink-0 rounded-full bg-field transition-colors focus-visible:outline-2 focus-visible:outline-ring data-[checked=true]:bg-primary"
-									data-checked={soundPreferences.enabled}
-									onclick={() => soundPreferences.setEnabled(!soundPreferences.enabled)}
-								>
-									<span
-										class="absolute top-1 left-1 size-4 rounded-full bg-background transition-transform data-[checked=true]:translate-x-5"
-										data-checked={soundPreferences.enabled}
-									></span>
-								</button>
-							</div>
-							{#if soundPreferences.enabled}
-								<div class="mt-4 space-y-4 border-t border-border pt-4">
+								{#if editorSettings.autoSaveIntervalMinutes > 0}
 									<div>
 										<div class="flex items-center justify-between gap-3 text-xs">
-											<span>{m.video_editor_settings_sound_volume()}</span>
+											<span>{m.video_editor_settings_autosave_interval()}</span>
 											<span class="text-[var(--video-editor-muted)] tabular-nums">
-												{Math.round(soundPreferences.volume * 100)}%
+												{m.video_editor_settings_autosave_interval_minutes({
+													count: editorSettings.autoSaveIntervalMinutes
+												})}
 											</span>
 										</div>
 										<Slider
 											class="mt-3"
-											min={0}
-											max={1}
-											step={0.05}
-											value={soundPreferences.volume}
-											ariaLabel={m.video_editor_settings_sound_volume()}
-											onValueChange={(value) => soundPreferences.setVolume(value)}
-											onValueCommit={() => previewEditorSound(soundPreferences.theme)}
+											min={AUTO_SAVE_INTERVAL_MINUTES[0]}
+											max={AUTO_SAVE_INTERVAL_MINUTES.at(-1)}
+											step={5}
+											value={editorSettings.autoSaveIntervalMinutes}
+											ariaLabel={m.video_editor_settings_autosave_interval()}
+											onValueChange={setPeriodicAutosaveInterval}
 										/>
 									</div>
-									<div class="flex flex-wrap items-end justify-between gap-3">
-										<div class="min-w-40 flex-1 text-xs text-[var(--video-editor-muted)]">
-											<label for="editor-sound-theme">{m.video_editor_settings_sound_theme()}</label
-											>
+								{/if}
+							</div>
+							<div class="space-y-3 py-3">
+								<div class="flex items-center justify-between gap-4">
+									{@render rowText(m.video_editor_settings_interface_sounds())}
+									<EditorSwitch
+										label={m.video_editor_settings_interface_sounds()}
+										checked={soundPreferences.enabled}
+										onchange={(enabled) => soundPreferences.setEnabled(enabled)}
+									/>
+								</div>
+								{#if soundPreferences.enabled}
+									<SliderRow
+										label={m.video_editor_settings_sound_volume()}
+										value={soundPreferences.volume}
+										min={0}
+										max={1}
+										step={0.05}
+										precision={0}
+										displayScale={100}
+										suffix="%"
+										onValueChange={(value) => soundPreferences.setVolume(value)}
+										onValueCommit={() => previewEditorSound(soundPreferences.theme)}
+									/>
+									<div class="flex flex-wrap items-center justify-between gap-3">
+										<label for="editor-sound-theme" class="text-xs">
+											{m.video_editor_settings_sound_theme()}
+										</label>
+										<div class="flex items-center gap-2">
 											<AppSelect
 												id="editor-sound-theme"
 												value={soundPreferences.theme}
@@ -375,39 +401,29 @@
 													label: soundThemeLabel(theme)
 												}))}
 												onValueChange={(value) => setSoundTheme(value as InterfaceSoundTheme)}
-												class="mt-1 h-8 w-full"
+												class="h-8 w-40"
 											/>
+											<Button
+												type="button"
+												variant="outline"
+												size="sm"
+												onclick={() => previewEditorSound(soundPreferences.theme)}
+											>
+												{m.video_editor_settings_sound_preview()}
+											</Button>
 										</div>
-										<Button
-											type="button"
-											variant="outline"
-											size="sm"
-											data-cuelume-toggle={undefined}
-											onclick={() => previewEditorSound(soundPreferences.theme)}
-										>
-											{m.video_editor_settings_sound_preview()}
-										</Button>
 									</div>
-								</div>
-							{/if}
-						</div>
-						<div class="rounded-lg border border-border p-4">
-							<div class="flex items-center justify-between gap-4">
-								<div>
-									<label for="undo-depth" class="text-sm font-medium">
-										{m.video_editor_settings_undo_depth()}
-									</label>
-									<p class="mt-0.5 text-xs text-[var(--video-editor-muted)]">
-										{m.video_editor_settings_undo_depth_description()}
-									</p>
-								</div>
+								{/if}
+							</div>
+							<div class="flex items-center justify-between gap-4 py-3">
+								{@render rowText(m.video_editor_settings_undo_depth(), undefined, 'undo-depth')}
 								<Input
 									id="undo-depth"
 									type="number"
 									min="10"
 									max="200"
 									step="10"
-									class="h-8 w-20 shrink-0 text-right text-xs"
+									class="h-8 w-20 shrink-0 text-end text-xs"
 									value={editorSettings.maxUndoHistory}
 									onchange={(event) => setUndoDepth(event.currentTarget.valueAsNumber)}
 								/>
@@ -415,53 +431,41 @@
 						</div>
 					</section>
 				{:else if section === 'timeline'}
-					<section class="space-y-3" aria-labelledby="settings-timeline-title">
-						<h3 id="settings-timeline-title" class="text-sm font-medium">
-							{m.video_editor_settings_timeline()}
-						</h3>
-						{#each [{ key: 'snapByDefault' as const, label: m.video_editor_settings_snap_default(), description: m.video_editor_settings_snap_default_description(), value: editorSettings.snapByDefault }, { key: 'canvasSnapEnabled' as const, label: m.video_editor_settings_canvas_snap(), description: m.video_editor_settings_canvas_snap_description(), value: editorSettings.canvasSnapEnabled }, { key: 'showWaveforms' as const, label: m.video_editor_settings_show_waveforms(), description: m.video_editor_settings_show_waveforms_description(), value: editorSettings.showWaveforms }, { key: 'showFilmstrips' as const, label: m.video_editor_settings_show_filmstrips(), description: m.video_editor_settings_show_filmstrips_description(), value: editorSettings.showFilmstrips }, { key: 'extractFilmstrips' as const, label: m.video_editor_settings_extract_filmstrips(), description: m.video_editor_settings_extract_filmstrips_description(), value: editorSettings.extractFilmstrips }] as setting (setting.key)}
-							<div
-								class="flex items-center justify-between gap-4 rounded-lg border border-border px-4 py-3"
-							>
-								<div>
-									<p class="text-sm font-medium">{setting.label}</p>
-									<p class="mt-0.5 text-xs text-[var(--video-editor-muted)]">
-										{setting.description}
-									</p>
+					<section aria-labelledby="settings-timeline-title">
+						{@render sectionHeader(
+							'settings-timeline-title',
+							m.video_editor_settings_timeline(),
+							undefined,
+							() => resetSection('timeline')
+						)}
+						<div class="divide-y divide-border">
+							{#each timelineToggles as setting (setting.key)}
+								<div class="flex items-center justify-between gap-4 py-3">
+									{@render rowText(setting.label)}
+									<EditorSwitch
+										label={setting.label}
+										checked={editorSettings[setting.key]}
+										onchange={(value) => setBoolean(setting.key, value)}
+									/>
 								</div>
-								<button
-									type="button"
-									role="switch"
-									aria-checked={setting.value}
-									aria-label={setting.label}
-									class="relative h-6 w-11 shrink-0 rounded-full bg-field transition-colors focus-visible:outline-2 focus-visible:outline-ring data-[checked=true]:bg-primary"
-									data-checked={setting.value}
-									data-cuelume-toggle="toggle"
-									onclick={() => setBoolean(setting.key, !setting.value)}
-								>
-									<span
-										class="absolute top-1 left-1 size-4 rounded-full bg-background shadow transition-transform data-[checked=true]:translate-x-5"
-										data-checked={setting.value}
-									></span>
-								</button>
-							</div>
-						{/each}
-					</section>
-				{:else if section === 'shortcuts'}
-					<KeyboardShortcutEditor />
-				{:else if section === 'ai'}
-					<section class="space-y-4" aria-labelledby="settings-ai-title">
-						<div>
-							<h3 id="settings-ai-title" class="text-sm font-medium">
-								{m.video_editor_settings_ai()}
-							</h3>
-							<p class="mt-1 text-xs text-[var(--video-editor-muted)]">
-								{m.video_editor_settings_ai_description()}
-							</p>
+							{/each}
 						</div>
-						<div class="grid gap-3 sm:grid-cols-2">
-							<div class="text-xs text-[var(--video-editor-muted)] sm:col-span-2">
-								<label for="editor-transcription-model">{m.video_editor_transcribe_model()}</label>
+					</section>
+				{:else if section === 'ai'}
+					<section aria-labelledby="settings-ai-title">
+						{@render sectionHeader(
+							'settings-ai-title',
+							m.video_editor_settings_ai(),
+							undefined,
+							() => resetSection('ai')
+						)}
+						<div class="divide-y divide-border">
+							<div class="flex flex-wrap items-center justify-between gap-3 py-3">
+								{@render rowText(
+									m.video_editor_transcribe_model(),
+									undefined,
+									'editor-transcription-model'
+								)}
 								<AppSelect
 									id="editor-transcription-model"
 									value={editorSettings.defaultTranscriptionModel}
@@ -472,13 +476,15 @@
 									}))}
 									onValueChange={(value) =>
 										editorSettings.set('defaultTranscriptionModel', value as TranscriptionModel)}
-									class="mt-1 h-8 w-full"
+									class="h-8 w-64 max-w-full"
 								/>
 							</div>
-							<div class="text-xs text-[var(--video-editor-muted)]">
-								<label for="editor-transcription-language"
-									>{m.video_editor_transcribe_language()}</label
-								>
+							<div class="flex flex-wrap items-center justify-between gap-3 py-3">
+								{@render rowText(
+									m.video_editor_transcribe_language(),
+									undefined,
+									'editor-transcription-language'
+								)}
 								<AppSelect
 									id="editor-transcription-language"
 									value={editorSettings.defaultTranscriptionLanguage}
@@ -489,13 +495,15 @@
 									}))}
 									onValueChange={(value) =>
 										editorSettings.set('defaultTranscriptionLanguage', value)}
-									class="mt-1 h-8 w-full"
+									class="h-8 w-64 max-w-full"
 								/>
 							</div>
-							<div class="text-xs text-[var(--video-editor-muted)]">
-								<label for="editor-transcription-quality"
-									>{m.video_editor_transcribe_quality()}</label
-								>
+							<div class="flex flex-wrap items-center justify-between gap-3 py-3">
+								{@render rowText(
+									m.video_editor_transcribe_quality(),
+									undefined,
+									'editor-transcription-quality'
+								)}
 								<AppSelect
 									id="editor-transcription-quality"
 									value={editorSettings.defaultTranscriptionQuantization}
@@ -510,143 +518,102 @@
 											'defaultTranscriptionQuantization',
 											value as TranscriptionQuantization
 										)}
-									class="mt-1 h-8 w-full"
+									class="h-8 w-64 max-w-full"
 								/>
 							</div>
-							<div class="text-xs text-[var(--video-editor-muted)] sm:col-span-2">
-								<label for="editor-caption-search-mode"
-									>{m.video_editor_settings_caption_search_mode()}</label
-								>
+							<div class="flex flex-wrap items-center justify-between gap-3 py-3">
+								{@render rowText(
+									m.video_editor_settings_caption_search_mode(),
+									undefined,
+									'editor-caption-search-mode'
+								)}
 								<AppSelect
 									id="editor-caption-search-mode"
 									value={editorSettings.captionSearchMode}
 									ariaLabel={m.video_editor_settings_caption_search_mode()}
 									options={[
-										{
-											value: 'keyword',
-											label: m.video_editor_scene_search_mode_keyword()
-										},
-										{
-											value: 'semantic',
-											label: m.video_editor_scene_search_mode_semantic()
-										}
+										{ value: 'keyword', label: m.video_editor_scene_search_mode_keyword() },
+										{ value: 'semantic', label: m.video_editor_scene_search_mode_semantic() }
 									]}
 									onValueChange={(value) =>
 										editorSettings.set('captionSearchMode', value as 'keyword' | 'semantic')}
-									class="mt-1 h-8 w-full"
+									class="h-8 w-64 max-w-full"
 								/>
-								<p class="mt-1 text-[11px] leading-snug">
-									{m.video_editor_settings_caption_search_mode_description()}
-								</p>
 							</div>
-						</div>
-						<div class="rounded-lg border border-border p-4">
-							<label for="editor-default-caption-style" class="text-sm font-medium">
-								{m.video_editor_settings_default_caption_style()}
-							</label>
-							<p class="mt-0.5 text-xs text-[var(--video-editor-muted)]">
-								{m.video_editor_settings_default_caption_style_description()}
-							</p>
-							<AppSelect
-								id="editor-default-caption-style"
-								value={editorSettings.defaultCaptionStylePresetId}
-								ariaLabel={m.video_editor_settings_default_caption_style()}
-								options={CAPTION_STYLE_PRESETS.map((preset) => ({
-									value: preset.id,
-									label: captionStylePresetLabel(preset.id)
-								}))}
-								onValueChange={(value) =>
-									editorSettings.set('defaultCaptionStylePresetId', value as CaptionStylePresetId)}
-								class="mt-3 h-9 w-full"
-							/>
+							<div class="flex flex-wrap items-center justify-between gap-3 py-3">
+								{@render rowText(
+									m.video_editor_settings_default_caption_style(),
+									undefined,
+									'editor-default-caption-style'
+								)}
+								<AppSelect
+									id="editor-default-caption-style"
+									value={editorSettings.defaultCaptionStylePresetId}
+									ariaLabel={m.video_editor_settings_default_caption_style()}
+									options={CAPTION_STYLE_PRESETS.map((preset) => ({
+										value: preset.id,
+										label: captionStylePresetLabel(preset.id)
+									}))}
+									onValueChange={(value) =>
+										editorSettings.set(
+											'defaultCaptionStylePresetId',
+											value as CaptionStylePresetId
+										)}
+									class="h-8 w-64 max-w-full"
+								/>
+							</div>
 						</div>
 					</section>
-				{:else}
-					<section class="space-y-3" aria-labelledby="settings-storage-title">
-						<div>
-							<h3 id="settings-storage-title" class="text-sm font-medium">
-								{m.video_editor_settings_storage()}
-							</h3>
-							<p class="mt-1 text-xs text-[var(--video-editor-muted)]">
-								{m.video_editor_settings_storage_description()}
-							</p>
-						</div>
-
-						{#if feedback}
-							<p
-								class={`rounded-md border px-3 py-2 text-xs ${
-									feedback.tone === 'error'
-										? 'border-destructive/30 bg-destructive/10 text-destructive'
-										: 'border-success/25 bg-success/10 text-success'
-								}`}
-								role="status"
-							>
-								{feedback.text}
-							</p>
-						{/if}
-
-						<div class="divide-y divide-border rounded-lg border border-border">
-							<div
-								class="flex flex-col items-stretch gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
-							>
-								<div class="min-w-0">
-									<p class="text-sm font-medium">{m.video_editor_settings_generate_proxies()}</p>
-									<p class="mt-0.5 text-xs text-[var(--video-editor-muted)]">
-										{m.video_editor_settings_generate_proxies_description({
+				{:else if section === 'storage'}
+					<section aria-labelledby="settings-storage-title">
+						{@render sectionHeader('settings-storage-title', m.video_editor_settings_storage())}
+						<div class="divide-y divide-border">
+							{#if missingProxyCount > 0}
+								<div class="flex flex-wrap items-center justify-between gap-3 py-3">
+									{@render rowText(
+										m.video_editor_settings_generate_proxies(),
+										m.video_editor_settings_generate_proxies_description({
 											count: missingProxyCount
-										})}
-									</p>
-								</div>
-								<Button
-									class="w-full shrink-0 sm:w-auto"
-									type="button"
-									variant="outline"
-									size="sm"
-									disabled={working !== null || missingProxyCount === 0}
-									onclick={() =>
-										void runStorageAction('generate-proxies', (onProgress) =>
-											generateRecommendedProxies(media, onProgress)
-										)}
-								>
-									{#if working === 'generate-proxies'}<ProtectedIcon
-											icon="loading"
-											class="size-3.5 animate-spin motion-reduce:animate-none"
-										/>{/if}
-									{actionText('generate-proxies', m.video_editor_settings_generate())}
-								</Button>
-							</div>
-
-							<div class="p-4">
-								<div
-									class="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
-								>
-									<div class="min-w-0">
-										<p class="text-sm font-medium">{m.video_editor_settings_clear_cache()}</p>
-										<p class="mt-0.5 text-xs text-[var(--video-editor-muted)]">
-											{m.video_editor_settings_clear_cache_description({ count: media.length })}
-										</p>
-									</div>
+										})
+									)}
 									<Button
-										class="w-full shrink-0 sm:w-auto"
 										type="button"
 										variant="outline"
 										size="sm"
-										disabled={working !== null || media.length === 0}
-										onclick={() => (confirmCacheClear = true)}
+										disabled={working !== null}
+										onclick={() =>
+											void runStorageAction('generate-proxies', (onProgress) =>
+												generateRecommendedProxies(media, onProgress)
+											)}
 									>
-										{#if working === 'cache'}<ProtectedIcon
-												icon="loading"
-												class="size-3.5 animate-spin motion-reduce:animate-none"
-											/>{/if}
-										{actionText('cache', m.video_editor_settings_clear())}
+										{@render spinner('generate-proxies')}
+										{actionText('generate-proxies', m.video_editor_settings_generate())}
 									</Button>
 								</div>
-								{#if confirmCacheClear}
-									<div class="mt-3 rounded-md border border-warning/25 bg-warning/8 p-3">
-										<p class="text-xs text-warning-foreground">
-											{m.video_editor_settings_clear_cache_confirm()}
-										</p>
-										<div class="mt-2 flex justify-end gap-2">
+							{/if}
+							{#if media.length > 0}
+								<div class="py-3">
+									<div class="flex flex-wrap items-center justify-between gap-3">
+										{@render rowText(
+											m.video_editor_settings_clear_cache(),
+											m.video_editor_settings_clear_cache_description({ count: media.length })
+										)}
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											disabled={working !== null}
+											onclick={() => (confirmCacheClear = true)}
+										>
+											{@render spinner('cache')}
+											{actionText('cache', m.video_editor_settings_clear())}
+										</Button>
+									</div>
+									{#if confirmCacheClear}
+										<div class="mt-2 flex flex-wrap items-center justify-end gap-2">
+											<p class="me-auto text-xs text-warning-foreground">
+												{m.video_editor_settings_clear_cache_confirm()}
+											</p>
 											<Button
 												type="button"
 												variant="ghost"
@@ -668,83 +635,56 @@
 												{m.video_editor_settings_clear_derived_data()}
 											</Button>
 										</div>
+									{/if}
+								</div>
+								<div class="flex flex-wrap items-center justify-between gap-3 py-3">
+									{@render rowText(m.video_editor_settings_regenerate_thumbnails())}
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										disabled={working !== null}
+										onclick={() =>
+											void runStorageAction('thumbnails', (onProgress) =>
+												regenerateProjectThumbnails(media, onProgress)
+											)}
+									>
+										{@render spinner('thumbnails')}
+										{actionText('thumbnails', m.video_editor_settings_regenerate())}
+									</Button>
+								</div>
+							{/if}
+							{#if proxyCount > 0}
+								<div class="flex flex-wrap items-center justify-between gap-3 py-3">
+									<div class="min-w-0 flex-1">
+										<p class="text-sm">{m.video_editor_settings_delete_proxies()}</p>
+										<p class="mt-0.5 text-xs text-[var(--video-editor-muted)]">
+											{m.video_editor_settings_delete_proxies_description({ count: proxyCount })}
+											{m.video_editor_settings_proxy_cache_size({ size: formatBytes(proxyBytes) })}
+										</p>
 									</div>
-								{/if}
-							</div>
-
-							<div
-								class="flex flex-col items-stretch gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
-							>
-								<div class="min-w-0">
-									<p class="text-sm font-medium">
-										{m.video_editor_settings_regenerate_thumbnails()}
-									</p>
-									<p class="mt-0.5 text-xs text-[var(--video-editor-muted)]">
-										{m.video_editor_settings_regenerate_thumbnails_description()}
-									</p>
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										disabled={working !== null}
+										onclick={() =>
+											void runStorageAction('delete-proxies', (onProgress) =>
+												deleteProjectProxies(media, onProgress)
+											)}
+									>
+										{@render spinner('delete-proxies')}
+										{actionText('delete-proxies', m.common_delete())}
+									</Button>
 								</div>
-								<Button
-									class="w-full shrink-0 sm:w-auto"
-									type="button"
-									variant="outline"
-									size="sm"
-									disabled={working !== null || media.length === 0}
-									onclick={() =>
-										void runStorageAction('thumbnails', (onProgress) =>
-											regenerateProjectThumbnails(media, onProgress)
-										)}
-								>
-									{#if working === 'thumbnails'}<ProtectedIcon
-											icon="loading"
-											class="size-3.5 animate-spin motion-reduce:animate-none"
-										/>{/if}
-									{actionText('thumbnails', m.video_editor_settings_regenerate())}
-								</Button>
-							</div>
-
-							<div
-								class="flex flex-col items-stretch gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
-							>
-								<div class="min-w-0">
-									<p class="text-sm font-medium">{m.video_editor_settings_delete_proxies()}</p>
-									<p class="mt-0.5 text-xs text-[var(--video-editor-muted)]">
-										{m.video_editor_settings_delete_proxies_description({ count: proxyCount })}
-									</p>
-									<p class="mt-0.5 text-xs text-[var(--video-editor-muted)] tabular-nums">
-										{m.video_editor_settings_proxy_cache_size({ size: formatBytes(proxyBytes) })}
-									</p>
-								</div>
-								<Button
-									class="w-full shrink-0 sm:w-auto"
-									type="button"
-									variant="outline"
-									size="sm"
-									disabled={working !== null || proxyCount === 0}
-									onclick={() =>
-										void runStorageAction('delete-proxies', (onProgress) =>
-											deleteProjectProxies(media, onProgress)
-										)}
-								>
-									{#if working === 'delete-proxies'}<ProtectedIcon
-											icon="loading"
-											class="size-3.5 animate-spin motion-reduce:animate-none"
-										/>{/if}
-									{actionText('delete-proxies', m.common_delete())}
-								</Button>
-							</div>
+							{/if}
 						</div>
-
-						<div class="rounded-lg border border-border p-4">
-							<div class="mb-2 flex items-center gap-2">
-								<ThemeIcon role="sparkles" class="size-3.5 text-[var(--video-editor-focus)]" />
-								<div>
-									<p class="text-sm font-medium">{m.video_editor_settings_local_models()}</p>
-									<p class="text-xs text-[var(--video-editor-muted)]">
-										{m.video_editor_settings_local_models_description()}
-									</p>
-								</div>
-							</div>
-							<LocalModelCacheControl />
+					</section>
+				{:else if section === 'models'}
+					<section aria-labelledby="settings-models-title">
+						{@render sectionHeader('settings-models-title', m.video_editor_settings_models())}
+						<div class="mt-2">
+							<LocalModelsList />
 						</div>
 					</section>
 				{/if}
@@ -753,14 +693,13 @@
 
 		<Dialog.Footer class="border-t border-border px-5 py-3">
 			{#if working}<span
-					class="mr-auto flex items-center gap-2 text-xs text-[var(--video-editor-muted)]"
+					class="me-auto flex items-center gap-2 text-xs text-[var(--video-editor-muted)]"
 					><ProtectedIcon
 						icon="loading"
 						class="size-3.5 animate-spin motion-reduce:animate-none"
 					/>{m.video_editor_settings_working()}</span
 				>{/if}
 			<Button type="button" onclick={() => (open = false)}>
-				{#if feedback?.tone === 'success'}<ProtectedIcon icon="success" class="size-3.5" />{/if}
 				{m.common_done()}
 			</Button>
 		</Dialog.Footer>

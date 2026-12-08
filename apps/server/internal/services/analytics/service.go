@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -15,12 +16,15 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/openpost/backend/internal/capabilities"
+	"github.com/openpost/backend/internal/database"
 	"github.com/openpost/backend/internal/jobregistry"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/platform"
+	"github.com/openpost/backend/internal/services/dataretention"
 	"github.com/openpost/backend/internal/services/organizationguard"
 	"github.com/openpost/backend/internal/services/providerreadiness"
 	"github.com/openpost/backend/internal/services/providerwrite"
+	"github.com/openpost/backend/internal/services/usage"
 	"github.com/uptrace/bun"
 )
 
@@ -53,6 +57,7 @@ type Service struct {
 	now              func() time.Time
 	featureGate      FeatureGate
 	readiness        *providerreadiness.Service
+	usage            *usage.Service
 	cursorSigningKey []byte
 }
 
@@ -71,6 +76,8 @@ func NewService(db *bun.DB, tokenSource TokenSource) *Service {
 		cursorSigningKey: cursorSigningKey,
 	}
 }
+
+func (s *Service) SetUsage(service *usage.Service) { s.usage = service }
 
 func (s *Service) SetCursorSigningKey(secret string) {
 	if s == nil || strings.TrimSpace(secret) == "" {
@@ -169,6 +176,12 @@ func (s *Service) RefreshWorkspace(ctx context.Context, workspaceID string) (int
 }
 
 func (s *Service) handleSweep(ctx context.Context) error {
+	if err := s.ScheduleSweep(ctx, s.now().Add(sweepInterval)); err != nil {
+		return err
+	}
+	if err := dataretention.PurgeYouTube(ctx, s.db, s.now(), "", ""); err != nil {
+		return err
+	}
 	var workspaces []string
 	if err := s.db.NewSelect().
 		Model((*models.SocialAccount)(nil)).
@@ -182,9 +195,6 @@ func (s *Service) handleSweep(ctx context.Context) error {
 		if _, err := s.enqueueWorkspace(ctx, workspaceID, false); err != nil {
 			sweepErr = errors.Join(sweepErr, err)
 		}
-	}
-	if err := s.ScheduleSweep(ctx, s.now().Add(sweepInterval)); err != nil {
-		sweepErr = errors.Join(sweepErr, err)
 	}
 	return sweepErr
 }
@@ -272,18 +282,19 @@ func (s *Service) enqueueAccountJob(ctx context.Context, account models.SocialAc
 }
 
 func (s *Service) listAnalyticsRenditions(ctx context.Context, workspaceID string, force bool, now time.Time) ([]models.Rendition, error) {
-	cutoff := now.Add(-7 * 24 * time.Hour)
-	if force {
-		cutoff = now.Add(-90 * 24 * time.Hour)
-	}
 	var renditions []models.Rendition
-	if err := s.db.NewSelect().
-		Model(&renditions).
+	query := s.db.NewSelect().Model(&renditions).
 		Join("JOIN publications AS publication ON publication.id = rendition.publication_id").
 		Where("publication.workspace_id = ?", workspaceID).
-		Where("COALESCE(publication.actual_run_at, publication.updated_at) >= ?", cutoff).
-		Where("rendition.status = ?", models.RenditionStatusPublished).
-		Scan(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		Where("publication.status = ?", models.PublicationStatusPublished).
+		Where("rendition.status = ?", models.RenditionStatusPublished)
+	// Background collection keeps its existing bounded cadence. An explicit
+	// Workspace refresh can collect older published content through the same
+	// permission, provider-readiness, deduplication, and rate-limit gates.
+	if !force {
+		query = query.Where("COALESCE(publication.actual_run_at, publication.updated_at) >= ?", now.Add(-7*24*time.Hour))
+	}
+	if err := query.Scan(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("list analytics renditions: %w", err)
 	}
 	return renditions, nil
@@ -356,7 +367,7 @@ func (s *Service) enqueueRenditionJob(
 		if err != nil {
 			return false, err
 		}
-		if contentCadence(now.Sub(publishedAt)) == 0 {
+		if providerContentCadence(rendition.Platform, now.Sub(publishedAt)) == 0 {
 			return false, nil
 		}
 	}
@@ -383,6 +394,15 @@ func (s *Service) syncAccount(ctx context.Context, accountID string) error {
 	if !s.isProviderOperationEnabled(ctx, account) {
 		return s.recordUnavailable(ctx, subjectAccount, account.ID, account, platform.AnalyticsStatusPermissionRequired, "provider_readiness_blocked", "Provider analytics readiness is disabled.")
 	}
+	if account.Platform == "x" {
+		due, dueErr := s.subjectDue(ctx, subjectAccount, account.ID, s.now())
+		if dueErr != nil {
+			return dueErr
+		}
+		if !due {
+			return nil
+		}
+	}
 	adapter := s.analyticsAdapter(account)
 	if adapter == nil {
 		return s.recordUnavailable(ctx, subjectAccount, account.ID, account, platform.AnalyticsStatusUnsupported, "analytics_not_supported", "")
@@ -406,7 +426,12 @@ func (s *Service) syncAccount(ctx context.Context, accountID string) error {
 		ReportingPeriodStart: now.AddDate(0, 0, -30),
 		ReportingPeriodEnd:   now,
 	}
+	settle, costErr := s.reserveAnalyticsReadCost(ctx, account, usage.XOperationUserRead, 1)
+	if costErr != nil {
+		return s.recordFailure(ctx, subjectAccount, account.ID, account, adapter, costErr)
+	}
 	values, metadata, err := fetchAccountMeasurements(ctx, adapter, token, request, account.Platform)
+	settle(err)
 	if err != nil {
 		return s.recordFailure(ctx, subjectAccount, account.ID, account, adapter, err)
 	}
@@ -434,6 +459,15 @@ func (s *Service) syncRendition(ctx context.Context, renditionID string) error {
 	}
 	if !s.isProviderOperationEnabled(ctx, account) {
 		return s.recordUnavailable(ctx, subjectRendition, rendition.ID, account, platform.AnalyticsStatusPermissionRequired, "provider_readiness_blocked", "Provider analytics readiness is disabled.")
+	}
+	if account.Platform == "x" {
+		due, dueErr := s.subjectDue(ctx, subjectRendition, rendition.ID, s.now())
+		if dueErr != nil {
+			return dueErr
+		}
+		if !due {
+			return nil
+		}
 	}
 	adapter := s.analyticsAdapter(account)
 	if adapter == nil {
@@ -483,11 +517,16 @@ func (s *Service) syncRendition(ctx context.Context, renditionID string) error {
 		GrantedScopes:        strings.Fields(account.GrantedScopes),
 		OwnReplyCount:        max(0, len(externalIDs)-1),
 	}
+	settle, costErr := s.reserveAnalyticsReadCost(ctx, account, usage.XOperationPostRead, int64(len(externalIDs)))
+	if costErr != nil {
+		return s.recordFailure(ctx, subjectRendition, rendition.ID, account, adapter, costErr)
+	}
 	values, metadata, err := fetchContentMeasurements(ctx, adapter, token, request, account.Platform)
+	settle(err)
 	if err != nil {
 		return s.recordFailure(ctx, subjectRendition, rendition.ID, account, adapter, err)
 	}
-	return s.recordSuccess(ctx, subjectRendition, rendition.ID, account, rendition.PublicationID, rendition.ID, values, metadata, contentCadence(s.now().Sub(publishedAt)))
+	return s.recordSuccess(ctx, subjectRendition, rendition.ID, account, rendition.PublicationID, rendition.ID, values, metadata, providerContentCadence(account.Platform, s.now().Sub(publishedAt)))
 }
 
 func (s *Service) resolveAndStoreContentURL(
@@ -506,6 +545,7 @@ func (s *Service) resolveAndStoreContentURL(
 		account.AccountUsername,
 		account.InstanceURL,
 		rendition.ExternalID,
+		rendition.OutputProfile,
 	)
 	if resolved == "" {
 		resolver, ok := adapter.(platform.ContentURLResolver)
@@ -560,7 +600,7 @@ func (s *Service) recordSuccess(
 	if err != nil {
 		return fmt.Errorf("load analytics sync state: %w", err)
 	}
-	unchanged := state != nil && state.MetricsJSON == string(metricsJSON) && state.MetricMetadataJSON == metadataJSON
+	unchanged := state != nil && database.SameJSON(state.MetricsJSON, string(metricsJSON)) && database.SameJSON(state.MetricMetadataJSON, metadataJSON)
 	streak := 0
 	if unchanged {
 		streak = state.UnchangedStreak + 1
@@ -671,6 +711,10 @@ func (s *Service) recordUnavailable(ctx context.Context, subjectType, subjectID 
 
 func (s *Service) recordFailure(ctx context.Context, subjectType, subjectID string, account models.SocialAccount, adapter platform.AnalyticsAdapter, cause error) error {
 	status, code, retryAfter := classifyAnalyticsError(cause)
+	if status == platform.AnalyticsStatusFailed {
+		// Provider errors carry status, code and trace only, never response bodies or tokens.
+		log.Printf("analytics %s sync for %s account %s failed: %v", subjectType, account.Platform, account.ID, cause)
+	}
 	now := s.now()
 	next := now.Add(time.Hour)
 	switch status {
@@ -777,23 +821,15 @@ func (s *Service) loadState(ctx context.Context, subjectType, subjectID string) 
 }
 
 func (s *Service) enqueue(ctx context.Context, workspaceID, jobType, payload string, runAt time.Time) (bool, error) {
-	job, err := jobregistry.NewJob(jobType, payload, runAt)
-	if err != nil {
-		return false, err
-	}
 	var inserted bool
-	err = s.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
+	err := s.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
 		if workspaceID != "" {
 			if err := organizationguard.LockWorkspace(txCtx, tx, workspaceID); err != nil {
 				return err
 			}
 		}
-		result, err := tx.NewInsert().Model(job).On("CONFLICT DO NOTHING").Exec(txCtx)
-		if err != nil {
-			return err
-		}
-		rows, err := result.RowsAffected()
-		inserted = rows > 0
+		var err error
+		_, inserted, err = jobregistry.Enqueue(txCtx, tx, jobregistry.Spec{Type: jobType, Payload: payload, RunAt: runAt, Coalesce: true})
 		return err
 	})
 	if err != nil {
@@ -985,9 +1021,9 @@ func (s *Service) renditionPublishedAt(ctx context.Context, publicationID string
 		return time.Time{}, fmt.Errorf("load analytics publication time: %w", err)
 	}
 	if !publication.ActualRunAt.IsZero() {
-		return publication.ActualRunAt.UTC(), nil
+		return publication.ActualRunAt, nil
 	}
-	return publication.UpdatedAt.UTC(), nil
+	return publication.UpdatedAt, nil
 }
 
 func stateID(subjectType, subjectID string) string {
@@ -1026,7 +1062,12 @@ func classifyAnalyticsError(err error) (platform.AnalyticsStatus, string, time.D
 		case http.StatusTooManyRequests:
 			return platform.AnalyticsStatusRateLimited, httpErr.Code, httpErr.RetryAfter
 		}
-		return platform.AnalyticsStatusFailed, httpErr.Code, httpErr.RetryAfter
+		code := httpErr.Code
+		if code == "" {
+			// Keep failures diagnosable when the provider names no error code.
+			code = fmt.Sprintf("http_%d", httpErr.StatusCode)
+		}
+		return platform.AnalyticsStatusFailed, code, httpErr.RetryAfter
 	}
 	return platform.AnalyticsStatusFailed, "provider_request_failed", 0
 }
@@ -1069,4 +1110,12 @@ func analyticsAdapterUsesProviderToken(adapter platform.AnalyticsAdapter) bool {
 
 func missingScopeMessage(scopes []string) string {
 	return "Reconnect this account to grant: " + strings.Join(scopes, ", ") + "."
+}
+
+func providerContentCadence(provider string, age time.Duration) time.Duration {
+	cadence := contentCadence(age)
+	if provider == "x" && cadence > 0 {
+		return accountCadence
+	}
+	return cadence
 }

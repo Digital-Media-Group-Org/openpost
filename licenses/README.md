@@ -6,6 +6,8 @@ OpenPost dependency licenses remain available through their upstream packages an
 - IMG.LY Background Removal 1.7.0
 - ONNX Runtime Web 1.21.0
 - fflate 0.8.2
+- gifenc 1.0.3, MIT. See `GIFENC.txt`.
+- gifuct-js 2.1.2, MIT. See `GIFUCT-JS.txt`.
 
 The bundled background-removal runtime, quantized model, content-addressed resource filenames, source reference, and full notices are in `apps/web/static/image-editor-models/`. Redistributors must keep those notices with the corresponding assets.
 
@@ -23,7 +25,6 @@ OpenPost Video Editor includes adapted source from:
 - SoundTouch JS v0.2.3, Copyright Olli Parviainen, Ryan Berdeen, Jakub Fiala, and Steve 'Cutter' Blades, under LGPL-2.1-or-later. OpenPost keeps the adapted TypeScript source separate at `apps/web/src/lib/video-editor/audio/time-stretch.ts`; see `licenses/SOUNDTOUCH-LGPL-2.1.txt`.
 - Paper Shaders, Copyright Lost Coast Labs, Inc., under the Apache License 2.0. See `licenses/PAPER_SHADERS.txt` and `licenses/PAPER_SHADERS_NOTICE.txt`.
 - Kokoro 82M under Apache License 2.0 and Supertonic 3 under its OpenRAIL terms. These models download on demand for local voice generation and are not part of the application binary.
-- The MOSS Nano browser pipeline, including its SentencePiece runtime, under the MIT and Apache License 2.0 terms recorded in `apps/web/static/moss-tts/THIRD_PARTY_LICENSES.md`. The two on-demand model revisions are pinned there and are not part of the application binary.
 - Anime4K CNN 2x model weights from bloc97/Anime4K and sb2702/websr under the MIT License. The bundled models and retained notices are in `apps/web/src/lib/video-editor/media/processing/upscale/models/`.
 - The `walterlow/RIFE_fp32_timestep` frame-interpolation model at revision `ee09066f9822f8b28b8477a1b4cc30f19d607590` under the MIT License. It downloads on demand and is not part of the application binary.
 - `ai-music-js` 0.5.0 under the MIT License, including its bundled ONNX Runtime Web, Transformers.js, and fflate browser workers. OpenPost retains the required MIT notices in `licenses/AI_MUSIC_JS.txt`; Apache-licensed parts use `licenses/APACHE-2.0.txt`, and the dependency carries its full upstream third-party notice set.

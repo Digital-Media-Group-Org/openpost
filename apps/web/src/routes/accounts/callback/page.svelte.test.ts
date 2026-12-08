@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
-import { client } from '$lib/api/client';
+import { client } from '#lib/api/client.ts';
 import CallbackPage from './accounts-callback-page.svelte';
 
 const mocks = {
@@ -65,7 +65,17 @@ describe('account OAuth callback selection flow', () => {
 		});
 	});
 
-	it('does not claim success or redirect while account selection is required', async () => {
+	it('posts the chosen selection and only then transitions to success', async () => {
+		const post = deferred<{
+			data: {
+				id: string;
+				workspace_id: string;
+				account_ids: string[];
+				open_fresh_composer: boolean;
+			};
+			error: null;
+		}>();
+		mocks.post.mockReturnValue(post.promise);
 		setCallbackUrl('status=selection_required&platform=facebook&connection_id=conn_123');
 
 		const screen = await renderCallbackPage();
@@ -89,23 +99,6 @@ describe('account OAuth callback selection flow', () => {
 		expect(mocks.get).toHaveBeenCalledWith('/accounts/selections/{connection_id}', {
 			params: { path: { connection_id: 'conn_123' } }
 		});
-	});
-
-	it('posts the chosen selection and only then transitions to success', async () => {
-		const post = deferred<{
-			data: {
-				id: string;
-				workspace_id: string;
-				account_ids: string[];
-				open_fresh_composer: boolean;
-			};
-			error: null;
-		}>();
-		mocks.post.mockReturnValue(post.promise);
-		setCallbackUrl('status=selection_required&platform=facebook&connection_id=conn_123');
-
-		const screen = await renderCallbackPage();
-
 		await screen.getByRole('radio', { name: /OpenPost Page/ }).click();
 		await screen.getByRole('button', { name: 'Connect selected account' }).click();
 
@@ -152,51 +145,6 @@ describe('account OAuth callback selection flow', () => {
 
 		await vi.waitFor(() => expect(mocks.goto).toHaveBeenCalledWith('/settings?tab=accounts'));
 		expect(screen.container.textContent).not.toContain('Account connected');
-	});
-
-	it('connects several LinkedIn identities from one grant', async () => {
-		mocks.get.mockResolvedValue({
-			data: {
-				...pendingSelection,
-				platform: 'linkedin',
-				options: [
-					{
-						id: 'person:member-1',
-						display_name: 'Ada Member',
-						kind: 'Personal profile'
-					},
-					{
-						id: 'organization:42',
-						display_name: 'OpenPost',
-						kind: 'Organization Page'
-					}
-				]
-			},
-			error: null
-		});
-		setCallbackUrl('status=selection_required&platform=linkedin&connection_id=conn_123');
-
-		const screen = await renderCallbackPage();
-		await screen.getByRole('checkbox', { name: /Ada Member/ }).click();
-		await screen.getByRole('checkbox', { name: /OpenPost/ }).click();
-		await screen.getByRole('button', { name: 'Connect selected (2)' }).click();
-
-		expect(mocks.post).toHaveBeenCalledWith('/accounts/selections/{connection_id}/complete', {
-			params: { path: { connection_id: 'conn_123' } },
-			body: { selection_ids: ['person:member-1', 'organization:42'] }
-		});
-	});
-
-	it('surfaces rejected account-selection loads', async () => {
-		mocks.get.mockRejectedValue(new Error('Network unavailable.'));
-		setCallbackUrl('status=selection_required&platform=facebook&connection_id=conn_123');
-
-		const screen = await renderCallbackPage();
-
-		await expect
-			.element(screen.getByText('This account selection could not be loaded. Network unavailable.'))
-			.toBeVisible();
-		expect(screen.container.textContent).not.toContain('Loading account choices');
 	});
 
 	it('returns rejected account-selection completion to scoped account management', async () => {

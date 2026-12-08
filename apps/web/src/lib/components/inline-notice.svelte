@@ -1,13 +1,16 @@
 <script lang="ts">
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
 	import type { Snippet } from 'svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { ProtectedIcon, ThemeIcon, type ProtectedIconRole } from '$lib/themes/icons';
-	import { cn } from '$lib/utils';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { ProtectedIcon, ThemeIcon, type ProtectedIconRole } from '#lib/themes/icons/index.ts';
+	import { cn } from '#lib/utils.ts';
 
 	type NoticeTone = 'error' | 'success' | 'warning' | 'info';
 
 	interface Props {
 		tone?: NoticeTone;
+		size?: 'default' | 'compact';
+		label?: string;
 		message?: string;
 		children?: Snippet;
 		actions?: Snippet;
@@ -18,6 +21,8 @@
 
 	let {
 		tone = 'info',
+		size = 'default',
+		label,
 		message,
 		children,
 		actions,
@@ -48,9 +53,15 @@
 
 <div
 	data-slot="inline-notice"
-	class={cn('flex items-center gap-3 rounded-md border px-3 py-2.5 text-sm', toneClass, className)}
+	class={cn(
+		'flex items-center gap-3 rounded-md border text-sm',
+		size === 'compact' ? 'gap-2 px-2.5 py-1.5 text-xs' : 'px-3 py-2.5',
+		toneClass,
+		className
+	)}
 	role={tone === 'error' ? 'alert' : 'status'}
 	aria-live={tone === 'error' ? 'assertive' : 'polite'}
+	aria-label={label}
 >
 	<div class="flex min-w-0 flex-1 items-start gap-3">
 		<ProtectedIcon icon={protectedIcon} class="mt-0.5 size-4 shrink-0" />
@@ -63,14 +74,19 @@
 		<div class="flex shrink-0 flex-wrap items-center gap-2">{@render actions()}</div>
 	{/if}
 	{#if onDismiss}
-		<Button
-			variant="ghost"
-			size="icon-sm"
-			class="-my-1 -mr-1 shrink-0 text-current hover:text-current"
-			onclick={onDismiss}
-			aria-label={dismissLabel}
-		>
-			<ThemeIcon role="close" class="size-4" />
-		</Button>
+		<Tip label={dismissLabel}>
+			{#snippet trigger(tipProps)}
+				<Button
+					{...tipProps}
+					variant="ghost"
+					size="icon-sm"
+					class="-my-1 -me-1 shrink-0 text-current hover:text-current"
+					onclick={onDismiss}
+					aria-label={dismissLabel}
+				>
+					<ThemeIcon role="close" class="size-4" />
+				</Button>
+			{/snippet}
+		</Tip>
 	{/if}
 </div>

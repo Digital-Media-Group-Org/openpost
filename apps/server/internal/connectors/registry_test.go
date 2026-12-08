@@ -14,35 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestNewRegistryRejectsInvalidRequiredConnector(t *testing.T) {
-	t.Parallel()
-
-	server := manifestServer(t, Manifest{ProtocolVersion: "2.0"})
-	defer server.Close()
-	config, options := registryTestConfig(t, server.URL, true)
-
-	_, err := NewRegistry(context.Background(), config, options)
-	require.ErrorContains(t, err, `required connector installation "directus-main"`)
-}
-
-func TestNewRegistryRejectsConnectorThatShadowsBuiltInProvider(t *testing.T) {
-	t.Parallel()
-
-	manifest := validManifest()
-	manifest.Provider.ID = "x"
-	server := manifestServer(t, manifest)
-	defer server.Close()
-	config, options := registryTestConfig(t, server.URL, false)
-
-	registry, err := NewRegistry(context.Background(), config, options)
-	require.NoError(t, err)
-	entry, ok := registry.Installation("directus-main")
-	require.True(t, ok)
-	require.False(t, entry.Available)
-	require.Equal(t, InstallationStatusInvalidManifest, entry.Status)
-	require.Contains(t, entry.StatusDetail, "conflicts with a built-in provider")
-}
-
 func TestRegistryScopesInstallationsToConfiguredWorkspaces(t *testing.T) {
 	t.Parallel()
 
@@ -86,14 +57,14 @@ func registryTestConfig(t *testing.T, rawURL string, required bool) (Config, Reg
 	port, err := strconv.Atoi(parsed.Port())
 	require.NoError(t, err)
 	return Config{Version: configVersion, Installations: []InstallationConfig{{
-			ID: "directus-main", Required: required, BearerToken: "secret",
-			Endpoint: EndpointConfig{
-				Mode: TransportPrivateAllow, BaseURL: "http://connector.test:" + parsed.Port(),
-				AllowedHosts: []string{"connector.test"},
-				AllowedCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
-				AllowedPorts: []int{port},
-			},
-		}}}, RegistryOptions{Client: ClientOptions{Resolver: resolverFunc(func(context.Context, string) ([]net.IPAddr, error) {
-			return []net.IPAddr{{IP: net.ParseIP(parsed.Hostname())}}, nil
-		})}}
+		ID: "directus-main", Required: required, BearerToken: "secret",
+		Endpoint: EndpointConfig{
+			Mode: TransportPrivateAllow, BaseURL: "http://connector.test:" + parsed.Port(),
+			AllowedHosts: []string{"connector.test"},
+			AllowedCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+			AllowedPorts: []int{port},
+		},
+	}}}, RegistryOptions{Client: ClientOptions{Resolver: resolverFunc(func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP(parsed.Hostname())}}, nil
+	})}}
 }

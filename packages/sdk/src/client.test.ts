@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { HttpClient } from "./client";
 import { OpenPostError } from "./errors";
-import { SDK_VERSION } from "./version";
+import { readFileSync } from "node:fs";
+const metadata = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 import { OpenPost } from "./index";
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -22,7 +23,7 @@ describe("HttpClient", () => {
     expect(url).toBe("https://example.test/api/v1/workspaces");
     const headers = init.headers as Record<string, string>;
     expect(headers["Authorization"]).toBe("Bearer tok");
-    expect(headers["User-Agent"]).toBe(`openpost-sdk/${SDK_VERSION}`);
+    expect(headers["User-Agent"]).toBe(`openpost-sdk/${metadata.version}`);
   });
 
   it("throws missing_config without a token", async () => {
@@ -42,6 +43,7 @@ describe("HttpClient", () => {
     expect((error as OpenPostError).code).toBe("not_found");
     expect((error as OpenPostError).status).toBe(404);
     expect((error as OpenPostError).message).toBe("Gone");
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it("retries once on a 500 and then returns the recovery", async () => {
@@ -59,13 +61,6 @@ describe("HttpClient", () => {
     const fetch = vi.fn(async () => jsonResponse({ title: "boom" }, 500));
     const http = new HttpClient({ baseUrl: "https://example.test", token: "tok", fetch });
     await expect(http.post("/api/v1/publications", {})).rejects.toBeInstanceOf(OpenPostError);
-    expect(fetch).toHaveBeenCalledOnce();
-  });
-
-  it("does not retry on a 404", async () => {
-    const fetch = vi.fn(async () => jsonResponse({ detail: "missing" }, 404));
-    const http = new HttpClient({ baseUrl: "https://example.test", token: "tok", fetch });
-    await expect(http.get("/api/v1/workspaces")).rejects.toBeInstanceOf(OpenPostError);
     expect(fetch).toHaveBeenCalledOnce();
   });
 

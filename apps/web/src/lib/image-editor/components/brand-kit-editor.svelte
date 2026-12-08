@@ -1,30 +1,38 @@
 <script lang="ts">
+	import IconTooltip from './icon-tooltip.svelte';
 	import { SvelteSet } from 'svelte/reactivity';
-	import { Button } from '$lib/components/ui/button';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Input } from '$lib/components/ui/input';
-	import AppSelect from '$lib/components/app-select.svelte';
-	import SettingsFormFooter from '$lib/components/settings-form-footer.svelte';
-	import { uploadMediaFile } from '$lib/media-upload-client';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import AppSelect from '#lib/components/app-select.svelte';
+	import FileUploadButton from '#lib/components/file-upload-button.svelte';
+	import MediaPreviewImage from '#lib/components/media-preview-image.svelte';
+	import SettingsSaveBar from '#lib/components/settings-save-bar.svelte';
+	import SectionHeader from '#lib/components/section-header.svelte';
+	import { showToast } from '#lib/toast.ts';
+	import { toUserMessage } from '#lib/errors.ts';
+	import { uploadMediaFile } from '#lib/media-upload-client.ts';
 	import { saveImageEditorBrandKit } from '../api';
+	import { hslToHex } from '@openpost/ui/color';
 	import {
 		captureQueryMutationSession,
 		queryMutationSessionIsCurrent,
 		type QueryMutationSession
-	} from '$lib/query/authorization-boundary';
+	} from '#lib/query/authorization-boundary.ts';
 	import { loadImageEditorBrandFontsWithReport } from '../fonts';
-	import ColorPicker from '$lib/components/color-picker.svelte';
-	import ImageEditorFontPicker from '$lib/components/editor-font-picker.svelte';
-	import { ProtectedIcon, ThemeIcon } from '$lib/themes/icons';
+	import ColorPicker from '#lib/components/color-picker.svelte';
+	import ImageEditorFontPicker from '#lib/components/editor-font-picker.svelte';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
 	import type {
 		ImageEditorBrandColor,
 		ImageEditorBrandFont,
 		ImageEditorBrandKit,
+		ImageEditorBrandLogo,
 		ImageEditorBrandTextStyle
 	} from '../types';
 
-	import { m } from '$lib/paraglide/messages';
-	import { getOptionalUnsavedChanges } from '$lib/unsaved-changes.svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import { getOptionalUnsavedChanges } from '#lib/unsaved-changes.svelte.ts';
 
 	interface EditableBackground {
 		id: string;
@@ -56,11 +64,13 @@
 	let backgrounds = $state.raw<EditableBackground[]>([]);
 	let textStyles = $state.raw<ImageEditorBrandTextStyle[]>([]);
 	let fonts = $state.raw<ImageEditorBrandFont[]>([]);
+	let logos = $state.raw<ImageEditorBrandLogo[]>([]);
 	let saving = $state(false);
 	let uploadingFont = $state(false);
+	let uploadingLogo = $state(false);
 	let error = $state('');
-	let success = $state('');
 	let fontFamily = $state('');
+	let fontFormOpen = $state(false);
 	let fontWeight = $state(400);
 	let fontStyle = $state<'normal' | 'italic'>('normal');
 	let fontLicenseAcknowledged = $state(false);
@@ -68,7 +78,9 @@
 	const failedFontIDs = new SvelteSet<string>();
 	let saveSequence = 0;
 	const unsavedChanges = getOptionalUnsavedChanges();
-	const editorSnapshot = $derived(JSON.stringify({ name, colors, backgrounds, textStyles, fonts }));
+	const editorSnapshot = $derived(
+		JSON.stringify({ name, colors, backgrounds, textStyles, fonts, logos })
+	);
 	const dirty = $derived(Boolean(savedSnapshot) && editorSnapshot !== savedSnapshot);
 
 	function brandKitSaveIsCurrent(view: BrandKitSaveView): boolean {
@@ -89,13 +101,14 @@
 		}));
 		backgrounds = kit.backgrounds.map((value) => ({ id: crypto.randomUUID(), value }));
 		fonts = structuredClone($state.snapshot(kit.fonts));
+		logos = structuredClone($state.snapshot(kit.logos ?? []));
 		textStyles = structuredClone($state.snapshot(kit.text_styles)).map((style) => ({
 			...style,
 			id: style.id || crypto.randomUUID(),
 			font_family:
 				fonts.find((font) => font.media_id === style.font_asset_id)?.css_family || style.font_family
 		}));
-		savedSnapshot = JSON.stringify({ name, colors, backgrounds, textStyles, fonts });
+		savedSnapshot = JSON.stringify({ name, colors, backgrounds, textStyles, fonts, logos });
 		void refreshFontAvailability();
 	}
 
@@ -114,6 +127,12 @@
 		colors = colors.map((color, itemIndex) =>
 			itemIndex === index ? { ...color, [field]: value } : color
 		);
+	}
+
+	/** A new swatch gets a hue spaced from the ones before it, so added colors never look identical. */
+	function nextBrandColor(existing: readonly ImageEditorBrandColor[]): string {
+		const GOLDEN_ANGLE_DEGREES = 137.508;
+		return hslToHex({ h: (24 + existing.length * GOLDEN_ANGLE_DEGREES) % 360, s: 72, l: 48 });
 	}
 
 	function updateBackground(index: number, value: string) {
@@ -252,11 +271,32 @@
 			failedFontIDs.delete(uploaded.id);
 			fontFamily = '';
 			fontLicenseAcknowledged = false;
+			fontFormOpen = false;
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : m.brand_font_upload_failed();
+			error = toUserMessage(cause, m.brand_font_upload_failed());
 		} finally {
 			if (objectURL) URL.revokeObjectURL(objectURL);
 			uploadingFont = false;
+		}
+	}
+
+	async function uploadLogo(file: File) {
+		uploadingLogo = true;
+		error = '';
+		try {
+			const uploaded = await uploadMediaFile({
+				workspaceId: kit.workspace_id,
+				file,
+				source: 'upload'
+			});
+			logos = [
+				...logos,
+				{ id: crypto.randomUUID(), media_id: uploaded.id, name: file.name.replace(/\.[^.]+$/u, '') }
+			];
+		} catch (cause) {
+			error = toUserMessage(cause, m.brand_logo_upload_failed());
+		} finally {
+			uploadingLogo = false;
 		}
 	}
 
@@ -268,7 +308,6 @@
 		};
 		saving = true;
 		error = '';
-		success = '';
 		try {
 			const saved = await saveImageEditorBrandKit({
 				workspace_id: kit.workspace_id,
@@ -276,15 +315,16 @@
 				colors,
 				text_styles: textStyles,
 				backgrounds: backgrounds.map((background) => background.value),
-				fonts
+				fonts,
+				logos
 			});
 			if (!brandKitSaveIsCurrent(view)) return;
 			onSaved(saved);
 			savedSnapshot = editorSnapshot;
-			success = m.brand_saved();
+			showToast(m.brand_saved());
 		} catch (cause) {
 			if (!brandKitSaveIsCurrent(view)) return;
-			error = cause instanceof Error ? cause.message : m.brand_save_failed();
+			error = toUserMessage(cause, m.brand_save_failed());
 		} finally {
 			if (view.sequence === saveSequence) saving = false;
 		}
@@ -293,121 +333,160 @@
 
 <div class="space-y-10" {@attach initializeEditor}>
 	{#if error}<p class="text-sm text-destructive" role="alert">{error}</p>{/if}
-	{#if success}<p class="text-sm text-emerald-700 dark:text-emerald-300" role="status">
-			{success}
-		</p>{/if}
 
-	<div class="grid gap-10">
-		<section class="space-y-5">
-			<div class="flex items-start gap-3">
+	<section class="space-y-4">
+		<SectionHeader title={m.brand_colors()} />
+		<div class="space-y-3">
+			{#each colors as color, index (color.id)}
 				<div
-					class="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"
+					class="grid grid-cols-[minmax(0,1fr)_3rem] items-start gap-2 sm:grid-cols-[minmax(0,1fr)_9rem_3rem]"
 				>
-					<ThemeIcon role="appearance" class="size-5" />
-				</div>
-				<div>
-					<h2 class="font-semibold">{m.brand_colors_backgrounds()}</h2>
-					<p class="mt-1 text-sm text-muted-foreground">{m.brand_description()}</p>
-				</div>
-			</div>
-			<div class="space-y-3">
-				{#each colors as color, index (color.id)}
-					<div
-						class="grid grid-cols-[minmax(0,1fr)_3rem] items-start gap-2 sm:grid-cols-[minmax(0,1fr)_9rem_3rem]"
-					>
-						<label class="grid gap-1 text-xs font-medium">
-							<span class="sr-only">{m.brand_color_name()}</span>
-							<Input
-								class="min-h-11"
-								value={color.name}
-								placeholder={m.brand_color_name()}
-								oninput={(event) => updateColor(index, 'name', event.currentTarget.value)}
-							/>
-						</label>
-						<div class="col-start-1 sm:col-start-2 sm:row-start-1 sm:pt-1">
-							<ColorPicker
-								label={m.brand_choose_color({ name: color.name || m.image_editor_brand() })}
-								value={color.value}
-								brandColors={colors}
-								onChange={(value) => updateColor(index, 'value', value)}
-							/>
-						</div>
-						<Button
-							variant="ghost"
-							size="icon"
-							class="col-start-2 row-start-1 size-11 sm:col-start-3"
-							aria-label={m.brand_remove_color()}
-							onclick={() => (colors = colors.filter((_, itemIndex) => itemIndex !== index))}
-						>
-							<ThemeIcon role="delete" />
-						</Button>
-					</div>
-				{/each}
-				<Button
-					variant="outline"
-					size="sm"
-					class="min-h-11"
-					onclick={() =>
-						(colors = [
-							...colors,
-							{ id: crypto.randomUUID(), name: m.brand_new_color(), value: '#f97316' }
-						])}
-				>
-					<ThemeIcon role="add" />
-					{m.brand_add_color()}
-				</Button>
-			</div>
-			<div class="space-y-3 border-t pt-5">
-				<div>
-					<h3 class="text-sm font-medium">{m.brand_page_backgrounds()}</h3>
-					<p class="mt-1 text-xs text-muted-foreground">{m.brand_backgrounds_body()}</p>
-				</div>
-				{#each backgrounds as background, index (background.id)}
-					<div class="grid grid-cols-[minmax(0,1fr)_3rem] gap-2">
-						<ColorPicker
-							label={m.brand_choose_background()}
-							value={background.value}
-							brandColors={colors}
-							onChange={(value) => updateBackground(index, value)}
+					<label class="grid gap-1 text-xs font-medium">
+						<span class="sr-only">{m.brand_color_name()}</span>
+						<Input
+							class="min-h-11"
+							value={color.name}
+							placeholder={m.brand_color_name()}
+							oninput={(event) => updateColor(index, 'name', event.currentTarget.value)}
 						/>
-						<Button
-							variant="ghost"
-							size="icon"
-							class="size-11"
-							aria-label={m.brand_remove_background()}
-							onclick={() =>
-								(backgrounds = backgrounds.filter((_, itemIndex) => itemIndex !== index))}
-						>
-							<ThemeIcon role="delete" />
-						</Button>
+					</label>
+					<div class="col-start-1 sm:col-start-2 sm:row-start-1">
+						<ColorPicker
+							label={m.brand_choose_color({ name: color.name || m.image_editor_brand() })}
+							value={color.value}
+							brandColors={colors}
+							triggerClass="min-h-11"
+							onChange={(value) => updateColor(index, 'value', value)}
+						/>
 					</div>
+					<IconTooltip label={m.brand_remove_color()}>
+						{#snippet trigger(props)}
+							<Button
+								{...props}
+								variant="ghost"
+								size="icon"
+								class="col-start-2 row-start-1 size-11 sm:col-start-3"
+								aria-label={m.brand_remove_color()}
+								onclick={() => (colors = colors.filter((_, itemIndex) => itemIndex !== index))}
+							>
+								<ThemeIcon role="delete" />
+							</Button>
+						{/snippet}
+					</IconTooltip>
+				</div>
+			{/each}
+			<Button
+				variant="outline"
+				size="sm"
+				class="min-h-11"
+				onclick={() =>
+					(colors = [
+						...colors,
+						{ id: crypto.randomUUID(), name: m.brand_new_color(), value: nextBrandColor(colors) }
+					])}
+			>
+				<ThemeIcon role="add" />
+				{m.brand_add_color()}
+			</Button>
+		</div>
+	</section>
+
+	<section class="space-y-4 border-t pt-8">
+		<SectionHeader title={m.brand_page_backgrounds()} />
+		<div class="space-y-3">
+			{#each backgrounds as background, index (background.id)}
+				<div class="grid grid-cols-[minmax(0,1fr)_3rem] gap-2">
+					<ColorPicker
+						label={m.brand_choose_background()}
+						value={background.value}
+						brandColors={colors}
+						onChange={(value) => updateBackground(index, value)}
+					/>
+					<IconTooltip label={m.brand_remove_background()}>
+						{#snippet trigger(props)}
+							<Button
+								{...props}
+								variant="ghost"
+								size="icon"
+								class="size-11"
+								aria-label={m.brand_remove_background()}
+								onclick={() =>
+									(backgrounds = backgrounds.filter((_, itemIndex) => itemIndex !== index))}
+							>
+								<ThemeIcon role="delete" />
+							</Button>
+						{/snippet}
+					</IconTooltip>
+				</div>
+			{/each}
+			<Button
+				variant="outline"
+				size="sm"
+				class="min-h-11"
+				onclick={() =>
+					(backgrounds = [...backgrounds, { id: crypto.randomUUID(), value: '#ffffff' }])}
+			>
+				<ThemeIcon role="add" />
+				{m.brand_add_background()}
+			</Button>
+		</div>
+	</section>
+
+	<section class="space-y-4 border-t pt-8">
+		<SectionHeader title={m.brand_logos()} />
+		{#if logos.length > 0}
+			<ul class="grid gap-2 sm:grid-cols-2">
+				{#each logos as logo, index (logo.id)}
+					<li class="flex items-center gap-3 rounded-xl border p-2">
+						<span
+							class="grid size-14 shrink-0 place-items-center overflow-hidden rounded-lg bg-muted/50 p-1"
+						>
+							<MediaPreviewImage
+								mediaId={logo.media_id}
+								alt=""
+								thumbnailSize="sm"
+								class="max-h-full max-w-full object-contain"
+							/>
+						</span>
+						<Input
+							class="min-h-11 min-w-0 flex-1"
+							value={logo.name}
+							aria-label={m.brand_logo_name()}
+							placeholder={m.brand_logo()}
+							oninput={(event) =>
+								(logos = logos.map((item, itemIndex) =>
+									itemIndex === index ? { ...item, name: event.currentTarget.value } : item
+								))}
+						/>
+						<IconTooltip label={m.brand_remove_logo()}>
+							{#snippet trigger(props)}
+								<Button
+									{...props}
+									variant="ghost"
+									size="icon"
+									class="size-11 shrink-0"
+									aria-label={m.brand_remove_logo()}
+									onclick={() => (logos = logos.filter((_, itemIndex) => itemIndex !== index))}
+								>
+									<ThemeIcon role="delete" />
+								</Button>
+							{/snippet}
+						</IconTooltip>
+					</li>
 				{/each}
-				<Button
-					variant="outline"
-					size="sm"
-					class="min-h-11"
-					onclick={() =>
-						(backgrounds = [...backgrounds, { id: crypto.randomUUID(), value: '#ffffff' }])}
-				>
-					<ThemeIcon role="add" />
-					{m.brand_add_background()}
-				</Button>
-			</div>
-		</section>
-	</div>
+			</ul>
+		{/if}
+		<FileUploadButton
+			label={m.brand_add_logo()}
+			accept="image/png,image/jpeg,image/webp,image/svg+xml"
+			busy={uploadingLogo}
+			disabled={logos.length >= 12}
+			onfile={(file) => void uploadLogo(file)}
+		/>
+	</section>
 
 	<section class="space-y-5 border-t pt-8">
-		<div class="flex items-start gap-3">
-			<div
-				class="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"
-			>
-				<ProtectedIcon icon="editor-text" class="size-5" />
-			</div>
-			<div>
-				<h2 class="font-semibold">{m.brand_fonts()}</h2>
-				<p class="mt-1 text-sm text-muted-foreground">{m.brand_fonts_description()}</p>
-			</div>
-		</div>
+		<SectionHeader title={m.brand_fonts()} />
 		{#if fonts.length > 0}
 			<div class="divide-y rounded-xl border">
 				{#each fonts as font, index (font.id)}
@@ -424,25 +503,37 @@
 								</Button>
 							{/if}
 						</div>
-						<Button
-							variant="ghost"
-							size="icon"
-							class="size-11"
-							aria-label={m.brand_remove_font()}
-							onclick={() => (fonts = fonts.filter((_, itemIndex) => itemIndex !== index))}
-						>
-							<ThemeIcon role="delete" />
-						</Button>
+						<IconTooltip label={m.brand_remove_font()}>
+							{#snippet trigger(props)}
+								<Button
+									{...props}
+									variant="ghost"
+									size="icon"
+									class="size-11"
+									aria-label={m.brand_remove_font()}
+									onclick={() => (fonts = fonts.filter((_, itemIndex) => itemIndex !== index))}
+								>
+									<ThemeIcon role="delete" />
+								</Button>
+							{/snippet}
+						</IconTooltip>
 					</div>
 				{/each}
 			</div>
 		{/if}
-		<details class="rounded-xl border">
-			<summary class="flex min-h-12 cursor-pointer items-center gap-2 px-3 text-sm font-medium">
-				<ThemeIcon role="add" class="size-4" />
-				{m.brand_add_font()}
-			</summary>
-			<div class="space-y-4 border-t p-3">
+		<Button
+			variant="outline"
+			size="sm"
+			class="min-h-11"
+			aria-expanded={fontFormOpen}
+			aria-controls="brand-font-form"
+			onclick={() => (fontFormOpen = !fontFormOpen)}
+		>
+			<ThemeIcon role="add" />
+			{m.brand_add_font()}
+		</Button>
+		{#if fontFormOpen}
+			<div id="brand-font-form" class="space-y-4 rounded-xl border p-3">
 				<div class="grid gap-3 sm:grid-cols-3">
 					<label class="grid gap-1.5 text-sm font-medium">
 						<span>{m.brand_family_name()}</span>
@@ -477,41 +568,18 @@
 					<Checkbox bind:checked={fontLicenseAcknowledged} />
 					<span>{m.brand_license_ack()}</span>
 				</label>
-				<label
-					class="inline-flex h-11 cursor-pointer items-center justify-center rounded-md border px-3 text-sm font-medium has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
-				>
-					{#if uploadingFont}
-						<ProtectedIcon icon="loading" class="mr-2 animate-spin" />
-					{:else}
-						<ThemeIcon role="upload" class="mr-2" />
-					{/if}
-					{m.brand_upload_font()}
-					<Input
-						type="file"
-						class="sr-only !size-px !p-0"
-						accept=".woff2,.ttf,.otf,font/woff2,font/ttf,font/otf"
-						disabled={uploadingFont}
-						onchange={(event) => {
-							const file = event.currentTarget.files?.[0];
-							event.currentTarget.value = '';
-							void uploadBrandFont(file);
-						}}
-					/>
-				</label>
+				<FileUploadButton
+					label={m.brand_upload_font()}
+					accept=".woff2,.ttf,.otf,font/woff2,font/ttf,font/otf"
+					busy={uploadingFont}
+					onfile={(file) => void uploadBrandFont(file)}
+				/>
 			</div>
-		</details>
+		{/if}
 	</section>
 
 	<section class="space-y-4 border-t pt-8">
-		<div class="flex flex-col items-start justify-between gap-3 sm:flex-row">
-			<div>
-				<h2 class="font-semibold">{m.image_editor_text_styles()}</h2>
-				<p class="mt-1 text-sm text-muted-foreground">{m.brand_styles_description()}</p>
-			</div>
-			<Button variant="outline" size="sm" class="min-h-11 w-full sm:w-auto" onclick={addTextStyle}
-				><ThemeIcon role="add" /> {m.brand_add_style()}</Button
-			>
-		</div>
+		<SectionHeader title={m.image_editor_text_styles()} />
 		{#each textStyles as style, index (style.id)}
 			<details class="rounded-xl border">
 				<summary class="cursor-pointer px-4 py-3">
@@ -626,13 +694,15 @@
 				</div>
 			</details>
 		{/each}
+		<Button variant="outline" size="sm" class="min-h-11" onclick={addTextStyle}
+			><ThemeIcon role="add" /> {m.brand_add_style()}</Button
+		>
 	</section>
 
-	<SettingsFormFooter
-		label={m.brand_save_kit()}
-		savingLabel={m.brand_save_kit()}
+	<SettingsSaveBar
+		dirty={dirty && kit.can_edit}
 		{saving}
-		disabled={!kit.can_edit}
+		label={m.brand_save_kit()}
 		onSave={save}
 	/>
 </div>

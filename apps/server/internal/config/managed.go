@@ -44,7 +44,7 @@ type ManagedSettingDefinition struct {
 }
 
 var managedSettingDefinitions = []ManagedSettingDefinition{
-	{Key: "OPENPOST_DISABLE_REGISTRATIONS", Group: "accounts", Label: "Disable new registrations", Description: "Stop new password and identity-provider registrations without affecting existing users.", Kind: ManagedSettingBoolean, EnvVars: []string{"OPENPOST_DISABLE_REGISTRATIONS"}},
+	{Key: "OPENPOST_DISABLE_REGISTRATIONS", Group: "accounts", Label: "Disable new registrations", Description: "Stop new password and identity-provider registrations once the first account exists. Invitations and existing users are not affected.", Kind: ManagedSettingBoolean, EnvVars: []string{"OPENPOST_DISABLE_REGISTRATIONS"}},
 	{Key: "OPENPOST_OAUTH_DYNAMIC_REGISTRATION_ENABLED", Group: "authentication", Label: "OAuth dynamic client registration", Description: "Allow external applications to register OAuth clients without operator approval.", Kind: ManagedSettingBoolean, EnvVars: []string{"OPENPOST_OAUTH_DYNAMIC_REGISTRATION_ENABLED"}},
 	{Key: "OPENPOST_PUBLIC_PROFILES_ENABLED", Group: "accounts", Label: "Public profiles", Description: "Allow users to publish username-based profiles with per-field visibility controls.", Kind: ManagedSettingBoolean, EnvVars: []string{"OPENPOST_PUBLIC_PROFILES_ENABLED"}},
 	{Key: "OPENPOST_LEGAL_ACCEPTANCE_REQUIRED", Group: "accounts", Label: "Require legal acceptance", Description: "Require users to accept the configured terms and privacy policy versions.", Kind: ManagedSettingBoolean, EnvVars: []string{"OPENPOST_LEGAL_ACCEPTANCE_REQUIRED"}},
@@ -96,6 +96,7 @@ var managedSettingDefinitions = []ManagedSettingDefinition{
 	{Key: "OPENPOST_IMAGE_EDITOR_ENABLED", Group: "features", Label: "OpenPost Image Editor", Description: "Enable the design workspace and its model assets.", Kind: ManagedSettingBoolean, EnvVars: []string{"OPENPOST_IMAGE_EDITOR_ENABLED"}},
 	{Key: "OPENPOST_IMAGE_EDITOR_MODEL_BASE_URL", Group: "features", Label: "OpenPost Image Editor model path", Description: "URL or application path used to load OpenPost Image Editor models.", Kind: ManagedSettingString, EnvVars: []string{"OPENPOST_IMAGE_EDITOR_MODEL_BASE_URL"}},
 	{Key: "OPENPOST_MEME_GENERATOR_ENABLED", Group: "features", Label: "Meme generator", Description: "Enable OpenPost's built-in meme templates and local renderer.", Kind: ManagedSettingBoolean, EnvVars: []string{"OPENPOST_MEME_GENERATOR_ENABLED"}},
+	{Key: "FAL_KEY", Group: "features", Label: "fal API key", Description: "Server-only key for Image Editor generation and edits, including request billing access.", Kind: ManagedSettingSecret, Secret: true, Optional: true, EnvVars: []string{"FAL_KEY"}},
 	{Key: "OPENPOST_CONTENT_AI_PROVIDER", Group: "features", Label: "Content AI provider", Description: "Exact OpenRouter provider used for post and meme generation.", Kind: ManagedSettingString, Optional: true, EnvVars: []string{"OPENPOST_CONTENT_AI_PROVIDER"}},
 	{Key: "OPENPOST_CONTENT_AI_REQUIRE_ZDR", Group: "features", Label: "Content AI zero retention", Description: "Restrict post and meme generation to OpenRouter endpoints with zero data retention.", Kind: ManagedSettingBoolean, EnvVars: []string{"OPENPOST_CONTENT_AI_REQUIRE_ZDR"}},
 	{Key: "OPENPOST_WORKFLOW_DECISION_MODEL", Group: "features", Label: "Workflow decision model", Description: "OpenRouter Decisions model used for workflow Yes/No branches.", Kind: ManagedSettingString, EnvVars: []string{"OPENPOST_WORKFLOW_DECISION_MODEL"}},
@@ -118,8 +119,12 @@ var managedSettingDefinitions = []ManagedSettingDefinition{
 	{Key: "OPENPOST_TELEMETRY_ENVIRONMENT", Group: "features", Label: "Telemetry environment", Description: "Stable environment label attached to every event, such as production or staging.", Kind: ManagedSettingString, EnvVars: []string{"OPENPOST_TELEMETRY_ENVIRONMENT"}},
 
 	{Key: "OPENPOST_DISABLE_LINKEDIN_THREAD_REPLIES", Group: "providers", Label: "Disable LinkedIn thread replies", Description: "Publish only the first segment of LinkedIn threads.", Kind: ManagedSettingBoolean, EnvVars: []string{"OPENPOST_DISABLE_LINKEDIN_THREAD_REPLIES", "LINKEDIN_DISABLE_THREAD_REPLIES"}},
+	{Key: "OPENPOST_LINKEDIN_AUTH_MODE", Group: "providers", Label: "LinkedIn authentication", Description: "Use OpenID Connect for self-service apps or the Profile API for an approved Community Management app.", Kind: ManagedSettingEnum, EnvVars: []string{"OPENPOST_LINKEDIN_AUTH_MODE"}, Options: []ManagedSettingOption{{Value: "openid", Label: "OpenID Connect"}, {Value: "community_management", Label: "Community Management"}}},
 	{Key: "OPENPOST_LINKEDIN_ORGANIZATIONS_ENABLED", Group: "providers", Label: "LinkedIn organizations", Description: "Allow publishing through LinkedIn organization pages when the app has permission.", Kind: ManagedSettingBoolean, EnvVars: []string{"OPENPOST_LINKEDIN_ORGANIZATIONS_ENABLED"}},
-	{Key: "OPENPOST_DISABLE_TIKTOK_DISPLAY_API", Group: "providers", Label: "Disable TikTok Display API scopes", Description: "Request only the TikTok publishing scopes (user.info.basic, video.publish, video.upload) for apps without Display API approval. Usernames, analytics, and public video ID reconciliation stay unavailable.", Kind: ManagedSettingBoolean, EnvVars: []string{"OPENPOST_DISABLE_TIKTOK_DISPLAY_API"}},
+	{Key: "OPENPOST_LINKEDIN_MEMBER_ANALYTICS_ENABLED", Group: "providers", Label: "LinkedIn member analytics", Description: "Request r_member_profileAnalytics and r_member_postAnalytics with approved Community Management API access. Initial Development Tier access requires a separate app without other products; approved Standard Tier access can be added to an existing Advertising API app.", Kind: ManagedSettingBoolean, EnvVars: []string{"OPENPOST_LINKEDIN_MEMBER_ANALYTICS_ENABLED"}},
+	{Key: "OPENPOST_DISABLE_TIKTOK_DISPLAY_API", Group: "providers", Label: "Disable TikTok Display API scopes", Description: "Request only the TikTok publishing scopes (user.info.basic plus video.publish and video.upload for the enabled posting modes) for apps without Display API approval. Usernames, analytics, and public video ID reconciliation stay unavailable.", Kind: ManagedSettingBoolean, EnvVars: []string{"OPENPOST_DISABLE_TIKTOK_DISPLAY_API"}},
+	{Key: "OPENPOST_DISABLE_TIKTOK_DIRECT_POST", Group: "providers", Label: "Disable TikTok Direct Post", Description: "Stop requesting the video.publish scope and offer only Upload to TikTok inbox. Use this when the TikTok app has only video.upload. Cannot be combined with disabling inbox upload.", Kind: ManagedSettingBoolean, EnvVars: []string{"OPENPOST_DISABLE_TIKTOK_DIRECT_POST"}},
+	{Key: "OPENPOST_DISABLE_TIKTOK_INBOX_UPLOAD", Group: "providers", Label: "Disable TikTok inbox upload", Description: "Stop requesting the video.upload scope and offer only Direct Post. Use this when the TikTok app has only video.publish. Cannot be combined with disabling Direct Post.", Kind: ManagedSettingBoolean, EnvVars: []string{"OPENPOST_DISABLE_TIKTOK_INBOX_UPLOAD"}},
 	{Key: "OPENPOST_X_MONTHLY_BUDGET_MICROUSD", Group: "providers", Label: "X monthly API budget", Description: "Hosted X API budget in millionths of a US dollar.", Kind: ManagedSettingInteger, EnvVars: []string{"OPENPOST_X_MONTHLY_BUDGET_MICROUSD"}},
 	{Key: "OPENPOST_X_POST_CREATE_COST_MICROUSD", Group: "providers", Label: "X post API cost", Description: "Estimated cost of an X post request in millionths of a US dollar.", Kind: ManagedSettingInteger, EnvVars: []string{"OPENPOST_X_POST_CREATE_COST_MICROUSD"}},
 	{Key: "OPENPOST_X_POST_CREATE_WITH_URL_COST_MICROUSD", Group: "providers", Label: "X post-with-URL API cost", Description: "Estimated cost of an X post request containing a URL.", Kind: ManagedSettingInteger, EnvVars: []string{"OPENPOST_X_POST_CREATE_WITH_URL_COST_MICROUSD"}},
@@ -180,6 +185,18 @@ func boolBinding(field func(*Config) *bool) managedSettingBinding {
 	}
 }
 
+// registrationsBinding records that a value saved in Settings replaces the
+// self-hosted default.
+func registrationsBinding() managedSettingBinding {
+	binding := boolBinding(func(c *Config) *bool { return &c.DisableRegistrations })
+	set := binding.set
+	binding.set = func(c *Config, value string) {
+		set(c, value)
+		c.registrationsClosedByDefault = false
+	}
+	return binding
+}
+
 func intBinding(field func(*Config) *int) managedSettingBinding {
 	return managedSettingBinding{
 		get: func(c *Config) string { return strconv.Itoa(*field(c)) },
@@ -202,7 +219,7 @@ func listBinding(field func(*Config) *[]string) managedSettingBinding {
 }
 
 var managedSettingBindings = map[string]managedSettingBinding{
-	"OPENPOST_DISABLE_REGISTRATIONS":                boolBinding(func(c *Config) *bool { return &c.DisableRegistrations }),
+	"OPENPOST_DISABLE_REGISTRATIONS":                registrationsBinding(),
 	"OPENPOST_OAUTH_DYNAMIC_REGISTRATION_ENABLED":   boolBinding(func(c *Config) *bool { return &c.OAuthDCR }),
 	"OPENPOST_PUBLIC_PROFILES_ENABLED":              boolBinding(func(c *Config) *bool { return &c.PublicProfilesEnabled }),
 	"OPENPOST_LEGAL_ACCEPTANCE_REQUIRED":            boolBinding(func(c *Config) *bool { return &c.LegalAcceptanceRequired }),
@@ -247,6 +264,7 @@ var managedSettingBindings = map[string]managedSettingBinding{
 	"OPENPOST_OIDC_BOOTSTRAP_ALLOWLIST":             listBinding(func(c *Config) *[]string { return &c.OIDCBootstrapAllowlist }),
 	"OPENPOST_SSO_BREAK_GLASS_EMAILS":               listBinding(func(c *Config) *[]string { return &c.OIDCBreakGlassEmails }),
 	"OPENPOST_OIDC_NATIVE_CALLBACK_URL":             stringBinding(func(c *Config) *string { return &c.OIDCNativeCallbackURL }),
+	"FAL_KEY":                                       stringBinding(func(c *Config) *string { return &c.FalAPIKey }),
 	"OPENPOST_IMAGE_EDITOR_ENABLED":                 boolBinding(func(c *Config) *bool { return &c.ImageEditorEnabled }),
 	"OPENPOST_IMAGE_EDITOR_MODEL_BASE_URL":          trimmedStringBinding(func(c *Config) *string { return &c.ImageEditorModelBaseURL }),
 	"OPENPOST_MEME_GENERATOR_ENABLED":               boolBinding(func(c *Config) *bool { return &c.MemeGeneratorEnabled }),
@@ -271,8 +289,12 @@ var managedSettingBindings = map[string]managedSettingBinding{
 	"OPENPOST_POSTHOG_UI_HOST":                      trimmedStringBinding(func(c *Config) *string { return &c.PostHogUIHost }),
 	"OPENPOST_TELEMETRY_ENVIRONMENT":                stringBinding(func(c *Config) *string { return &c.TelemetryEnvironment }),
 	"OPENPOST_DISABLE_LINKEDIN_THREAD_REPLIES":      boolBinding(func(c *Config) *bool { return &c.DisableLinkedInThreadReplies }),
+	"OPENPOST_LINKEDIN_AUTH_MODE":                   stringBinding(func(c *Config) *string { return &c.LinkedInAuthMode }),
 	"OPENPOST_LINKEDIN_ORGANIZATIONS_ENABLED":       boolBinding(func(c *Config) *bool { return &c.EnableLinkedInOrganizations }),
+	"OPENPOST_LINKEDIN_MEMBER_ANALYTICS_ENABLED":    boolBinding(func(c *Config) *bool { return &c.EnableLinkedInMemberAnalytics }),
 	"OPENPOST_DISABLE_TIKTOK_DISPLAY_API":           boolBinding(func(c *Config) *bool { return &c.DisableTikTokDisplayAPI }),
+	"OPENPOST_DISABLE_TIKTOK_DIRECT_POST":           boolBinding(func(c *Config) *bool { return &c.DisableTikTokDirectPost }),
+	"OPENPOST_DISABLE_TIKTOK_INBOX_UPLOAD":          boolBinding(func(c *Config) *bool { return &c.DisableTikTokInboxUpload }),
 	"OPENPOST_X_MONTHLY_BUDGET_MICROUSD":            int64Binding(func(c *Config) *int64 { return &c.XMonthlyBudgetMicrousd }),
 	"OPENPOST_X_POST_CREATE_COST_MICROUSD":          int64Binding(func(c *Config) *int64 { return &c.XPostCreateCostMicrousd }),
 	"OPENPOST_X_POST_CREATE_WITH_URL_COST_MICROUSD": int64Binding(func(c *Config) *int64 { return &c.XPostCreateWithURLCostMicrousd }),

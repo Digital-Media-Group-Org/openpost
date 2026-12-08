@@ -1,20 +1,20 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import { ProtectedIcon } from '$lib/themes/icons';
-	import { client } from '$lib/api/client';
-	import type { components } from '$lib/api/types';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { auth } from '$lib/stores/auth';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import FormField from '#lib/components/form-field.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import { ProtectedIcon } from '#lib/themes/icons/index.ts';
+	import { client } from '#lib/api/client.ts';
+	import type { components } from '#lib/api/types.js';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { auth } from '#lib/stores/auth.ts';
 	import { get } from 'svelte/store';
 	import { workspaceCreationCachePlan } from '@openpost/query-catalog';
-	import { executeQueryCachePlan } from '$lib/query/cache-plan';
-	import { queryClient } from '$lib/query/client';
-	import { m } from '$lib/paraglide/messages';
+	import { executeQueryCachePlan } from '#lib/query/cache-plan.ts';
+	import { queryClient } from '#lib/query/client.ts';
+	import { m } from '#lib/paraglide/messages.js';
 
 	interface Props {
 		open?: boolean;
@@ -112,7 +112,7 @@
 	<Dialog.Content aria-busy={pending} showCloseButton={false} class="sm:max-w-md">
 		<form onsubmit={createWorkspace} class="space-y-4">
 			<Dialog.Header>
-				<Dialog.Title>{m.onboarding_submit()}</Dialog.Title>
+				<Dialog.Title>{m.workspace_create_submit()}</Dialog.Title>
 				<Dialog.Description>{m.onboarding_workspace_hint()}</Dialog.Description>
 			</Dialog.Header>
 
@@ -120,25 +120,32 @@
 				<InlineNotice tone="error" message={error} />
 			{/if}
 
-			<div class="space-y-2">
-				<Label for="new-workspace-name">{m.onboarding_workspace_name()}</Label>
-				<Input
-					id="new-workspace-name"
-					bind:value={workspaceName}
-					placeholder={m.onboarding_workspace_placeholder()}
-					disabled={pending}
-					autocomplete="off"
-					autofocus
-				/>
-			</div>
+			<FormField id="new-workspace-name" label={m.onboarding_workspace_name()} required>
+				{#snippet children({ id, describedBy, invalid })}
+					<Input
+						{id}
+						aria-describedby={describedBy}
+						aria-invalid={invalid}
+						bind:value={workspaceName}
+						placeholder={m.onboarding_workspace_placeholder()}
+						disabled={pending}
+						autocomplete="off"
+						autofocus
+						required
+					/>
+				{/snippet}
+			</FormField>
 
 			<Dialog.Footer>
 				<Button type="button" variant="outline" disabled={pending} onclick={close}>
 					{m.common_cancel()}
 				</Button>
 				<Button type="submit" class="gap-2" disabled={!canCreate}>
-					{#if pending}<ProtectedIcon icon="loading" class="size-4 animate-spin" />{/if}
-					{m.onboarding_submit()}
+					{#if pending}<ProtectedIcon
+							icon="loading"
+							class="size-4 animate-spin motion-reduce:animate-none"
+						/>{/if}
+					{m.workspace_create_submit()}
 				</Button>
 			</Dialog.Footer>
 		</form>

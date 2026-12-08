@@ -16,8 +16,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/platform"
+	"github.com/openpost/backend/internal/services/accountavatar"
 	"github.com/openpost/backend/internal/services/crypto"
+	"github.com/openpost/backend/internal/services/dataretention"
 	"github.com/openpost/backend/internal/services/entitlements"
+	"github.com/openpost/backend/internal/services/organizationguard"
 	"github.com/openpost/backend/internal/services/tokenmanager"
 	"github.com/openpost/backend/internal/services/workspaceaccess"
 	"github.com/uptrace/bun"
@@ -31,6 +34,7 @@ type AccountSaver struct {
 	db          *bun.DB
 	crypto      *crypto.TokenEncryptor
 	entitlement entitlements.Service
+	avatars     accountavatar.Cache
 }
 
 type SaveAccountInput struct {
@@ -41,6 +45,7 @@ type SaveAccountInput struct {
 	AccountID             string
 	AccountUsername       string
 	AccountAvatarURL      string
+	ProfileFetchedAt      time.Time
 	InstanceURL           string
 	Token                 *platform.TokenResult
 	CapabilityState       map[string]string
@@ -75,28 +80,14 @@ func NewAccountSaver(db *bun.DB, crypto *crypto.TokenEncryptor, entitlement ...e
 	}
 }
 
+func (s *AccountSaver) SetAvatarCache(cache accountavatar.Cache) {
+	s.avatars = cache
+}
+
 func (s *AccountSaver) SetEntitlement(entitlement entitlements.Service) {
 	if entitlement != nil {
 		s.entitlement = entitlement
 	}
-}
-
-// SaveAccount saves a social account with encrypted tokens.
-// It handles the common logic of extracting account info, encrypting tokens,
-// and inserting into the social_accounts table.
-//
-//nolint:gocyclo
-func (s *AccountSaver) SaveAccount(ctx context.Context, actor workspaceaccess.ActorFacts, platformName, workspaceID, accountID, accountUsername, instanceURL string, tokenResp *platform.TokenResult) (*models.SocialAccount, error) {
-	return s.SaveAccountFromInput(ctx, SaveAccountInput{
-		Actor:           actor,
-		UserID:          actor.UserID,
-		PlatformName:    platformName,
-		WorkspaceID:     workspaceID,
-		AccountID:       accountID,
-		AccountUsername: accountUsername,
-		InstanceURL:     instanceURL,
-		Token:           tokenResp,
-	})
 }
 
 func (s *AccountSaver) SaveAccountFromInput(ctx context.Context, input SaveAccountInput) (*models.SocialAccount, error) {
@@ -166,9 +157,13 @@ func (s *AccountSaver) SaveAccountsFromInputs(ctx context.Context, inputs []Save
 		return nil, err
 	}
 
-	if err := s.persistSaveAccounts(ctx, first, accounts, isExisting, preparedGrants, now); err != nil {
+	cachedAvatars := s.cacheAccountAvatars(ctx, accounts, normalizedInputs)
+	retiredAvatars, err := s.persistSaveAccounts(ctx, first, accounts, isExisting, preparedGrants, cachedAvatars, now)
+	if err != nil {
+		s.deleteUnusedAvatars(ctx, cachedAvatars)
 		return nil, err
 	}
+	s.deleteUnusedAvatars(ctx, retiredAvatars)
 
 	for _, prepared := range preparedGrants {
 		if err := tokenmanager.ScheduleGrantRefreshJob(ctx, s.db, prepared.grant.ID, prepared.grant.AccessTokenExpiresAt); err != nil {
@@ -244,8 +239,9 @@ func assembleSaveAccountRecords(inputs []SaveAccountInput, existingAccounts []*m
 		account.Platform = input.PlatformName
 		account.AccountID = input.AccountID
 		account.AccountUsername = input.AccountUsername
+		account.ProfileFetchedAt = input.ProfileFetchedAt
 		accountAvatarURL := strings.TrimSpace(input.AccountAvatarURL)
-		if accountAvatarURL == "" && existing != nil {
+		if accountAvatarURL == "" && existing != nil && (input.PlatformName != "youtube" || input.ProfileFetchedAt.IsZero()) {
 			accountAvatarURL = existing.AccountAvatarURL
 		}
 		account.AccountAvatarURL = accountAvatarURL
@@ -268,8 +264,44 @@ func assembleSaveAccountRecords(inputs []SaveAccountInput, existingAccounts []*m
 	return accounts, isExisting, nil
 }
 
-func (s *AccountSaver) persistSaveAccounts(ctx context.Context, first SaveAccountInput, accounts []*models.SocialAccount, isExisting []bool, preparedGrants []preparedGrant, now time.Time) error {
-	return s.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
+func (s *AccountSaver) persistSaveAccounts(ctx context.Context, first SaveAccountInput, accounts []*models.SocialAccount, isExisting []bool, preparedGrants []preparedGrant, cachedAvatars []string, now time.Time) ([]string, error) {
+	var retiredAvatars []string
+	err := s.db.RunInTx(ctx, &sql.TxOptions{}, func(txCtx context.Context, tx bun.Tx) error {
+		if err := organizationguard.LockWorkspace(txCtx, tx, first.WorkspaceID); err != nil {
+			return err
+		}
+		var amount int64
+		used, err := activeAccountSlugs(txCtx, tx, first.WorkspaceID)
+		if err != nil {
+			return err
+		}
+		for index, account := range accounts {
+			existing, err := findExistingAccountWithDB(txCtx, tx, SaveAccountInput{WorkspaceID: account.WorkspaceID, PlatformName: account.Platform, AccountID: account.AccountID, InstanceURL: account.InstanceURL})
+			if err != nil {
+				return err
+			}
+			if existing == nil || !existing.IsActive {
+				amount++
+			}
+			if existing != nil {
+				retiredAvatar, err := s.retirePreviousAccountAvatar(txCtx, tx, account, existing, cachedAvatars[index])
+				if err != nil {
+					return err
+				}
+				retiredAvatars = append(retiredAvatars, retiredAvatar)
+				account.ID = existing.ID
+				account.CreatedAt = existing.CreatedAt
+				account.IsNewlyInserted = false
+				isExisting[index] = true
+			}
+			if owner := used[account.Slug]; owner != "" && owner != account.ID {
+				account.Slug = nextAvailableOwnedSlug(account.Slug, used)
+			}
+			used[account.Slug] = account.ID
+		}
+		if err := s.checkSocialAccountQuotaWithDB(txCtx, tx, first.UserID, first.WorkspaceID, amount); err != nil {
+			return err
+		}
 		for _, prepared := range preparedGrants {
 			if err := persistAuthorizationGrant(txCtx, tx, prepared); err != nil {
 				return err
@@ -277,6 +309,19 @@ func (s *AccountSaver) persistSaveAccounts(ctx context.Context, first SaveAccoun
 		}
 		return persistSaveAccountRows(txCtx, tx, first, accounts, isExisting, now)
 	})
+	return retiredAvatars, err
+}
+
+func activeAccountSlugs(ctx context.Context, db bun.IDB, workspaceID string) (map[string]string, error) {
+	var active []models.SocialAccount
+	if err := db.NewSelect().Model(&active).Where("workspace_id = ? AND is_active = ?", workspaceID, true).Scan(ctx); err != nil {
+		return nil, err
+	}
+	used := make(map[string]string, len(active))
+	for _, account := range active {
+		used[account.Slug] = account.ID
+	}
+	return used, nil
 }
 
 func persistSaveAccountRows(txCtx context.Context, tx bun.Tx, first SaveAccountInput, accounts []*models.SocialAccount, isExisting []bool, now time.Time) error {
@@ -291,7 +336,7 @@ func persistSaveAccountRows(txCtx context.Context, tx bun.Tx, first SaveAccountI
 			Model(account).
 			Column(
 				"workspace_id", "slug", "platform", "account_id", "account_username",
-				"account_avatar_url", "instance_url", "oauth_grant_id", "access_token_encrypted",
+				"account_avatar_url", "profile_fetched_at", "instance_url", "oauth_grant_id", "access_token_encrypted",
 				"refresh_token_encrypted", "token_expires_at", "granted_scopes",
 				"capability_state_json", "capability_checked_at", "is_active", "error_message",
 			).
@@ -584,13 +629,20 @@ func persistAuthorizationGrant(ctx context.Context, tx bun.Tx, prepared prepared
 }
 
 func (s *AccountSaver) findExistingAccount(ctx context.Context, input SaveAccountInput) (*models.SocialAccount, error) {
-	query := s.db.NewSelect().
+	return findExistingAccountWithDB(ctx, s.db, input)
+}
+func findExistingAccountWithDB(ctx context.Context, db bun.IDB, input SaveAccountInput) (*models.SocialAccount, error) {
+	query := db.NewSelect().
 		Model((*models.SocialAccount)(nil)).
 		Where("workspace_id = ?", input.WorkspaceID).
 		Where("platform = ?", input.PlatformName).
-		Where("account_id = ?", input.AccountID).
 		Order("is_active DESC", "created_at DESC").
 		Limit(1)
+	if input.PlatformName == "youtube" {
+		query = query.Where("account_id IN (?, ?)", input.AccountID, dataretention.RetiredYouTubeIdentity(input.WorkspaceID, input.AccountID))
+	} else {
+		query = query.Where("account_id = ?", input.AccountID)
+	}
 	if platform.IsInstanceScopedProvider(input.PlatformName) {
 		query = query.Where("instance_url = ?", input.InstanceURL)
 	}
@@ -653,7 +705,7 @@ func (s *AccountSaver) validateSaveAccountInput(ctx context.Context, input SaveA
 		return fmt.Errorf("token response is required")
 	}
 
-	decision, err := workspaceaccess.NewAuthorizer(s.db).Authorize(ctx, input.WorkspaceID, input.Actor, workspaceaccess.LevelEdit)
+	decision, err := workspaceaccess.NewAuthorizer(s.db).Authorize(ctx, input.WorkspaceID, input.Actor, workspaceaccess.LevelConnect)
 	if err != nil {
 		return fmt.Errorf("validating workspace access: %w", err)
 	}
@@ -686,10 +738,9 @@ func (s *AccountSaver) encryptAccountTokens(token *platform.TokenResult) ([]byte
 }
 
 func accountIDFromToken(fallback string, token *platform.TokenResult) string {
-	// LinkedIn selection stores the complete author URN. The shared member
-	// token may also carry a person user_id, which must not replace an
-	// organization identity.
-	if strings.HasPrefix(strings.TrimSpace(fallback), "urn:li:") {
+	// A verified profile or selected destination is authoritative. Token user_id
+	// identifies the authorizing subject, which can differ from that destination.
+	if strings.TrimSpace(fallback) != "" {
 		return fallback
 	}
 	if token.Extra == nil {
@@ -757,7 +808,13 @@ func (s *AccountSaver) CheckSocialAccountQuotaAmount(ctx context.Context, userID
 }
 
 func (s *AccountSaver) checkSocialAccountQuota(ctx context.Context, userID, workspaceID string, amount int64) error {
-	current, err := s.db.NewSelect().
+	return s.checkSocialAccountQuotaWithDB(ctx, s.db, userID, workspaceID, amount)
+}
+func (s *AccountSaver) checkSocialAccountQuotaWithDB(ctx context.Context, db bun.IDB, userID, workspaceID string, amount int64) error {
+	if amount <= 0 {
+		return nil
+	}
+	current, err := db.NewSelect().
 		Model((*models.SocialAccount)(nil)).
 		Where("workspace_id = ?", workspaceID).
 		Where("is_active = ?", true).
@@ -766,11 +823,11 @@ func (s *AccountSaver) checkSocialAccountQuota(ctx context.Context, userID, work
 		return fmt.Errorf("loading social account usage: %w", err)
 	}
 
-	decision, err := s.entitlement.Check(ctx, entitlements.Request{
+	decision, err := entitlements.CheckWithDB(ctx, s.entitlement, db, entitlements.Request{
 		WorkspaceID: workspaceID,
 		UserID:      userID,
 		Limit:       entitlements.LimitSocialAccounts,
-		Current:     int64(current),
+		Current:     current,
 		Amount:      amount,
 	})
 	if err != nil {

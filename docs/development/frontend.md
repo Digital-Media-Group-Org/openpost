@@ -12,7 +12,7 @@ This page is for contributors changing the web app or its shared marketing contr
 - Keep API calls typed
 - Preserve adapter-static output because the backend embeds the built assets
 - Reuse the shared Shadcn-svelte controls from `apps/web/src/lib/components/ui/` for inputs, text areas, selects, checkboxes, radio groups, sliders, and related form UI
-- Keep marketing controls on those same primitives; the marketing SvelteKit project resolves `$lib` to the shared frontend library
+- Keep marketing controls on those same primitives; the marketing SvelteKit project resolves `#lib/*` to the shared frontend library
 - Do not add visible native `input`, `select`, or `textarea` elements outside the shared primitives
 
 ## Browser baseline
@@ -51,3 +51,12 @@ trees from `apps/web/static` with hard links when possible, refreshes both
 generated web trees, validates the complete artifact, then replaces
 `apps/server/cmd/openpost/public` atomically. Missing or partial sources fail before
 an existing artifact changes.
+
+## Translation generation
+
+`apps/web` owns `src/lib/paraglide`. Its options live in
+`apps/web/project.inlang/paraglide.config.js`, which both `generate:i18n` and
+the Vite plugin read. Paraglide emits its own declarations, so `svelte-check`
+can run straight after `generate:i18n`. Dev, checks and browser tests use locale modules; production
+`vite build` switches to per-message modules so each message tree-shakes. Marketing reads shared web components
+but never runs another generator against that directory.

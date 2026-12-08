@@ -38,10 +38,12 @@ func (h *EngagementMessagingHandler) SetFeatureGate(g EngagementMessagingFeature
 }
 
 type ListEngagementInput struct {
+	Kind          string `query:"kind" enum:"comment,mention,review" doc:"Filter account activity by kind; omit for all engagement"`
 	WorkspaceID   string `query:"workspace_id" required:"true"`
 	Platform      string `query:"platform"`
 	AccountID     string `query:"account_id"`
 	PublicationID string `query:"publication_id"`
+	Search        string `query:"search" maxLength:"200" doc:"Match comment, mention or review text and author name or handle, ignoring case"`
 	UnreadOnly    bool   `query:"unread_only"`
 	Archived      bool   `query:"archived"`
 	Limit         int    `query:"limit" default:"50" minimum:"1" maximum:"100"`
@@ -70,9 +72,10 @@ type SetEngagementStateInput struct {
 type EngagementActionInput struct {
 	ItemID string `path:"item_id"`
 	Body   struct {
-		WorkspaceID string `json:"workspace_id" required:"true"`
-		Action      string `json:"action" enum:"reply,hide,delete,like,unlike" required:"true"`
-		Message     string `json:"message,omitempty"`
+		WorkspaceID       string `json:"workspace_id" required:"true"`
+		Action            string `json:"action" enum:"reply,delete_reply,hide,delete,like,unlike" required:"true"`
+		Message           string `json:"message,omitempty"`
+		ClientOperationID string `json:"client_operation_id,omitempty" maxLength:"128"`
 	}
 }
 
@@ -80,6 +83,8 @@ type ListConversationsInput struct {
 	WorkspaceID string `query:"workspace_id" required:"true"`
 	Platform    string `query:"platform"`
 	AccountID   string `query:"account_id"`
+	Search      string `query:"search" maxLength:"200"`
+	UnreadOnly  bool   `query:"unread_only"`
 	Archived    bool   `query:"archived"`
 	Limit       int    `query:"limit" default:"50" minimum:"1" maximum:"100"`
 	Offset      int    `query:"offset" default:"0" minimum:"0"`
@@ -111,6 +116,7 @@ type MessageSyncState struct {
 // EngagementSyncState exposes durable, safe collection health without provider
 // cursors or raw response data.
 type EngagementSyncState struct {
+	Feed            string    `json:"feed,omitempty"`
 	ID              string    `json:"id"`
 	RenditionID     string    `json:"rendition_id"`
 	SocialAccountID string    `json:"social_account_id"`
@@ -131,8 +137,10 @@ type ListMessagesInput struct {
 }
 
 type MessagePage struct {
-	Items      []models.DirectMessage `json:"items"`
-	NextCursor string                 `json:"next_cursor,omitempty"`
+	Conversation     *models.Conversation   `json:"conversation,omitempty"`
+	HistoryAvailable bool                   `json:"history_available,omitempty"`
+	Items            []models.DirectMessage `json:"items"`
+	NextCursor       string                 `json:"next_cursor,omitempty"`
 }
 
 type ListMessagesOutput struct{ Body MessagePage }
@@ -140,8 +148,9 @@ type ListMessagesOutput struct{ Body MessagePage }
 type SendMessageInput struct {
 	ConversationID string `path:"conversation_id"`
 	Body           struct {
-		WorkspaceID string `json:"workspace_id" required:"true"`
-		Message     string `json:"message" required:"true" minLength:"1" maxLength:"10000"`
+		WorkspaceID       string `json:"workspace_id" required:"true"`
+		Message           string `json:"message" required:"true" minLength:"1" maxLength:"10000"`
+		ClientOperationID string `json:"client_operation_id,omitempty" maxLength:"128"`
 	}
 }
 
@@ -163,9 +172,10 @@ type RefreshCapabilitiesInput struct {
 }
 
 type RefreshCapabilityOutcome struct {
-	Status    string `json:"status" enum:"queued,failed,unavailable"`
-	Queued    int    `json:"queued"`
-	ErrorCode string `json:"error_code,omitempty"`
+	JobIDs    []string `json:"job_ids,omitempty" doc:"Durable collection jobs to observe before presenting upstream refresh completion"`
+	Status    string   `json:"status" enum:"queued,failed,unavailable"`
+	Queued    int      `json:"queued"`
+	ErrorCode string   `json:"error_code,omitempty"`
 }
 
 type RefreshCapabilitiesResult struct {
@@ -225,7 +235,7 @@ func encodeEngagementCursor(cursor *engagement.Cursor) string {
 		return ""
 	}
 	payload, err := json.Marshal(engagementCursorPayload{
-		OccurredAt: cursor.OccurredAt.UTC(), CreatedAt: cursor.CreatedAt.UTC(), ID: cursor.ID,
+		OccurredAt: cursor.OccurredAt, CreatedAt: cursor.CreatedAt, ID: cursor.ID,
 	})
 	if err != nil {
 		return ""
@@ -264,7 +274,7 @@ func encodeConversationCursor(cursor *messaging.ConversationCursor) string {
 		return ""
 	}
 	payload, err := json.Marshal(conversationCursorPayload{
-		OccurredAt: cursor.OccurredAt.UTC(), ID: cursor.ID,
+		OccurredAt: cursor.OccurredAt, ID: cursor.ID,
 	})
 	if err != nil {
 		return ""
@@ -304,7 +314,7 @@ func encodeMessageCursor(cursor *messaging.MessageCursor) string {
 		return ""
 	}
 	payload, err := json.Marshal(messageCursorPayload{
-		OccurredAt: cursor.OccurredAt.UTC(), CreatedAt: cursor.CreatedAt.UTC(), ID: cursor.ID,
+		OccurredAt: cursor.OccurredAt, CreatedAt: cursor.CreatedAt, ID: cursor.ID,
 	})
 	if err != nil {
 		return ""
@@ -338,9 +348,12 @@ func (h *EngagementMessagingHandler) RegisterRoutes(api huma.API) {
 	h.registerEngagementRoutes(api)
 	h.registerConversationRoutes(api)
 	h.registerRefreshRoutes(api)
+	h.registerInboxFreshnessRoutes(api)
 }
 
 func (h *EngagementMessagingHandler) registerEngagementRoutes(api huma.API) {
+	h.registerBulkEngagementRead(api)
+	h.registerAutomation(api)
 	huma.Register(api, huma.Operation{
 		OperationID: "list-engagement",
 		Method:      http.MethodGet, Path: "/engagement", Summary: "List stored replies and comments",
@@ -416,8 +429,8 @@ func (h *EngagementMessagingHandler) listEngagement(ctx context.Context, input *
 	}
 	page, err := h.engagement.ListEngagement(ctx, engagementActor(ctx), engagement.Query{
 		WorkspaceID: input.WorkspaceID, Platform: input.Platform, AccountID: input.AccountID,
-		PublicationID: input.PublicationID, UnreadOnly: input.UnreadOnly, Archived: input.Archived,
-		Limit: input.Limit, Offset: input.Offset, Cursor: cursor,
+		PublicationID: input.PublicationID, Kind: input.Kind, Search: input.Search, UnreadOnly: input.UnreadOnly,
+		Archived: input.Archived, Limit: input.Limit, Offset: input.Offset, Cursor: cursor,
 	})
 	if err != nil {
 		return nil, engagementHTTPError(err, "failed to load engagement")
@@ -429,7 +442,8 @@ func (h *EngagementMessagingHandler) listEngagement(ctx context.Context, input *
 	safeStates := make([]EngagementSyncState, 0, len(states))
 	for _, state := range states {
 		safeStates = append(safeStates, EngagementSyncState{
-			ID: state.ID, RenditionID: state.RenditionID, SocialAccountID: state.SocialAccountID,
+			Feed: state.Feed,
+			ID:   state.ID, RenditionID: state.RenditionID, SocialAccountID: state.SocialAccountID,
 			Platform: state.Platform, Status: state.Status, ErrorCode: state.ErrorCode,
 			ErrorMessage: state.ErrorMessage, LastSuccessAt: state.LastSuccessAt, NextSyncAt: state.NextSyncAt,
 		})
@@ -453,20 +467,37 @@ func (h *EngagementMessagingHandler) setEngagementState(ctx context.Context, inp
 	return nil, nil
 }
 
-func (h *EngagementMessagingHandler) queueEngagementAction(ctx context.Context, input *EngagementActionInput) (*struct{}, error) {
+type EngagementActionOutput struct {
+	Body struct {
+		JobID string `json:"job_id"`
+	}
+}
+
+func (h *EngagementMessagingHandler) queueEngagementAction(ctx context.Context, input *EngagementActionInput) (*EngagementActionOutput, error) {
 	if h.engagement == nil {
 		return nil, huma.Error503ServiceUnavailable("engagement service is unavailable")
 	}
 	if input.Body.Action == "reply" && strings.TrimSpace(input.Body.Message) == "" {
 		return nil, huma.Error400BadRequest("message is required for a reply")
 	}
-	if err := h.engagement.QueueEngagementAction(ctx, engagementActor(ctx), input.ItemID, input.Body.Action, input.Body.Message); err != nil {
+	actor := engagementActor(ctx)
+	if actor.CredentialWorkspaceID != "" && actor.CredentialWorkspaceID != input.Body.WorkspaceID {
+		return nil, huma.Error403Forbidden("workspace access denied")
+	}
+	actor.CredentialWorkspaceID = input.Body.WorkspaceID
+	jobID, err := h.engagement.QueueEngagementActionReceipt(ctx, actor, input.ItemID, input.Body.Action, input.Body.Message, input.Body.ClientOperationID)
+	if err != nil {
+		if errors.Is(err, engagement.ErrOperationConflict) || errors.Is(err, engagement.ErrReviewReplyBusy) {
+			return nil, huma.Error409Conflict(err.Error())
+		}
 		if errors.Is(err, engagement.ErrAccessDenied) || errors.Is(err, engagement.ErrNotFound) {
 			return nil, engagementHTTPError(err, "failed to queue engagement action")
 		}
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	return nil, nil
+	out := &EngagementActionOutput{}
+	out.Body.JobID = jobID
+	return out, nil
 }
 
 func (h *EngagementMessagingHandler) listConversations(ctx context.Context, input *ListConversationsInput) (*ListConversationsOutput, error) {
@@ -479,7 +510,7 @@ func (h *EngagementMessagingHandler) listConversations(ctx context.Context, inpu
 	}
 	page, err := h.messaging.ListConversations(ctx, messagingActor(ctx), messaging.ConversationQuery{
 		WorkspaceID: input.WorkspaceID, Platform: input.Platform, AccountID: input.AccountID,
-		Archived: input.Archived, Limit: input.Limit, Offset: input.Offset, Cursor: cursor,
+		Archived: input.Archived, Search: input.Search, UnreadOnly: input.UnreadOnly, Limit: input.Limit, Offset: input.Offset, Cursor: cursor,
 	})
 	if err != nil {
 		return nil, messagingHTTPError(err, "failed to load messages")
@@ -522,7 +553,7 @@ func (h *EngagementMessagingHandler) listConversationMessages(ctx context.Contex
 		return nil, huma.Error500InternalServerError("failed to load conversation")
 	}
 	return &ListMessagesOutput{Body: MessagePage{
-		Items: page.Items, NextCursor: encodeMessageCursor(page.NextCursor),
+		Items: page.Items, NextCursor: encodeMessageCursor(page.NextCursor), HistoryAvailable: page.HistoryAvailable, Conversation: &page.Conversation,
 	}}, nil
 }
 
@@ -530,8 +561,16 @@ func (h *EngagementMessagingHandler) sendConversationMessage(ctx context.Context
 	if h.messaging == nil {
 		return nil, huma.Error503ServiceUnavailable("messaging service is unavailable")
 	}
-	message, err := h.messaging.QueueMessage(ctx, messagingActor(ctx), input.ConversationID, input.Body.Message)
+	actor := messagingActor(ctx)
+	if actor.CredentialWorkspaceID != "" && actor.CredentialWorkspaceID != input.Body.WorkspaceID {
+		return nil, huma.Error403Forbidden("workspace access denied")
+	}
+	actor.CredentialWorkspaceID = input.Body.WorkspaceID
+	message, err := h.messaging.QueueMessage(ctx, actor, input.ConversationID, input.Body.Message, input.Body.ClientOperationID)
 	if err != nil {
+		if errors.Is(err, messaging.ErrOperationConflict) {
+			return nil, huma.Error409Conflict(err.Error())
+		}
 		if errors.Is(err, messaging.ErrAccessDenied) || errors.Is(err, messaging.ErrNotFound) {
 			return nil, messagingHTTPError(err, "failed to queue message")
 		}
@@ -565,25 +604,56 @@ func (h *EngagementMessagingHandler) refreshEngagementAndMessaging(ctx context.C
 			return h.messaging.RefreshWorkspace(callCtx, messagingActor(ctx), input.Body.WorkspaceID, true)
 		}
 	}
-	return &RefreshCapabilitiesOutput{Body: coordinateCapabilityRefresh(ctx, engagementRefresh, messagingRefresh)}, nil
+	outcome := coordinateCapabilityRefresh(ctx, engagementRefresh, messagingRefresh)
+	if h.engagement != nil && outcome.Engagement.Status == "queued" {
+		var err error
+		outcome.Engagement.JobIDs, err = h.engagement.ActiveRefreshJobIDs(ctx, engagementActor(ctx), input.Body.WorkspaceID)
+		if err != nil {
+			return nil, engagementHTTPError(err, "failed to inspect comment collection jobs")
+		}
+	}
+	if h.messaging != nil && outcome.Messaging.Status == "queued" {
+		var err error
+		outcome.Messaging.JobIDs, err = h.messaging.ActiveRefreshJobIDs(ctx, messagingActor(ctx), input.Body.WorkspaceID)
+		if err != nil {
+			return nil, messagingHTTPError(err, "failed to inspect message collection jobs")
+		}
+	}
+	return &RefreshCapabilitiesOutput{Body: outcome}, nil
 }
 
 func (h *EngagementMessagingHandler) refreshEngagement(ctx context.Context, input *RefreshCapabilitiesInput) (*RefreshCapabilityOutput, error) {
 	if h.engagement == nil {
 		return &RefreshCapabilityOutput{Body: runCapabilityRefresh(ctx, nil)}, nil
 	}
-	return &RefreshCapabilityOutput{Body: runCapabilityRefresh(ctx, func(callCtx context.Context) (int, error) {
+	outcome := runCapabilityRefresh(ctx, func(callCtx context.Context) (int, error) {
 		return h.engagement.RefreshWorkspace(callCtx, engagementActor(ctx), input.Body.WorkspaceID, true)
-	})}, nil
+	})
+	if outcome.Status == "queued" {
+		var err error
+		outcome.JobIDs, err = h.engagement.ActiveRefreshJobIDs(ctx, engagementActor(ctx), input.Body.WorkspaceID)
+		if err != nil {
+			return nil, engagementHTTPError(err, "failed to inspect collection jobs")
+		}
+	}
+	return &RefreshCapabilityOutput{Body: outcome}, nil
 }
 
 func (h *EngagementMessagingHandler) refreshMessaging(ctx context.Context, input *RefreshCapabilitiesInput) (*RefreshCapabilityOutput, error) {
 	if h.messaging == nil {
 		return &RefreshCapabilityOutput{Body: runCapabilityRefresh(ctx, nil)}, nil
 	}
-	return &RefreshCapabilityOutput{Body: runCapabilityRefresh(ctx, func(callCtx context.Context) (int, error) {
+	outcome := runCapabilityRefresh(ctx, func(callCtx context.Context) (int, error) {
 		return h.messaging.RefreshWorkspace(callCtx, messagingActor(ctx), input.Body.WorkspaceID, true)
-	})}, nil
+	})
+	if outcome.Status == "queued" {
+		var err error
+		outcome.JobIDs, err = h.messaging.ActiveRefreshJobIDs(ctx, messagingActor(ctx), input.Body.WorkspaceID)
+		if err != nil {
+			return nil, messagingHTTPError(err, "failed to inspect collection jobs")
+		}
+	}
+	return &RefreshCapabilityOutput{Body: outcome}, nil
 }
 func engagementActor(ctx context.Context) engagement.Actor {
 	return engagement.Actor{

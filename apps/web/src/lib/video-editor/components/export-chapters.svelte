@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { m } from '$lib/paraglide/messages';
-	import { Button } from '$lib/components/ui/button';
-	import { Textarea } from '$lib/components/ui/textarea';
-	import { toast } from 'svelte-sonner';
-	import { chaptersFromMarkers } from '../export/chapters';
+	import { m } from '#lib/paraglide/messages.js';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Textarea } from '#lib/components/ui/textarea/index.ts';
+	import { writeClipboardText } from '#lib/clipboard.ts';
+	import { showToast } from '#lib/toast.ts';
+	import { chaptersFromMarkers } from '../export/cut-list';
 	import type { TimelineMarker } from '../project/types';
 
 	let {
@@ -16,10 +17,10 @@
 	let text = $derived(generated);
 	async function copy(): Promise<void> {
 		try {
-			await navigator.clipboard.writeText(text);
-			toast.success(m.video_editor_chapters_copied());
+			await writeClipboardText(text);
+			showToast(m.video_editor_chapters_copied(), 'success');
 		} catch {
-			toast.error(m.video_editor_chapters_copy_failed());
+			showToast(m.video_editor_chapters_copy_failed(), 'error');
 		}
 	}
 </script>
@@ -48,8 +49,6 @@
 					>{m.video_editor_chapters_copy()}</Button
 				>
 			</div>
-		{:else}
-			<p class="text-xs text-[var(--video-editor-muted)]">{m.video_editor_chapters_empty()}</p>
 		{/if}
 	</div>
 </details>

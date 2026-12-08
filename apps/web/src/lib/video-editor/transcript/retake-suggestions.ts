@@ -8,9 +8,12 @@ const MAX_INTERRUPTION_WORDS = 8;
 const MAX_RESTART_SECONDS = 12;
 const MIN_RESTART_PAUSE_SECONDS = 0.3;
 const MAX_WORD_GAP_SECONDS = 4;
+/** Whisper word timings can overlap by a few hundredths; that is still one run of speech. */
+const WORD_OVERLAP_TOLERANCE_SECONDS = 0.1;
 const RESTART_PADDING_SECONDS = 0.08;
 const CONTEXT_WORDS = 16;
 const SENTENCE_END = /[.!?。！？]["'”’)]*$/u;
+const CLAUSE_END = /[,;:.!?、，。！？]["'”’)]*$/u;
 
 export interface RetakeSuggestion {
 	id: string;
@@ -57,7 +60,8 @@ function sourceRuns(words: readonly TranscriptSourceWord[]): TranscriptSourceWor
 			}
 			if (
 				previous &&
-				(word.start < previous.end || word.start - previous.end > MAX_WORD_GAP_SECONDS)
+				(word.start < previous.end - WORD_OVERLAP_TOLERANCE_SECONDS ||
+					word.start - previous.end > MAX_WORD_GAP_SECONDS)
 			) {
 				runs.push(run);
 				run = [];
@@ -94,9 +98,17 @@ export function suggestRetakes(words: readonly TranscriptSourceWord[]): RetakeSu
 				const next = run[restart]!;
 				const previous = run[restart - 1]!;
 				if (next.start - first.start > MAX_RESTART_SECONDS) break;
-				if (next.start - previous.end < MIN_RESTART_PAUSE_SECONDS) continue;
+				// A restart follows a breath or a spoken boundary the transcript punctuates.
+				if (
+					next.start - previous.end < MIN_RESTART_PAUSE_SECONDS &&
+					!CLAUSE_END.test(previous.text)
+				)
+					continue;
 				const attempt = run.slice(start, restart);
-				if (attempt.some((word) => SENTENCE_END.test(word.text))) break;
+				// The repeated phrase stays inside one sentence, but the words between the takes
+				// may end it: "...every week. Actually, let me say that again, ...every week".
+				const sentenceEnd = attempt.findIndex((word) => SENTENCE_END.test(word.text));
+				if (sentenceEnd >= 0 && sentenceEnd < MIN_REPEATED_WORDS - 1) break;
 				let repeated = 0;
 				while (
 					repeated < Math.min(restart - start, MAX_REPEATED_WORDS) &&
@@ -107,6 +119,7 @@ export function suggestRetakes(words: readonly TranscriptSourceWord[]): RetakeSu
 				}
 				if (
 					repeated < MIN_REPEATED_WORDS ||
+					(sentenceEnd >= 0 && sentenceEnd < repeated - 1) ||
 					restart + repeated >= run.length ||
 					restart - start - repeated > MAX_INTERRUPTION_WORDS ||
 					new Set(normalized.slice(start, start + repeated)).size < MIN_DISTINCT_WORDS

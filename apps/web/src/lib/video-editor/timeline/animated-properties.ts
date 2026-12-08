@@ -9,7 +9,7 @@ import type {
 	KeyframeProperty,
 	TimelineItem,
 	VectorKeyframeProperty
-} from '$lib/video-editor/project/types';
+} from '#lib/video-editor/project/types.ts';
 import { activeValueAt } from './keyframe-interpolation';
 import {
 	activeVectorKeyframes,
@@ -22,10 +22,8 @@ import {
 	getAnimatableEffectPropertiesForItem,
 	isEffectKeyframeProperty,
 	resolveAnimatedEffectsAt
-} from '$lib/video-editor/effects/effect-keyframes';
-import { applyMotionModifiers } from './motion-modifier-eval';
+} from '#lib/video-editor/effects/effect-keyframes.ts';
 import { applyMotionAnimationLayers } from './motion-layer-eval';
-import { resolveItemPropertyRuntime } from './property-runtime';
 import {
 	clonePathVertices,
 	isPathVertexKeyframeProperty,
@@ -37,14 +35,16 @@ import {
 	cropSourceDimensions,
 	cropWithPropertyPixels,
 	type CropKeyframeProperty
-} from '$lib/video-editor/media/crop-properties';
+} from '#lib/video-editor/media/crop-properties.ts';
 
 export interface AnimatedItemMotionContext {
 	fps: number;
 	frameWidth: number;
 	frameHeight: number;
-	/** Items in the active sequence, used by links and expression references. */
+	/** Items in the active sequence, used to resolve transform parents. */
 	items?: readonly TimelineItem[];
+	/** The owning sequence's index, kept in sync with items by its store or renderer. */
+	itemById?: ReadonlyMap<string, TimelineItem>;
 }
 
 const VISUAL_PROPERTIES: KeyframeProperty[] = [
@@ -160,7 +160,9 @@ export function resolveAnimatedItemAt(
 ): TimelineItem {
 	const resolved = resolveAnimatedItemLocalAt(item, absoluteFrame, motionContext);
 	if (!motionContext?.items || !item.transformParent) return resolved;
-	const itemsById = new Map(motionContext.items.map((candidate) => [candidate.id, candidate]));
+	const itemsById =
+		motionContext.itemById ??
+		new Map(motionContext.items.map((candidate) => [candidate.id, candidate]));
 	const world = resolveTransformHierarchy(item, {
 		getItem: (itemId) => itemsById.get(itemId),
 		resolveLocal: (candidate) =>
@@ -203,16 +205,8 @@ export function resolveAnimatedItemLocalAt(
 	absoluteFrame: number,
 	motionContext?: AnimatedItemMotionContext
 ): TimelineItem {
-	let resolved = resolvePreExpressionItemAt(item, absoluteFrame);
-	if (motionContext?.items) {
-		resolved = resolveItemPropertyRuntime(item, resolved, {
-			absoluteFrame,
-			fps: motionContext.fps,
-			items: motionContext.items,
-			resolvePreExpressionItem: resolvePreExpressionItemAt
-		});
-	}
-	if (motionContext && (item.motionLayers?.length || item.motionModifiers?.length)) {
+	const resolved = resolveKeyframedItemAt(item, absoluteFrame);
+	if (motionContext && item.motionLayers?.length) {
 		const transform = resolved.transform ?? {};
 		const base: import('./motion-presets').ResolvedMotionTransform = {
 			x: transform.x ?? 0,
@@ -225,13 +219,7 @@ export function resolveAnimatedItemLocalAt(
 			opacity: transform.opacity ?? 1
 		};
 		const layered = applyMotionAnimationLayers(base, item.motionLayers, absoluteFrame - item.from);
-		const animated = applyMotionModifiers(layered, item.motionModifiers, {
-			frame: absoluteFrame - item.from,
-			fps: motionContext.fps,
-			frameWidth: motionContext.frameWidth,
-			frameHeight: motionContext.frameHeight
-		});
-		resolved = { ...resolved, transform: { ...transform, ...animated } };
+		return { ...resolved, transform: { ...transform, ...layered } };
 	}
 	return resolved;
 }
@@ -259,10 +247,8 @@ export function resolvedTransformForItem(
 	};
 }
 
-export function resolvePreExpressionItemAt(
-	item: TimelineItem,
-	absoluteFrame: number
-): TimelineItem {
+/** The item with its keyframes and keyframed effects applied at a timeline frame. */
+export function resolveKeyframedItemAt(item: TimelineItem, absoluteFrame: number): TimelineItem {
 	let resolved: TimelineItem = {
 		...item,
 		transform: item.transform ? { ...item.transform } : undefined,

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { QueryClient } from '@tanstack/svelte-query';
 import AuthorizePage from './oauth-authorize-page.svelte';
-import type { Workspace } from '$lib/api/client';
+import type { SocialAccount, Workspace } from '#lib/api/client.ts';
 import '../../layout.css';
 
 function workspace(id: string, name: string): Workspace {
@@ -12,6 +12,8 @@ function workspace(id: string, name: string): Workspace {
 		role: 'admin',
 		avatar_url: '',
 		can_edit: true,
+		can_connect: true,
+		can_approve: true,
 		color: '',
 		created_at: '2026-01-01T00:00:00Z',
 		organization_id: '',
@@ -26,17 +28,11 @@ const mocks = (() => {
 	type PageValue = { url: URL };
 	type Subscriber<T> = (value: T) => void;
 
-	const pageValue: PageValue = {
+	const pageValue = $state<PageValue>({
 		url: new URL(
 			'http://localhost/oauth/authorize?response_type=code&redirect_uri=https%3A%2F%2Fclient.example%2Fcallback&code_challenge=challenge&code_challenge_method=S256'
 		)
-	};
-	const pageStore = {
-		subscribe(run: Subscriber<PageValue>) {
-			run(pageValue);
-			return () => undefined;
-		}
-	};
+	});
 	const authValue = {
 		user: { id: 'user-1' },
 		isLoading: false,
@@ -54,7 +50,6 @@ const mocks = (() => {
 		get: vi.fn(),
 		post: vi.fn(),
 		pageValue,
-		pageStore,
 		authStore,
 		workspace: {
 			currentWorkspace: workspace('workspace-1', 'Workspace One'),
@@ -70,7 +65,7 @@ const mocks = (() => {
 function renderAuthorizePage() {
 	return render(AuthorizePage, {
 		dependencies: {
-			page: mocks.pageStore,
+			page: mocks.pageValue,
 			auth: mocks.authStore,
 			workspace: mocks.workspace,
 			get: mocks.get,
@@ -159,15 +154,19 @@ describe('OAuth authorization request validation', () => {
 			}
 			const workspaceID = options?.params?.query?.workspace_id;
 			if (workspaceID === 'workspace-empty') return { data: [], error: undefined };
+			const account: Pick<SocialAccount, 'id' | 'account_username' | 'platform' | 'is_active'> &
+				Partial<Pick<SocialAccount, 'account_avatar_url'>> = {
+				id: `account-${workspaceID}`,
+				account_username: `account-${workspaceID}`,
+				platform: 'x',
+				is_active: true
+			};
+			// Only the first workspace carries a photo; its consent row must render it.
+			if (workspaceID === 'workspace-1') {
+				account.account_avatar_url = 'https://example.com/photo.png';
+			}
 			return {
-				data: [
-					{
-						id: `account-${workspaceID}`,
-						account_username: `account-${workspaceID}`,
-						platform: 'x',
-						is_active: true
-					}
-				],
+				data: [account],
 				error: undefined
 			};
 		});
@@ -177,6 +176,13 @@ describe('OAuth authorization request validation', () => {
 		await expect.element(screen.getByText('Workflow app', { exact: true })).toBeVisible();
 		await screen.getByText('Select all eligible workspaces').click();
 		await expect.element(screen.getByText('account-workspace-2')).toBeVisible();
+		// The consent row shows the caller-supplied photo; the grant payload below stays identical.
+		const photoRow = screen
+			.getByText('account-workspace-1', { exact: true })
+			.element()
+			.closest('label');
+		if (!photoRow) throw new Error('Consent account row is unavailable');
+		expect(photoRow.querySelector('img[src="https://example.com/photo.png"]')).not.toBeNull();
 		await expect.element(screen.getByText('Empty Workspace')).toBeVisible();
 		await screen.getByRole('button', { name: 'Authorize' }).click();
 

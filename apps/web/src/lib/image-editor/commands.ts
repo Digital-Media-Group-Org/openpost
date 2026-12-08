@@ -1,3 +1,6 @@
+import { formatShortcut, shortcutBinding } from '#lib/shortcuts.ts';
+import type { ImageEditorTool } from './types';
+
 export type ImageEditorCommandID =
 	| 'save'
 	| 'save_to_openpost'
@@ -5,6 +8,7 @@ export type ImageEditorCommandID =
 	| 'create_checkpoint'
 	| 'save_template'
 	| 'resize_design'
+	| 'resize_into_copies'
 	| 'export_project'
 	| 'import_project'
 	| 'export_design'
@@ -18,6 +22,14 @@ export type ImageEditorCommandID =
 	| 'merge_selected'
 	| 'flatten_page'
 	| 'remove_background'
+	| 'cut_out_subject'
+	| 'fill_page'
+	| 'bring_to_front'
+	| 'bring_forward'
+	| 'send_backward'
+	| 'send_to_back'
+	| 'toggle_visibility'
+	| 'toggle_lock'
 	| 'select_all'
 	| 'deselect'
 	| 'selection_invert'
@@ -58,8 +70,6 @@ export type ImageEditorCommandID =
 	| 'tool_hand'
 	| 'tool_zoom';
 
-import type { ImageEditorTool } from './types';
-
 export type ImageEditorCommandCategory =
 	| 'file'
 	| 'edit'
@@ -76,6 +86,8 @@ export type ImageEditorCommandAvailability =
 	| 'selection'
 	| 'pixel_selection'
 	| 'layer_selection'
+	| 'layer_selection_any'
+	| 'layer_selection_unlocked'
 	| 'multi_selection'
 	| 'group_selection'
 	| 'clipboard'
@@ -86,25 +98,20 @@ export type ImageEditorCommandAvailability =
 export type ImageEditorCommandMobileGroup = 'select' | 'draw' | 'retouch';
 export type ImageEditorCommandRailSlot =
 	| 'select'
-	| 'pixel_select'
-	| 'lasso'
-	| 'magic_select'
 	| 'crop'
-	| 'eyedropper'
 	| 'text'
 	| 'shape'
-	| 'pencil'
-	| 'fill'
-	| 'erase'
-	| 'hand'
-	| 'zoom';
+	| 'draw'
+	| 'eyedropper'
+	| 'view';
 
 export interface ImageEditorCommandShortcut {
 	key: string;
+	/** Physical key fallback for punctuation whose character changes with Shift, such as ] and }. */
+	code?: string;
 	primary?: boolean;
 	shift?: boolean;
 	alt?: boolean;
-	display?: string;
 }
 
 export interface ImageEditorCommandDescriptor {
@@ -169,6 +176,14 @@ export const IMAGE_EDITOR_COMMANDS: readonly ImageEditorCommandDescriptor[] = [
 		menuOrder: 50
 	},
 	{
+		id: 'resize_into_copies',
+		category: 'file',
+		shortcuts: [],
+		availability: 'editable',
+		audience: 'cloud',
+		menuOrder: 51
+	},
+	{
 		id: 'export_project',
 		category: 'file',
 		shortcuts: [],
@@ -230,12 +245,70 @@ export const IMAGE_EDITOR_COMMANDS: readonly ImageEditorCommandDescriptor[] = [
 		menuOrder: 20
 	},
 	{
-		id: 'remove_background',
+		id: 'bring_to_front',
+		category: 'layer',
+		shortcuts: [{ key: ']', code: 'BracketRight', primary: true, shift: true }],
+		availability: 'layer_selection_unlocked',
+		separatorBefore: true,
+		menuOrder: 22
+	},
+	{
+		id: 'bring_forward',
+		category: 'layer',
+		shortcuts: [{ key: ']', code: 'BracketRight', primary: true }],
+		availability: 'layer_selection_unlocked',
+		menuOrder: 23
+	},
+	{
+		id: 'send_backward',
+		category: 'layer',
+		shortcuts: [{ key: '[', code: 'BracketLeft', primary: true }],
+		availability: 'layer_selection_unlocked',
+		menuOrder: 24
+	},
+	{
+		id: 'send_to_back',
+		category: 'layer',
+		shortcuts: [{ key: '[', code: 'BracketLeft', primary: true, shift: true }],
+		availability: 'layer_selection_unlocked',
+		menuOrder: 25
+	},
+	{
+		id: 'toggle_visibility',
+		category: 'layer',
+		shortcuts: [{ key: 'h', primary: true, shift: true }],
+		availability: 'layer_selection_any',
+		separatorBefore: true,
+		menuOrder: 26
+	},
+	{
+		id: 'toggle_lock',
+		category: 'layer',
+		shortcuts: [{ key: 'l', primary: true, shift: true }],
+		availability: 'layer_selection_any',
+		menuOrder: 27
+	},
+	{
+		id: 'fill_page',
 		category: 'layer',
 		shortcuts: [],
 		availability: 'image_selection',
 		separatorBefore: true,
+		menuOrder: 28
+	},
+	{
+		id: 'remove_background',
+		category: 'layer',
+		shortcuts: [],
+		availability: 'image_selection',
 		menuOrder: 30
+	},
+	{
+		id: 'cut_out_subject',
+		category: 'layer',
+		shortcuts: [],
+		availability: 'image_selection',
+		menuOrder: 31
 	},
 	{
 		id: 'rasterize',
@@ -303,15 +376,15 @@ export const IMAGE_EDITOR_COMMANDS: readonly ImageEditorCommandDescriptor[] = [
 		category: 'edit',
 		shortcuts: [{ key: 'c', primary: true }],
 		availability: 'selection',
-		separatorBefore: true,
-		menuOrder: 30
+		menuOrder: 40
 	},
 	{
 		id: 'cut',
 		category: 'edit',
 		shortcuts: [{ key: 'x', primary: true }],
 		availability: 'selection',
-		menuOrder: 40
+		separatorBefore: true,
+		menuOrder: 30
 	},
 	{
 		id: 'paste',
@@ -323,10 +396,7 @@ export const IMAGE_EDITOR_COMMANDS: readonly ImageEditorCommandDescriptor[] = [
 	{
 		id: 'delete',
 		category: 'edit',
-		shortcuts: [
-			{ key: 'delete', display: 'Delete' },
-			{ key: 'backspace', display: '⌫' }
-		],
+		shortcuts: [{ key: 'backspace' }, { key: 'delete' }],
 		availability: 'selection',
 		menuOrder: 60
 	},
@@ -465,7 +535,7 @@ export const IMAGE_EDITOR_COMMANDS: readonly ImageEditorCommandDescriptor[] = [
 		availability: 'editable',
 		tool: 'marquee',
 		mobileGroup: 'select',
-		railSlot: 'pixel_select'
+		railSlot: 'select'
 	},
 	{
 		id: 'tool_ellipse_marquee',
@@ -474,7 +544,7 @@ export const IMAGE_EDITOR_COMMANDS: readonly ImageEditorCommandDescriptor[] = [
 		availability: 'editable',
 		tool: 'ellipse_marquee',
 		mobileGroup: 'select',
-		railSlot: 'pixel_select'
+		railSlot: 'select'
 	},
 	{
 		id: 'tool_lasso',
@@ -483,7 +553,7 @@ export const IMAGE_EDITOR_COMMANDS: readonly ImageEditorCommandDescriptor[] = [
 		availability: 'editable',
 		tool: 'lasso',
 		mobileGroup: 'select',
-		railSlot: 'lasso'
+		railSlot: 'select'
 	},
 	{
 		id: 'tool_polygonal_lasso',
@@ -492,7 +562,7 @@ export const IMAGE_EDITOR_COMMANDS: readonly ImageEditorCommandDescriptor[] = [
 		availability: 'editable',
 		tool: 'polygonal_lasso',
 		mobileGroup: 'select',
-		railSlot: 'lasso'
+		railSlot: 'select'
 	},
 	{
 		id: 'tool_magic_wand',
@@ -501,16 +571,16 @@ export const IMAGE_EDITOR_COMMANDS: readonly ImageEditorCommandDescriptor[] = [
 		availability: 'editable',
 		tool: 'magic_wand',
 		mobileGroup: 'select',
-		railSlot: 'magic_select'
+		railSlot: 'select'
 	},
 	{
 		id: 'tool_pencil',
 		category: 'tools',
-		shortcuts: [{ key: 'b', display: 'B / P' }, { key: 'p' }],
+		shortcuts: [{ key: 'b' }, { key: 'p' }],
 		availability: 'editable',
 		tool: 'pencil',
 		mobileGroup: 'draw',
-		railSlot: 'pencil'
+		railSlot: 'draw'
 	},
 	{
 		id: 'tool_eraser',
@@ -519,7 +589,7 @@ export const IMAGE_EDITOR_COMMANDS: readonly ImageEditorCommandDescriptor[] = [
 		availability: 'editable',
 		tool: 'eraser',
 		mobileGroup: 'retouch',
-		railSlot: 'erase'
+		railSlot: 'draw'
 	},
 	{
 		id: 'tool_magic_eraser',
@@ -528,7 +598,7 @@ export const IMAGE_EDITOR_COMMANDS: readonly ImageEditorCommandDescriptor[] = [
 		availability: 'editable',
 		tool: 'magic_eraser',
 		mobileGroup: 'retouch',
-		railSlot: 'erase'
+		railSlot: 'draw'
 	},
 	{
 		id: 'tool_bucket',
@@ -537,7 +607,7 @@ export const IMAGE_EDITOR_COMMANDS: readonly ImageEditorCommandDescriptor[] = [
 		availability: 'editable',
 		tool: 'bucket',
 		mobileGroup: 'draw',
-		railSlot: 'fill'
+		railSlot: 'draw'
 	},
 	{
 		id: 'tool_gradient',
@@ -546,7 +616,7 @@ export const IMAGE_EDITOR_COMMANDS: readonly ImageEditorCommandDescriptor[] = [
 		availability: 'editable',
 		tool: 'gradient',
 		mobileGroup: 'draw',
-		railSlot: 'fill'
+		railSlot: 'draw'
 	},
 	{
 		id: 'tool_eyedropper',
@@ -564,7 +634,7 @@ export const IMAGE_EDITOR_COMMANDS: readonly ImageEditorCommandDescriptor[] = [
 		availability: 'always',
 		tool: 'hand',
 		mobileGroup: 'select',
-		railSlot: 'hand'
+		railSlot: 'view'
 	},
 	{
 		id: 'tool_zoom',
@@ -573,7 +643,7 @@ export const IMAGE_EDITOR_COMMANDS: readonly ImageEditorCommandDescriptor[] = [
 		availability: 'always',
 		tool: 'zoom',
 		mobileGroup: 'select',
-		railSlot: 'zoom'
+		railSlot: 'view'
 	}
 ] as const;
 
@@ -624,16 +694,38 @@ export function imageEditorCommandsForRail(): ImageEditorCommandDescriptor[] {
 	});
 }
 
+export function imageEditorCommandsForRailSlot(
+	slot: ImageEditorCommandRailSlot
+): ImageEditorCommandDescriptor[] {
+	return IMAGE_EDITOR_COMMANDS.filter((command) => command.railSlot === slot);
+}
+
 export function imageEditorCommandForKeyboardEvent(
-	event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'isComposing'>
+	event: Pick<
+		KeyboardEvent,
+		'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'isComposing'
+	> &
+		Partial<Pick<KeyboardEvent, 'code'>>
 ): ImageEditorCommandID | null {
 	if (event.isComposing) return null;
-	const key = event.key.toLowerCase();
 	const primary = event.metaKey || event.ctrlKey;
+	// Keep Latin layouts character-based, including AZERTY/Dvorak. Only plain
+	// tool keys fall back to their physical location under non-Latin layouts.
+	const typedKey = event.key.toLowerCase();
+	const physicalToolKey =
+		!primary &&
+		!event.altKey &&
+		/^[\p{L}\p{M}]+$/u.test(typedKey) &&
+		!/\p{Script=Latin}/u.test(typedKey) &&
+		/^Key[A-Z]$/.test(event.code ?? '')
+			? event.code!.slice(3).toLowerCase()
+			: null;
 	for (const command of IMAGE_EDITOR_COMMANDS) {
 		for (const shortcut of command.shortcuts) {
 			if (
-				shortcut.key === key &&
+				(shortcut.key === typedKey ||
+					(shortcut.code !== undefined && shortcut.code === event.code) ||
+					(command.tool && shortcut.key === physicalToolKey)) &&
 				Boolean(shortcut.primary) === primary &&
 				Boolean(shortcut.shift) === event.shiftKey &&
 				Boolean(shortcut.alt) === event.altKey
@@ -644,36 +736,11 @@ export function imageEditorCommandForKeyboardEvent(
 	return null;
 }
 
+/** Menus and tooltips show the first binding in the shared shortcut format. */
 export function imageEditorShortcutLabel(
 	command: ImageEditorCommandDescriptor,
-	primaryLabel: string
+	platform?: string
 ): string {
 	const shortcut = command.shortcuts[0];
-	if (!shortcut) return '';
-	if (shortcut.display) return shortcut.display;
-	return [
-		shortcut.primary ? primaryLabel : '',
-		shortcut.shift ? '⇧' : '',
-		shortcut.key.length === 1 ? shortcut.key.toUpperCase() : shortcut.key
-	]
-		.filter(Boolean)
-		.join(' ');
-}
-
-export function duplicateImageEditorShortcuts(): string[] {
-	const seen = new Set<string>();
-	const duplicates = new Set<string>();
-	for (const command of IMAGE_EDITOR_COMMANDS) {
-		for (const shortcut of command.shortcuts) {
-			const key = [
-				shortcut.primary ? 'primary' : '',
-				shortcut.shift ? 'shift' : '',
-				shortcut.alt ? 'alt' : '',
-				shortcut.key
-			].join('+');
-			if (seen.has(key)) duplicates.add(key);
-			else seen.add(key);
-		}
-	}
-	return [...duplicates];
+	return shortcut ? formatShortcut(shortcutBinding(shortcut), platform) : '';
 }

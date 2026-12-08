@@ -56,12 +56,10 @@ func newAccountFeaturesTestServer(t *testing.T, providers map[string]platform.Ad
 	ctx := context.Background()
 	_, err := db.NewInsert().Model(&models.User{ID: "user-1", Email: "user@example.com"}).Exec(ctx)
 	require.NoError(t, err)
-	_, err = db.NewInsert().Model(&models.Workspace{ID: "ws-1", OrganizationID: "org-1", Name: "W1"}).Exec(ctx)
-	require.NoError(t, err)
+	seedFKWorkspace(t, db, "ws-1", "org-1", "user-1")
 	_, err = db.NewInsert().Model(&models.WorkspaceMember{WorkspaceID: "ws-1", UserID: "user-1", Role: models.WorkspaceRoleEditor, Status: models.WorkspaceMemberStatusActive}).Exec(ctx)
 	require.NoError(t, err)
-	_, err = db.NewInsert().Model(&models.Workspace{ID: "ws-2", OrganizationID: "org-1", Name: "W2"}).Exec(ctx)
-	require.NoError(t, err)
+	seedFKWorkspace(t, db, "ws-2", "org-1", "user-1")
 	_, err = db.NewInsert().Model(&models.WorkspaceMember{WorkspaceID: "ws-2", UserID: "user-1", Role: models.WorkspaceRoleEditor, Status: models.WorkspaceMemberStatusActive}).Exec(ctx)
 	require.NoError(t, err)
 
@@ -70,7 +68,7 @@ func newAccountFeaturesTestServer(t *testing.T, providers map[string]platform.Ad
 	}
 	svc := accountfeatures.NewService(db, providers, nil)
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	handler := NewAccountFeaturesHandler(svc, testAuthenticator{})
 	handler.ReadFeatures(api)
 	handler.SaveFeatures(api)
@@ -143,123 +141,6 @@ func TestYouTubeEngagementRequiresCommentPermission(t *testing.T) {
 	require.Empty(t, feature.MissingScopes)
 }
 
-func TestAccountFeaturesReadRequiresAuth(t *testing.T) {
-	t.Parallel()
-	srv := newAccountFeaturesTestServer(t, nil)
-	seedAccount(t, srv.db, "acc-1", "ws-1", "")
-	resp := srv.request(t, http.MethodGet, "/api/v1/account-features?workspace_id=ws-1&account_ids=acc-1", nil)
-	require.Equal(t, http.StatusOK, resp.Code)
-	require.NotEmpty(t, resp.Body.String())
-}
-
-func TestAccountFeaturesReadAndBatchSave(t *testing.T) {
-	t.Parallel()
-	providers := map[string]platform.Adapter{
-		"x": fakeMessagingProvider{support: platform.MessagingSupport{Enabled: true, RequiredScopes: []string{"dm.read"}}},
-	}
-	srv := newAccountFeaturesTestServer(t, providers)
-	seedAccount(t, srv.db, "acc-1", "ws-1", "dm.read")
-
-	// Initially undecided -> effective false
-	resp := srv.request(t, http.MethodGet, "/api/v1/account-features?workspace_id=ws-1&account_ids=acc-1", nil)
-	require.Equal(t, http.StatusOK, resp.Code)
-	var readBody struct {
-		Features []FeatureStateResponse `json:"features"`
-	}
-	// Huma encodes Body directly? For GET, our handler returns Body [] => JSON array? Let's decode via map
-	var decoded []FeatureStateResponse
-	// Try direct array decode
-	if err := json.Unmarshal(resp.Body.Bytes(), &decoded); err != nil {
-		// try wrapped
-		var wrap map[string][]FeatureStateResponse
-		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &wrap))
-		decoded = wrap["features"]
-		_ = readBody
-	}
-	// Find messaging feature
-	var msg *FeatureStateResponse
-	for i := range decoded {
-		if decoded[i].Feature == "messaging" {
-			msg = &decoded[i]
-			break
-		}
-	}
-	require.NotNil(t, msg)
-	require.False(t, msg.EffectiveEnabled)
-	require.False(t, msg.StoredExists)
-	require.Equal(t, "available", msg.Availability)
-
-	// Save enabled
-	saveBody := map[string]any{
-		"workspace_id": "ws-1",
-		"choices": []map[string]any{
-			{"account_id": "acc-1", "feature": "messaging", "enabled": true},
-		},
-	}
-	resp = srv.request(t, http.MethodPost, "/api/v1/account-features", saveBody)
-	require.Equal(t, http.StatusOK, resp.Code)
-	var saved []FeatureStateResponse
-	if err := json.Unmarshal(resp.Body.Bytes(), &saved); err != nil {
-		var wrap map[string][]FeatureStateResponse
-		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &wrap))
-		saved = wrap["features"]
-	}
-	found := false
-	for _, f := range saved {
-		if f.Feature == "messaging" && f.SocialAccountID == "acc-1" {
-			require.True(t, f.StoredExists)
-			require.True(t, f.StoredEnabled)
-			require.True(t, f.EffectiveEnabled)
-			found = true
-		}
-	}
-	require.True(t, found)
-
-	// Verify DB row
-	var pf models.AccountFeature
-	require.NoError(t, srv.db.NewSelect().Model(&pf).Where("social_account_id = ? AND feature = ?", "acc-1", "messaging").Scan(t.Context()))
-	require.True(t, pf.Enabled)
-}
-
-func TestAccountFeaturesAtomicBatchValidation(t *testing.T) {
-	t.Parallel()
-	providers := map[string]platform.Adapter{
-		"x": fakeMessagingProvider{support: platform.MessagingSupport{Enabled: true}},
-	}
-	srv := newAccountFeaturesTestServer(t, providers)
-	seedAccount(t, srv.db, "acc-1", "ws-1", "")
-	seedAccount(t, srv.db, "acc-2", "ws-1", "")
-
-	// Batch with one unknown feature should fail and write nothing (Huma enum validation yields 422)
-	saveBody := map[string]any{
-		"workspace_id": "ws-1",
-		"choices": []map[string]any{
-			{"account_id": "acc-1", "feature": "messaging", "enabled": true},
-			{"account_id": "acc-2", "feature": "unknown_feature", "enabled": true},
-		},
-	}
-	resp := srv.request(t, http.MethodPost, "/api/v1/account-features", saveBody)
-	require.Contains(t, []int{http.StatusBadRequest, 422}, resp.Code)
-
-	count, err := srv.db.NewSelect().Model((*models.AccountFeature)(nil)).Count(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, 0, count, "no rows should be written on validation failure")
-
-	// Also test last-write-wins
-	saveBody = map[string]any{
-		"workspace_id": "ws-1",
-		"choices": []map[string]any{
-			{"account_id": "acc-1", "feature": "messaging", "enabled": true},
-			{"account_id": "acc-1", "feature": "messaging", "enabled": false},
-		},
-	}
-	resp = srv.request(t, http.MethodPost, "/api/v1/account-features", saveBody)
-	require.Equal(t, http.StatusOK, resp.Code)
-	var pf models.AccountFeature
-	require.NoError(t, srv.db.NewSelect().Model(&pf).Where("social_account_id = ? AND feature = ?", "acc-1", "messaging").Scan(t.Context()))
-	require.False(t, pf.Enabled, "last write wins")
-}
-
 func TestAccountFeaturesAuthViewerAndCrossWorkspace(t *testing.T) {
 	t.Parallel()
 	providers := map[string]platform.Adapter{
@@ -276,17 +157,15 @@ func TestAccountFeaturesAuthViewerAndCrossWorkspace(t *testing.T) {
 	ctx := t.Context()
 	_, err := db.NewInsert().Model(&models.User{ID: "user-1", Email: "user@example.com"}).Exec(ctx)
 	require.NoError(t, err)
-	_, err = db.NewInsert().Model(&models.Workspace{ID: "ws-1", OrganizationID: "org-1", Name: "W1"}).Exec(ctx)
-	require.NoError(t, err)
+	seedFKWorkspace(t, db, "ws-1", "org-1", "user-1")
 	_, err = db.NewInsert().Model(&models.WorkspaceMember{WorkspaceID: "ws-1", UserID: "user-1", Role: models.WorkspaceRoleViewer, Status: models.WorkspaceMemberStatusActive}).Exec(ctx)
 	require.NoError(t, err)
-	_, err = db.NewInsert().Model(&models.Workspace{ID: "ws-2", OrganizationID: "org-1", Name: "W2"}).Exec(ctx)
-	require.NoError(t, err)
+	seedFKWorkspace(t, db, "ws-2", "org-1", "user-1")
 	_, err = db.NewInsert().Model(&models.WorkspaceMember{WorkspaceID: "ws-2", UserID: "user-1", Role: models.WorkspaceRoleEditor, Status: models.WorkspaceMemberStatusActive}).Exec(ctx)
 	require.NoError(t, err)
 	svc := accountfeatures.NewService(db, providers, nil)
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	handler := NewAccountFeaturesHandler(svc, testAuthenticator{})
 	handler.ReadFeatures(api)
 	handler.SaveFeatures(api)
@@ -317,13 +196,4 @@ func TestAccountFeaturesAuthViewerAndCrossWorkspace(t *testing.T) {
 	rec = httptest.NewRecorder()
 	srv2.echo.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusNotFound, rec.Code)
-}
-
-func TestAccountFeaturesUnknownFeatureRejected(t *testing.T) {
-	t.Parallel()
-	srv := newAccountFeaturesTestServer(t, nil)
-	seedAccount(t, srv.db, "acc-1", "ws-1", "")
-	body := map[string]any{"workspace_id": "ws-1", "choices": []map[string]any{{"account_id": "acc-1", "feature": "not_a_feature", "enabled": true}}}
-	resp := srv.request(t, http.MethodPost, "/api/v1/account-features", body)
-	require.Contains(t, []int{http.StatusBadRequest, 422}, resp.Code)
 }

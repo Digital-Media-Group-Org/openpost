@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { m } from '$lib/paraglide/messages';
-	import { ThemeIcon } from '$lib/themes/icons';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
 
 	type Props = {
 		id: string;
@@ -48,23 +49,28 @@
 			{minlength}
 			{maxlength}
 			aria-describedby={describedby}
-			class="pr-12"
+			class="pe-12"
 		/>
-		<Button
-			type="button"
-			variant="ghost"
-			size="icon-sm"
-			class="absolute top-1/2 right-0 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-			aria-label={visible ? m.auth_password_hide() : m.auth_password_show()}
-			aria-pressed={visible}
-			onclick={() => (visible = !visible)}
-			{disabled}
-		>
-			{#if visible}
-				<ThemeIcon role="eye-off" />
-			{:else}
-				<ThemeIcon role="eye" />
-			{/if}
-		</Button>
+		<Tip label={visible ? m.auth_password_hide() : m.auth_password_show()}>
+			{#snippet trigger(tipProps)}
+				<Button
+					{...tipProps}
+					type="button"
+					variant="ghost"
+					size="icon-sm"
+					class="absolute end-0 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+					aria-label={visible ? m.auth_password_hide() : m.auth_password_show()}
+					aria-pressed={visible}
+					onclick={() => (visible = !visible)}
+					{disabled}
+				>
+					{#if visible}
+						<ThemeIcon role="eye-off" />
+					{:else}
+						<ThemeIcon role="eye" />
+					{/if}
+				</Button>
+			{/snippet}
+		</Tip>
 	</div>
 </div>

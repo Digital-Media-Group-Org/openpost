@@ -1,8 +1,13 @@
+import type { HandleClientError } from '@sveltejs/kit/hooks';
+
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof -- SvelteKit delivers untyped errors to this boundary; the helpers below narrow them before use. */
-import type { HandleClientError } from '@sveltejs/kit';
-import { installMaintainerDiagnosticsCapture } from '$lib/diagnostics-report';
-import { installCryptoRandomUUID } from '$lib/crypto-random-uuid';
-import { configureProfiling } from '$lib/performance/profiling';
+import { captureXMessagingCallback } from '#lib/auth/x-messaging.ts';
+
+import { installMaintainerDiagnosticsCapture } from '#lib/diagnostics-report.ts';
+import { installCryptoRandomUUID } from '#lib/crypto-random-uuid.ts';
+import { configureProfiling } from '#lib/performance/profiling.ts';
+import { getLocale, getTextDirection } from '#lib/paraglide/runtime.js';
+import { m } from '#lib/paraglide/messages.js';
 import {
 	captureClientException,
 	createChunkRecovery,
@@ -46,18 +51,61 @@ function createAppChunkRecovery() {
 let chunkRecovery = createAppChunkRecovery();
 let uninstallChunkRecovery: (() => void) | null = null;
 let uninstallErrorCapture: (() => void) | null = null;
+let uninstallStartupFallback: (() => void) | null = null;
+let appStarted = false;
+
+/**
+ * SvelteKit 3 imports the root layout and error page before it renders
+ * anything, outside its own error handling. When that import keeps failing
+ * and recovery stops reloading, the page would stay blank, so show a static
+ * error with a reload instead.
+ */
+function renderStartupFailure() {
+	const main = document.createElement('main');
+	main.dataset.testid = 'app-startup-error';
+	main.style.cssText =
+		'min-height:100dvh;display:grid;place-content:center;gap:1rem;padding:1.5rem;text-align:center;font-family:system-ui,sans-serif';
+	const heading = document.createElement('h1');
+	heading.textContent = m.app_error_title();
+	heading.style.cssText = 'margin:0;font-size:1.25rem;font-weight:600';
+	const retry = document.createElement('button');
+	retry.type = 'button';
+	retry.textContent = m.common_retry();
+	retry.style.cssText =
+		'justify-self:center;padding:0.5rem 1rem;border:1px solid currentColor;border-radius:0.5rem;background:none;color:inherit;font:inherit;cursor:pointer';
+	retry.addEventListener('click', () => window.location.reload());
+	main.append(heading, retry);
+	document.body.replaceChildren(main);
+	heading.tabIndex = -1;
+	heading.focus();
+}
+
+function installStartupFallback(): () => void {
+	const onRejection = (event: PromiseRejectionEvent) => {
+		if (appStarted) return;
+		// The installed recovery listener already holds this error's decision.
+		void chunkRecovery.recover(event.reason).then((decision) => {
+			if (decision.kind === 'manual' && !appStarted) renderStartupFailure();
+		});
+	};
+	window.addEventListener('unhandledrejection', onRejection);
+	return () => window.removeEventListener('unhandledrejection', onRejection);
+}
 
 export function initializeClientErrors(installErrorCapture: ErrorCaptureInstaller) {
 	uninstallChunkRecovery?.();
 	uninstallErrorCapture?.();
+	uninstallStartupFallback?.();
 	// A fresh controller per initialization keeps single-flight state scoped
 	// to its listeners; the persisted attempt budget still carries over.
 	chunkRecovery = createAppChunkRecovery();
 	uninstallChunkRecovery = chunkRecovery.install();
+	uninstallStartupFallback = installStartupFallback();
 	uninstallErrorCapture = installErrorCapture();
 }
 
 export function markHealthyNavigation() {
+	appStarted = true;
 	chunkRecovery.markHealthyNavigation();
 }
 
@@ -104,6 +152,10 @@ function diagnosticsFor(error: unknown): ChunkFailureDiagnostics {
 }
 
 async function init() {
+	captureXMessagingCallback();
+	const locale = getLocale();
+	document.documentElement.lang = locale;
+	document.documentElement.dir = getTextDirection(locale);
 	configureProfiling({ enabled: new URLSearchParams(location.search).get('profile') === '1' });
 	installCryptoRandomUUID();
 	initializeClientErrors(installGlobalErrorCapture);
@@ -113,13 +165,17 @@ async function init() {
 	// browser privacy signal refuses.
 	installMaintainerDiagnosticsCapture();
 	if (import.meta.env.DEV && new URLSearchParams(location.search).get('renderScan') === '1') {
-		void import('$lib/performance/render-scan');
+		void import('#lib/performance/render-scan.ts');
 	}
 }
 
 export { init };
 
-export const handleError: HandleClientError = ({ error, status }) => {
+export const handleError: HandleClientError = ({ kind, error }) => {
+	// SvelteKit 3 also reports expected `error(...)` results here. Only
+	// unexpected failures are captured, and a missing route is not one.
+	if (kind === 'app') return;
+	const status = kind === 'framework' ? error.status : 500;
 	if (status === 404) return;
 	// Route boundary-only failures (for example a rejected route import that
 	// never reaches a global listener) through the same bounded recovery.

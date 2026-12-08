@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/openpost/backend/internal/database"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/credentialguard"
 	"github.com/uptrace/bun"
@@ -267,19 +268,16 @@ func (s *Service) Cancel(ctx context.Context, userID, challengeID string) error 
 }
 
 func (s *Service) recordFailedAttempt(ctx context.Context, challengeID, userID string, now time.Time) error {
-	result, err := s.db.NewUpdate().Model((*models.EmailChangeChallenge)(nil)).
+	var attempts int
+	err := s.db.NewUpdate().Model((*models.EmailChangeChallenge)(nil)).
 		Set("attempts = attempts + 1").
 		Where("id = ? AND user_id = ? AND consumed_at IS NULL AND canceled_at IS NULL AND expires_at > ? AND attempts < ?", challengeID, userID, now, MaxAttempts).
-		Exec(ctx)
-	if err != nil {
-		return err
-	}
-	affected, err := result.RowsAffected()
-	if err != nil || affected != 1 {
+		Returning("attempts").
+		Scan(ctx, &attempts)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrTooManyAttempts
 	}
-	var attempts int
-	if err := s.db.NewSelect().Model((*models.EmailChangeChallenge)(nil)).Column("attempts").Where("id = ?", challengeID).Scan(ctx, &attempts); err != nil {
+	if err != nil {
 		return err
 	}
 	if attempts >= MaxAttempts {
@@ -401,7 +399,7 @@ func replaceUserEmail(
 	result, err := tx.NewUpdate().Model((*models.User)(nil)).
 		Set("email = ?", challenge.NewEmail).
 		Set("email_verified_at = ?", now).
-		Where("id = ? AND LOWER(email) = ?", userID, challenge.OldEmail).
+		Where("id = ? AND email = ?", userID, challenge.OldEmail).
 		Exec(ctx)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -458,7 +456,7 @@ func (s *Service) codeHash(challengeID, code string) string {
 
 func ensureEmailAvailable(ctx context.Context, db bun.IDB, userID, email string) error {
 	exists, err := db.NewSelect().Model((*models.User)(nil)).
-		Where("LOWER(email) = ? AND id <> ?", email, userID).
+		Where("email = ? AND id <> ?", email, userID).
 		Exists(ctx)
 	if err != nil {
 		return err
@@ -494,6 +492,5 @@ func generateCode() (string, error) {
 }
 
 func isUniqueViolation(err error) bool {
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "unique") || strings.Contains(message, "duplicate")
+	return database.IsUniqueViolation(err)
 }

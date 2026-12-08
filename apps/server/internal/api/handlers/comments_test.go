@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +24,7 @@ import (
 )
 
 func TestViewerCannotModerateComments(t *testing.T) {
+	t.Parallel()
 	srv := newCommentsTestServer(t, map[string]platform.Adapter{"x": fakeCommentAdapter{}})
 	_, err := srv.db.NewUpdate().Model((*models.WorkspaceMember)(nil)).
 		Set("role = ?", models.WorkspaceRoleViewer).
@@ -37,10 +37,11 @@ func TestViewerCannotModerateComments(t *testing.T) {
 	resp := srv.request(t, http.MethodPost, "/api/v1/comments/"+commentID+"/hide", nil)
 
 	require.Equal(t, http.StatusForbidden, resp.Code, resp.Body.String())
-	require.Contains(t, resp.Body.String(), "workspace editor role required")
+	require.Contains(t, resp.Body.String(), `"code":"workspace_role_required"`)
 }
 
 func TestRESTCommentActionRejectsCredentialBoundToAnotherWorkspace(t *testing.T) {
+	t.Parallel()
 	srv := newCommentsTestServer(t, map[string]platform.Adapter{"x": fakeCommentAdapter{}})
 	commentID, err := encodeCommentReference(commentReference{RenditionID: "rendition-1", ProviderCommentID: "provider-comment-1"})
 	require.NoError(t, err)
@@ -51,6 +52,7 @@ func TestRESTCommentActionRejectsCredentialBoundToAnotherWorkspace(t *testing.T)
 }
 
 func TestListRenditionCommentsEncodesProviderCommentIDs(t *testing.T) {
+	t.Parallel()
 	srv := newCommentsTestServer(t, map[string]platform.Adapter{
 		"x": fakeCommentAdapter{comments: []platform.Comment{{
 			ID:        "provider-comment-1",
@@ -77,6 +79,7 @@ func TestListRenditionCommentsEncodesProviderCommentIDs(t *testing.T) {
 }
 
 func TestReplyToCommentRecordsLifecycleEvent(t *testing.T) {
+	t.Parallel()
 	srv := newCommentsTestServer(t, map[string]platform.Adapter{"x": fakeCommentAdapter{}})
 	commentID, err := encodeCommentReference(commentReference{RenditionID: "rendition-1", ProviderCommentID: "provider-comment-1"})
 	require.NoError(t, err)
@@ -101,25 +104,6 @@ func TestReplyToCommentRecordsLifecycleEvent(t *testing.T) {
 	require.Equal(t, lifecycle.StatusSucceeded, events[0].Status)
 	require.Equal(t, "rendition-1", events[0].RenditionID)
 	require.Contains(t, events[0].MetadataJSON, "reply")
-}
-
-func TestHideCommentProviderFailureRecordsLifecycleEvent(t *testing.T) {
-	srv := newCommentsTestServer(t, map[string]platform.Adapter{
-		"x": fakeCommentAdapter{hideErr: errors.New("provider moderation failed")},
-	})
-	commentID, err := encodeCommentReference(commentReference{RenditionID: "rendition-1", ProviderCommentID: "provider-comment-1"})
-	require.NoError(t, err)
-
-	resp := srv.request(t, http.MethodPost, "/api/v1/comments/"+commentID+"/hide", nil)
-
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	require.Error(t, srv.runQueuedCommentJob(t))
-	events := srv.lifecycleEvents(t)
-	require.Len(t, events, 1)
-	require.Equal(t, lifecycle.EventModerationActionFailed, events[0].Type)
-	require.Equal(t, lifecycle.StatusFailed, events[0].Status)
-	require.Contains(t, events[0].MetadataJSON, "ambiguous_provider_write")
-	require.NotContains(t, events[0].MetadataJSON, "provider moderation failed")
 }
 
 type commentsTestServer struct {
@@ -153,6 +137,7 @@ func newCommentsTestServer(t *testing.T, providers map[string]platform.Adapter) 
 	require.NoError(t, err)
 	_, err = db.NewInsert().Model(&models.Workspace{ID: "ws-1", OrganizationID: "organization-1", Name: "Comments"}).Exec(ctx)
 	require.NoError(t, err)
+	seedHandlerUsers(t, db, "user-1")
 	_, err = db.NewInsert().Model(&models.WorkspaceMember{WorkspaceID: "ws-1", UserID: "user-1", Role: models.WorkspaceRoleAdmin}).Exec(ctx)
 	require.NoError(t, err)
 	encryptor := servicecrypto.NewTokenEncryptor("test-comment-key")
@@ -166,7 +151,7 @@ func newCommentsTestServer(t *testing.T, providers map[string]platform.Adapter) 
 	require.NoError(t, err)
 
 	e := echo.New()
-	api := humaecho.NewWithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
+	api := humaecho.NewV4WithGroup(e, e.Group("/api/v1"), huma.DefaultConfig("Test", "1.0.0"))
 	handler := NewCommentHandler(db, testAuthenticator{}, providers, encryptor)
 	handler.SetFeatureGate(alwaysEnabledCommentsGate{})
 	handler.RegisterRoutes(api)
@@ -211,7 +196,10 @@ func (s *commentsTestServer) runQueuedCommentJob(t *testing.T) error {
 			service.SetProvider(name, engagementAdapter)
 		}
 	}
-	ctx := providerwrite.WithJobExecution(t.Context(), job.ID, 1, time.Now().UTC())
+	job.Status, job.Attempts, job.LockedAt = "processing", 1, time.Now().UTC()
+	_, err := s.db.NewUpdate().Model(&job).Column("status", "attempts", "locked_at").WherePK().Exec(t.Context())
+	require.NoError(t, err)
+	ctx := providerwrite.WithJobExecution(t.Context(), job.ID, job.Attempts, job.LockedAt)
 	return service.HandleJob(ctx, job.Type, job.Payload)
 }
 

@@ -5,15 +5,15 @@
 	generic stack rows. Drafts preview live; commits are one undo step.
 -->
 <script lang="ts">
-	import { m } from '$lib/paraglide/messages';
-	import { ThemeIcon } from '$lib/themes/icons';
+	import { m } from '#lib/paraglide/messages.js';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
 	import type {
 		GpuParamSchema,
 		GpuParamValue,
 		GpuShaderDefinition
-	} from '$lib/video-editor/effects/gpu/types';
-	import { gpuParamLabel } from '$lib/video-editor/effects/gpu/i18n';
-	import { readNumber, type GpuParamValues } from '$lib/video-editor/effects/gpu/types';
+	} from '#lib/video-editor/effects/gpu/types.ts';
+	import { gpuParamLabel } from '#lib/video-editor/effects/gpu/i18n.ts';
+	import { readNumber, type GpuParamValues } from '#lib/video-editor/effects/gpu/types.ts';
 	import GpuHueBandControl from './gpu-hue-band-control.svelte';
 	import GpuParamControl from './gpu-param-control.svelte';
 
@@ -45,11 +45,9 @@
 		ondraft: (params: GpuParamValues | null) => void;
 		keyframe: (paramName: string) =>
 			| {
-					autoEnabled: boolean;
 					hasTrack: boolean;
 					atCurrentFrame: boolean;
 					canKeyframe: boolean;
-					onToggleAuto: () => void;
 					onToggleKeyframe: () => void;
 			  }
 			| undefined;
@@ -71,9 +69,7 @@
 	}
 </script>
 
-<div
-	class="pt-1 pb-1 text-[10px] font-medium tracking-wide text-[var(--video-editor-muted)] uppercase"
->
+<div class="pt-1 pb-1 text-xs font-medium text-[var(--video-editor-muted)]">
 	{m.video_editor_qualifier_key()}
 </div>
 <div class="pb-1" class:opacity-50={disabled}>
@@ -98,14 +94,13 @@
 			value={values[name]}
 			{effectLabel}
 			oncommit={(value) => oncommit(name, value)}
+			{ondraft}
 			keyframe={keyframe(name)}
 		/>
 	{/if}
 {/each}
 
-<div
-	class="pt-2 pb-1 text-[10px] font-medium tracking-wide text-[var(--video-editor-muted)] uppercase"
->
+<div class="pt-2 pb-1 text-xs font-medium text-[var(--video-editor-muted)]">
 	{m.video_editor_qualifier_matte()}
 </div>
 <div class="flex gap-1 pb-1">
@@ -115,12 +110,11 @@
 		{@const label = param ? gpuParamLabel(param) : name}
 		<button
 			type="button"
-			class="flex h-[22px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded border border-[var(--video-editor-border)] px-2 text-xs focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] disabled:opacity-40 {active
-				? 'bg-[var(--video-editor-primary)] text-[var(--video-editor-primary-text)]'
+			class="flex h-[var(--editor-22,22px)] min-w-0 flex-1 items-center justify-center gap-1.5 rounded border border-[var(--video-editor-border)] px-2 text-xs focus-visible:outline-2 focus-visible:outline-[var(--video-editor-focus)] disabled:opacity-40 {active
+				? 'border-transparent bg-[var(--video-editor-selection)] text-[var(--video-editor-selection-text)]'
 				: 'hover:bg-[var(--video-editor-control-hover)]'}"
 			{disabled}
 			aria-pressed={active}
-			title={label}
 			onclick={() => toggleBoolean(name)}
 		>
 			{#if name === 'showMask'}
@@ -141,14 +135,13 @@
 			value={values[name]}
 			{effectLabel}
 			oncommit={(value) => oncommit(name, value)}
+			{ondraft}
 			keyframe={keyframe(name)}
 		/>
 	{/if}
 {/each}
 
-<div
-	class="pt-2 pb-1 text-[10px] font-medium tracking-wide text-[var(--video-editor-muted)] uppercase"
->
+<div class="pt-2 pb-1 text-xs font-medium text-[var(--video-editor-muted)]">
 	{m.video_editor_qualifier_correction()}
 </div>
 {#each CORRECTION_KEYS as name (name)}
@@ -159,6 +152,7 @@
 			value={values[name]}
 			{effectLabel}
 			oncommit={(value) => oncommit(name, value)}
+			{ondraft}
 			keyframe={keyframe(name)}
 		/>
 	{/if}

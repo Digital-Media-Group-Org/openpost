@@ -3,10 +3,10 @@ import {
 	queryEditorPreferences,
 	syncEditorFavorite,
 	recordEditorChoice
-} from '$lib/editor-agent/preferences';
+} from '#lib/editor-agent/preferences.ts';
 import { editorSession } from '../editor.svelte';
-import { toast } from 'svelte-sonner';
-import { m } from '$lib/paraglide/messages';
+import { showToast } from '#lib/toast.ts';
+import { m } from '#lib/paraglide/messages.js';
 import {
 	deleteLibraryEntry,
 	listLibraryEntries,
@@ -23,7 +23,7 @@ function syncFavorite(entry: LibraryEntry, targetWorkspaceId = workspaceId): voi
 	void syncEditorFavorite(targetWorkspaceId, entry.id, entry.name, 'video', {
 		favorite: entry.favorite,
 		deviceLocal: entry.recipe.kind === 'selection' || entry.recipe.kind === 'text-style'
-	}).catch(() => toast.error(m.editor_agent_sync_failed()));
+	}).catch(() => showToast(m.editor_agent_sync_failed(), 'error'));
 }
 let revision = 0;
 export const videoLibrary = {

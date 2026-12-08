@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 )
@@ -27,90 +26,32 @@ func (b *BlueskyAdapter) MessagingSupport() MessagingSupport {
 }
 
 func (b *BlueskyAdapter) FetchMessages(ctx context.Context, accessToken string, input FetchMessagesRequest) (FetchMessagesResult, error) {
-	query := url.Values{"limit": {"100"}}
+	limit := input.Limit
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	query := url.Values{"limit": {fmt.Sprint(limit)}}
 	if input.Cursor != "" {
 		query.Set("cursor", input.Cursor)
 	}
-	body, err := b.chatRequest(ctx, accessToken, http.MethodGet, "/xrpc/chat.bsky.convo.listConvos?"+query.Encode(), nil)
+	body, err := b.chatRequest(ctx, input.AccountID, accessToken, http.MethodGet, "/xrpc/chat.bsky.convo.listConvos?"+query.Encode(), nil)
 	if err != nil {
 		return FetchMessagesResult{}, err
 	}
 	var list struct {
-		Conversations []struct {
-			ID      string `json:"id"`
-			Members []struct {
-				DID         string `json:"did"`
-				Handle      string `json:"handle"`
-				DisplayName string `json:"displayName"`
-				Avatar      string `json:"avatar"`
-			} `json:"members"`
-			LastMessage struct {
-				ID     string `json:"id"`
-				Text   string `json:"text"`
-				SentAt string `json:"sentAt"`
-			} `json:"lastMessage"`
-			UnreadCount int `json:"unreadCount"`
-		} `json:"convos"`
-		Cursor string `json:"cursor"`
+		Conversations []blueskyChatConversation `json:"convos"`
+		Cursor        string                    `json:"cursor"`
 	}
 	if err := json.Unmarshal(body, &list); err != nil {
 		return FetchMessagesResult{}, fmt.Errorf("decoding Bluesky conversations: %w", err)
 	}
 	result := FetchMessagesResult{NextCursor: list.Cursor}
-	for _, conversation := range list.Conversations {
-		messageQuery := url.Values{"convoId": {conversation.ID}, "limit": {"100"}}
-		messageBody, err := b.chatRequest(ctx, accessToken, http.MethodGet, "/xrpc/chat.bsky.convo.getMessages?"+messageQuery.Encode(), nil)
-		if err != nil {
-			return FetchMessagesResult{}, err
+	for _, remote := range list.Conversations {
+		convo := remote.provider(input.AccountID)
+		if remote.LastMessage.ID != "" && (remote.LastMessage.Type == "" || remote.LastMessage.Type == blueskyChatMessageView) {
+			convo.Messages = []ProviderMessage{remote.LastMessage.provider(input.AccountID)}
 		}
-		var messageList struct {
-			Messages []struct {
-				Type   string `json:"$type"`
-				ID     string `json:"id"`
-				Text   string `json:"text"`
-				SentAt string `json:"sentAt"`
-				Sender struct {
-					DID string `json:"did"`
-				} `json:"sender"`
-			} `json:"messages"`
-		}
-		if err := json.Unmarshal(messageBody, &messageList); err != nil {
-			return FetchMessagesResult{}, fmt.Errorf("decoding Bluesky messages: %w", err)
-		}
-		messages := make([]ProviderMessage, 0, len(messageList.Messages))
-		for _, message := range messageList.Messages {
-			// getMessages also returns deletedMessageView (deleted by this
-			// account) and systemMessageView (group events), which carry no
-			// text and must not arrive as empty messages.
-			if message.ID == "" || (message.Type != "" && message.Type != blueskyChatMessageView) {
-				continue
-			}
-			sentAt, _ := time.Parse(time.RFC3339Nano, message.SentAt)
-			direction := "inbound"
-			if message.Sender.DID == input.AccountID {
-				direction = "outbound"
-			}
-			messages = append(messages, ProviderMessage{
-				ID: message.ID, Direction: direction, AuthorRemoteID: message.Sender.DID,
-				Body: message.Text, RemoteCreatedAt: sentAt,
-			})
-		}
-		sort.Slice(messages, func(a, c int) bool { return messages[a].RemoteCreatedAt.Before(messages[c].RemoteCreatedAt) })
-		var counterpart struct{ DID, Handle, Name, Avatar string }
-		for _, member := range conversation.Members {
-			if member.DID != input.AccountID {
-				counterpart = struct{ DID, Handle, Name, Avatar string }{member.DID, member.Handle, member.DisplayName, member.Avatar}
-				break
-			}
-		}
-		lastAt, _ := time.Parse(time.RFC3339Nano, conversation.LastMessage.SentAt)
-		result.Conversations = append(result.Conversations, ProviderConversation{
-			ID: conversation.ID, CounterpartRemoteID: counterpart.DID,
-			CounterpartName: counterpart.Name, CounterpartHandle: prefixHandle(counterpart.Handle),
-			CounterpartAvatarURL: counterpart.Avatar, LastMessageAt: lastAt,
-			LastMessagePreview: conversation.LastMessage.Text, LastRemoteMessageID: conversation.LastMessage.ID,
-			UnreadCount: conversation.UnreadCount, Messages: messages,
-		})
+		result.Conversations = append(result.Conversations, convo)
 	}
 	return result, nil
 }
@@ -120,7 +61,7 @@ func (b *BlueskyAdapter) SendMessage(ctx context.Context, accessToken string, in
 		"convoId": input.RemoteConversationID,
 		"message": map[string]string{"text": strings.TrimSpace(input.Body)},
 	})
-	body, err := b.chatRequest(ctx, accessToken, http.MethodPost, "/xrpc/chat.bsky.convo.sendMessage", bytes.NewReader(payload))
+	body, err := b.chatRequest(ctx, input.AccountID, accessToken, http.MethodPost, "/xrpc/chat.bsky.convo.sendMessage", bytes.NewReader(payload))
 	if err != nil {
 		return SendMessageResult{}, err
 	}
@@ -131,11 +72,58 @@ func (b *BlueskyAdapter) SendMessage(ctx context.Context, accessToken string, in
 	if err := json.Unmarshal(body, &result); err != nil {
 		return SendMessageResult{}, fmt.Errorf("decoding Bluesky sent message: %w", err)
 	}
-	sentAt, _ := time.Parse(time.RFC3339Nano, result.SentAt)
+	sentAt := ProviderTime(result.SentAt)
 	return SendMessageResult{RemoteMessageID: result.ID, CreatedAt: sentAt}, nil
 }
 
-func (b *BlueskyAdapter) chatRequest(ctx context.Context, accessToken, method, path string, body io.Reader) ([]byte, error) {
+const blueskyChatHostTTL = time.Hour
+
+type blueskyChatHost struct {
+	adapter *BlueskyAdapter
+	expires time.Time
+}
+
+// chatAdapter returns the adapter that serves an account's chat requests. The
+// bsky.social entryway answers proxied chat.bsky methods with 501
+// MethodNotImplemented, so Bluesky-hosted accounts call the PDS host named in
+// their DID document. An adapter for any other PDS already addresses it.
+func (b *BlueskyAdapter) chatAdapter(ctx context.Context, did string) (*BlueskyAdapter, error) {
+	if b.pdsURL != BlueskyDefaultPDSURL {
+		return b, nil
+	}
+	if !strings.HasPrefix(did, "did:") {
+		return nil, fmt.Errorf("bluesky chat requires the account DID")
+	}
+	if cached, ok := b.chatHosts.Load(did); ok {
+		if host := cached.(blueskyChatHost); time.Now().Before(host.expires) {
+			return host.adapter, nil
+		}
+	}
+	documentURL, err := blueskyDIDDocumentURL(did)
+	if err != nil {
+		return nil, err
+	}
+	resolveCtx, cancel := context.WithTimeout(ctx, blueskyResolveTimeout)
+	defer cancel()
+	policy := blueskyPDSPolicy()
+	document, err := blueskyGuardedGet(resolveCtx, blueskyPDSHTTPClient(policy), policy, documentURL)
+	if err != nil {
+		return nil, fmt.Errorf("fetching bluesky did document for chat: %w", err)
+	}
+	endpoint, err := blueskyPDSEndpoint(document, did, "")
+	if err != nil {
+		return nil, err
+	}
+	adapter := NewResolvedBlueskyAdapter(endpoint)
+	b.chatHosts.Store(did, blueskyChatHost{adapter: adapter, expires: time.Now().Add(blueskyChatHostTTL)})
+	return adapter, nil
+}
+
+func (b *BlueskyAdapter) chatRequest(ctx context.Context, accountDID, accessToken, method, path string, body io.Reader) ([]byte, error) {
+	target, err := b.chatAdapter(ctx, accountDID)
+	if err != nil {
+		return nil, fmt.Errorf("bluesky messages: %w", err)
+	}
 	headers := map[string]string{
 		headerAuthorization: bearerPrefix + accessToken,
 		"atproto-proxy":     blueskyChatProxy,
@@ -143,7 +131,7 @@ func (b *BlueskyAdapter) chatRequest(ctx context.Context, accessToken, method, p
 	if method == http.MethodPost {
 		headers[headerContentType] = contentTypeJSON
 	}
-	response, err := b.doRequest(ctx, method, b.pdsURL+path, body, headers)
+	response, err := target.doRequest(ctx, method, target.pdsURL+path, body, headers)
 	if err != nil {
 		return nil, fmt.Errorf("bluesky messages: %w", err)
 	}

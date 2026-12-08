@@ -19,9 +19,9 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	josejwt "github.com/go-jose/go-jose/v4/jwt"
-	"github.com/openpost/backend/internal/database"
 	"github.com/openpost/backend/internal/models"
 	servicecrypto "github.com/openpost/backend/internal/services/crypto"
+	"github.com/openpost/backend/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 )
@@ -181,11 +181,7 @@ func (f *fakeOIDCIssuer) writeJSON(w http.ResponseWriter, value any) {
 
 func newIdentityTestService(t *testing.T, fake *fakeOIDCIssuer) (*Service, *bun.DB) {
 	t.Helper()
-	dsn := fmt.Sprintf("file:identity-%d?mode=memory&cache=shared", time.Now().UnixNano())
-	db, err := database.InitDBWithDriver("sqlite", dsn)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	require.NoError(t, database.CreateSchema(db))
+	db := testdb.New(t)
 	service := NewService(db, servicecrypto.NewTokenEncryptor("identity-test-key"), Config{
 		PublicURL: "https://openpost.example",
 		Environment: EnvironmentProviderConfig{
@@ -213,6 +209,7 @@ func beginTestLogin(t *testing.T, service *Service, fake *fakeOIDCIssuer) (*Begi
 }
 
 func TestOIDCLoginUsesPKCEAndStableIdentity(t *testing.T) {
+	t.Parallel()
 	fake := newFakeOIDCIssuer(t)
 	service, db := newIdentityTestService(t, fake)
 	result, state := beginTestLogin(t, service, fake)
@@ -249,6 +246,7 @@ func TestOIDCLoginUsesPKCEAndStableIdentity(t *testing.T) {
 }
 
 func TestConcurrentIdentityAndPasskeyRemovalPreservesOneCredential(t *testing.T) {
+	t.Parallel()
 	fake := newFakeOIDCIssuer(t)
 	service, db := newIdentityTestService(t, fake)
 	ctx := context.Background()
@@ -306,7 +304,7 @@ func TestConcurrentIdentityAndPasskeyRemovalPreservesOneCredential(t *testing.T)
 		Where("user_id = ?", user.ID).
 		Count(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 1, identityCount+passkeyCount)
+	require.EqualValues(t, 1, identityCount+passkeyCount)
 }
 
 func testPasskey(id, userID string, createdAt time.Time) *models.UserPasskey {
@@ -350,6 +348,7 @@ func seedRequiredSSOPasswordPolicy(t *testing.T, db *bun.DB, userID, suffix stri
 }
 
 func TestOIDCRejectsBrowserBindingAndNonceFailures(t *testing.T) {
+	t.Parallel()
 	t.Run("browser binding", func(t *testing.T) {
 		fake := newFakeOIDCIssuer(t)
 		service, _ := newIdentityTestService(t, fake)
@@ -379,22 +378,32 @@ func TestOIDCRejectsBrowserBindingAndNonceFailures(t *testing.T) {
 }
 
 func TestOIDCRejectsIssuerAudienceAndUserInfoSubject(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
-		name      string
-		configure func(*fakeOIDCIssuer, *bun.DB)
-		want      error
+		name         string
+		configure    func(*fakeOIDCIssuer, *bun.DB)
+		want         error
+		wantVerifier bool
+		wantValid    bool
 	}{
+		{
+			name:      "valid control",
+			configure: func(*fakeOIDCIssuer, *bun.DB) {},
+			wantValid: true,
+		},
 		{
 			name: "issuer",
 			configure: func(fake *fakeOIDCIssuer, _ *bun.DB) {
 				fake.issuerClaim = "https://different-issuer.example"
 			},
+			wantVerifier: true,
 		},
 		{
 			name: "audience",
 			configure: func(fake *fakeOIDCIssuer, _ *bun.DB) {
 				fake.audience = "different-client"
 			},
+			wantVerifier: true,
 		},
 		{
 			name: "userinfo subject",
@@ -416,18 +425,37 @@ func TestOIDCRejectsIssuerAudienceAndUserInfoSubject(t *testing.T) {
 			result, state := beginTestLogin(t, service, fake)
 			test.configure(fake, db)
 			service.invalidateRuntime(EnvironmentProviderID)
-			_, err := service.Complete(
+			completion, err := service.Complete(
 				context.Background(), EnvironmentProviderID, state, "authorization-code", result.BrowserBinding,
 			)
+			if test.wantValid {
+				require.NoError(t, err)
+				require.NotNil(t, completion)
+				require.Equal(t, fake.subject, completion.Identity.Subject)
+				return
+			}
 			require.Error(t, err)
+			require.Nil(t, completion)
+			if test.wantVerifier {
+				// The wrong issuer and audience must be caught by signed ID-token
+				// verification, not by an earlier discovery or exchange failure.
+				require.ErrorContains(t, err, "oidc id token verification failed")
+			}
 			if test.want != nil {
 				require.ErrorIs(t, err, test.want)
 			}
+			users, countErr := db.NewSelect().Model((*models.User)(nil)).Count(context.Background())
+			require.NoError(t, countErr)
+			require.Zero(t, users, "a rejected login must not provision a user")
+			identities, countErr := db.NewSelect().Model((*models.UserIdentity)(nil)).Count(context.Background())
+			require.NoError(t, countErr)
+			require.Zero(t, identities, "a rejected login must not link an identity")
 		})
 	}
 }
 
 func TestWaitlistBlocksOIDCProvisioningButPreservesExistingLogin(t *testing.T) {
+	t.Parallel()
 	fake := newFakeOIDCIssuer(t)
 	service, db := newIdentityTestService(t, fake)
 	ctx := context.Background()

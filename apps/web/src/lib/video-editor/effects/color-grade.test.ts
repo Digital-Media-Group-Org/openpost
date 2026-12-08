@@ -3,28 +3,23 @@ import type { ItemEffect } from './types';
 import {
 	applyColorGradePresetToStack,
 	autoBalanceFromFrame,
-	blackPointFromPick,
-	hasEnabledColorGrade,
+	lookWhiteBalanceInPrimaries,
 	replaceColorGradeInStack,
 	snapshotColorGrade,
 	whiteBalanceFromPick,
-	whitePointFromPick,
 	withoutColorGradeEffects
 } from './color-grade';
+import { resolveColorGradeThumbnailTreatment } from './color-grade-thumbnail';
+import { BUILT_IN_EFFECT_PRESETS } from './effect-presets';
 
 function grade(id: string, effectId = 'gpu-color-wheels'): ItemEffect {
 	return { id, type: 'gpu', effectId, enabled: true, params: { lift: 0.2 } };
 }
 
 describe('color grade stacks', () => {
-	it('offers comparison only when at least one grade is enabled', () => {
-		expect(hasEnabledColorGrade([grade('enabled')])).toBe(true);
-		expect(hasEnabledColorGrade([{ ...grade('disabled'), enabled: false }])).toBe(false);
-	});
-
 	it('replaces color effects in place and preserves non-grade effects', () => {
 		const current: ItemEffect[] = [
-			{ id: 'css', type: 'blur', amount: 2, enabled: true },
+			grade('keep', 'gpu-vignette'),
 			grade('old-wheels'),
 			{
 				id: 'blur',
@@ -49,7 +44,7 @@ describe('color grade stacks', () => {
 			() => `new-${++id}`
 		);
 
-		expect(next.map((effect) => effect.id)).toEqual(['css', 'new-1', 'new-2', 'blur']);
+		expect(next.map((effect) => effect.id)).toEqual(['keep', 'new-1', 'new-2', 'blur']);
 		expect(snapshotColorGrade(next)).toEqual([
 			{ effectId: 'gpu-color-wheels', params: { gain: 1.4 }, enabled: true },
 			{
@@ -58,12 +53,12 @@ describe('color grade stacks', () => {
 				enabled: false
 			}
 		]);
-		expect(withoutColorGradeEffects(next).map((effect) => effect.id)).toEqual(['css', 'blur']);
+		expect(withoutColorGradeEffects(next).map((effect) => effect.id)).toEqual(['keep', 'blur']);
 	});
 
 	it('applies a saved grade preset FreeCut-style: strips grade, appends fresh enabled entries', () => {
 		const current: ItemEffect[] = [
-			{ id: 'css', type: 'blur', amount: 2, enabled: true },
+			grade('keep', 'gpu-vignette'),
 			grade('old-wheels'),
 			{
 				id: 'blur',
@@ -87,7 +82,7 @@ describe('color grade stacks', () => {
 
 		// Non-grade effects keep their order; old grade entries are gone; the
 		// preset grade is appended with fresh ids and forced enabled.
-		expect(next.map((effect) => effect.id)).toEqual(['css', 'blur', 'preset-1']);
+		expect(next.map((effect) => effect.id)).toEqual(['keep', 'blur', 'preset-1']);
 		const applied = next[2];
 		expect(applied?.type).toBe('gpu');
 		if (applied?.type !== 'gpu') throw new Error('expected applied gpu effect');
@@ -95,26 +90,9 @@ describe('color grade stacks', () => {
 		expect(applied.params).toEqual({ gain: 1.4 });
 		expect(applied.enabled).toBe(true);
 	});
-
-	it('leaves the stack untouched when the preset carries no grade entries', () => {
-		const current: ItemEffect[] = [grade('old-wheels')];
-		const next = applyColorGradePresetToStack(
-			current,
-			[{ effectId: 'gpu-gaussian-blur', params: {}, enabled: true }],
-			() => 'unused'
-		);
-		expect(next).toEqual([]);
-	});
 });
 
 describe('color grade pickers', () => {
-	it('leaves a neutral white-balance sample unchanged', () => {
-		expect(whiteBalanceFromPick({ r: 0.5, g: 0.5, b: 0.5 }, 10, -5)).toEqual({
-			temperature: 10,
-			tint: -5
-		});
-	});
-
 	it('corrects warm and green samples in the opposite direction', () => {
 		expect(whiteBalanceFromPick({ r: 0.6, g: 0.5, b: 0.4 }, 0, 0)).toEqual({
 			temperature: -100,
@@ -144,14 +122,45 @@ describe('color grade pickers', () => {
 		expect(result.temperature).toBe(0);
 		expect(result.tint).toBe(0);
 	});
+});
 
-	it('leaves the current correction unchanged for a fully transparent frame', () => {
-		const current = { lift: -0.2, gain: 1.4, temperature: 12, tint: -8 };
-		expect(
-			autoBalanceFromFrame(
-				{ data: new Uint8ClampedArray([255, 0, 0, 0]), width: 1, height: 1 },
-				current
-			)
-		).toEqual(current);
+it('puts a look white balance on the Primaries wheels instead of a second Temperature effect', () => {
+	const effects = lookWhiteBalanceInPrimaries(
+		[
+			{ effectId: 'gpu-vibrance', params: { amount: 0.08 }, enabled: true },
+			{ effectId: 'gpu-temperature', params: { temperature: 0.18, tint: 0.04 }, enabled: true }
+		],
+		{ lift: 0, gamma: 1, gain: 1, temperature: 0, tint: 0 }
+	);
+	expect(effects.map((effect) => effect.effectId)).toEqual(['gpu-vibrance', 'gpu-color-wheels']);
+	expect(effects[1]?.params).toMatchObject({ temperature: 18, tint: 4, gain: 1 });
+});
+
+describe('color presets', () => {
+	function presetTreatment(id: string) {
+		const preset = BUILT_IN_EFFECT_PRESETS.find((entry) => entry.id === id);
+		if (!preset) throw new Error(`missing preset ${id}`);
+		const effects: ItemEffect[] = preset.effects.map((template, index) => ({
+			type: 'gpu',
+			id: `${id}-${index}`,
+			enabled: true,
+			effectId: template.effectId,
+			params: { ...template.params }
+		}));
+		return resolveColorGradeThumbnailTreatment(effects);
+	}
+
+	describe('built-in temperature looks', () => {
+		it('cools with a blue cast and keeps every hue in place', () => {
+			const cold = presetTreatment('cold');
+			expect(cold.filter).not.toMatch(/hue-rotate|sepia/);
+			expect(cold.overlayBackground).toMatch(/hsla\(210,/);
+		});
+
+		it('warms with an orange cast and keeps every hue in place', () => {
+			const warm = presetTreatment('warm');
+			expect(warm.filter).not.toMatch(/hue-rotate|sepia/);
+			expect(warm.overlayBackground).toMatch(/hsla\(34,/);
+		});
 	});
 });

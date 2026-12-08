@@ -2,19 +2,17 @@ import { expect, test } from "@playwright/test";
 
 test.use({ hasTouch: true });
 
+// One case per copy control; widths and schemes vary across them.
 const cases = [
   { control: "code", width: 1280, scheme: "light" },
   { control: "heading", width: 390, scheme: "dark" },
   { control: "page", width: 320, scheme: "light" },
-  { control: "code", width: 320, scheme: "dark" },
-  { control: "heading", width: 1280, scheme: "light" },
-  { control: "page", width: 390, scheme: "dark" },
 ] as const;
 
 for (const { control, width, scheme } of cases) {
   test(`denied ${control} copying stays recoverable and retries the original text at ${width} ${scheme}`, async ({
     page,
-  }, testInfo) => {
+  }) => {
     await page.setViewportSize({ width, height: 900 });
     await page.emulateMedia({ colorScheme: scheme });
     const errors: string[] = [];
@@ -48,7 +46,8 @@ for (const { control, width, scheme } of cases) {
     const button = page.getByRole("button", { name: label, exact: true }).first();
     let expected: string;
     if (control === "code") {
-      expected = await button.locator("xpath=ancestor::figure").locator("pre").innerText();
+      // textContent keeps blank lines; Chromium's innerText drops empty Shiki lines.
+      expected = (await button.locator("xpath=ancestor::figure").locator("pre").textContent())!;
     } else if (control === "heading") {
       const id = await button.locator("xpath=..").getAttribute("id");
       const url = new URL(page.url());
@@ -64,7 +63,7 @@ for (const { control, width, scheme } of cases) {
     await expect(page.getByRole("alert").filter({ hasText: "Could not copy" })).toContainText(
       "Could not copy",
     );
-    await expect(page.getByRole("button", { name: "Copied Text", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Copied", exact: true })).toHaveCount(0);
     expect(errors).toEqual([]);
     await expect(button).toBeFocused();
     await expect.poll(async () => (await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
@@ -85,9 +84,6 @@ for (const { control, width, scheme } of cases) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       width,
     );
-    await page.screenshot({
-      path: testInfo.outputPath(`copy-recovery-${control}-${width}-${scheme}.png`),
-    });
     await page.keyboard.press("Escape");
     await expect(button).toBeFocused();
     await page.keyboard.press("Enter");

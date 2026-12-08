@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/openpost/backend/internal/database"
 	"github.com/openpost/backend/internal/models"
 	"github.com/openpost/backend/internal/services/externalwebhooks"
 	"github.com/uptrace/bun"
@@ -153,7 +154,7 @@ func (s *Service) ListForPublication(ctx context.Context, workspaceID, publicati
 		Where("workspace_id = ?", workspaceID).
 		Where("publication_id = ?", publicationID).
 		Order("created_at DESC").
-		Limit(limit).
+		Limit(int64(limit)).
 		Scan(ctx)
 	return events, err
 }
@@ -167,9 +168,5 @@ func (s *Service) eventByIdempotencyKey(ctx context.Context, key string) (*model
 }
 
 func isDuplicateLifecycleEvent(err error) bool {
-	if err == nil || errors.Is(err, sql.ErrNoRows) {
-		return false
-	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "unique") || strings.Contains(message, "duplicate")
+	return database.IsUniqueViolation(err)
 }

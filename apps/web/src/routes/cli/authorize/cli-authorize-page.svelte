@@ -1,21 +1,22 @@
 <script lang="ts">
+	import { appBranding } from '#lib/app-branding.svelte.ts';
 	import { goto } from '$app/navigation';
-	import { ThemeIcon, ProtectedIcon } from '$lib/themes/icons';
+	import { ThemeIcon, ProtectedIcon } from '#lib/themes/icons/index.ts';
 	import { resolve } from '$app/paths';
-	import { resolveAppPath } from '$lib/app-path';
-	import { page } from '$app/stores';
+	import { resolveAppPath } from '#lib/app-path.ts';
+	import { page, type ReadonlyURL } from '$app/state';
 	import type { Readable } from 'svelte/store';
-	import { Button } from '$lib/components/ui/button';
-	import { Badge } from '$lib/components/ui/badge';
-	import * as Select from '$lib/components/ui/select';
-	import { Label } from '$lib/components/ui/label';
-	import { Input } from '$lib/components/ui/input';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import StandaloneShell from '$lib/components/standalone-shell.svelte';
-	import { client } from '$lib/api/client';
-	import { auth } from '$lib/stores/auth';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { m } from '$lib/paraglide/messages';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import StandaloneShell from '#lib/components/standalone-shell.svelte';
+	import { client } from '#lib/api/client.ts';
+	import { auth } from '#lib/stores/auth.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { m } from '#lib/paraglide/messages.js';
 
 	type CLIAuthSession = {
 		client_name: string;
@@ -32,7 +33,7 @@
 	}
 
 	interface CLIAuthorizeDependencies {
-		page: Readable<{ url: URL }>;
+		page: { url: ReadonlyURL };
 		auth: Readable<CLIAuthorizationAuthState>;
 		workspace: {
 			currentWorkspace: { id: string; name: string } | null;
@@ -54,11 +55,10 @@
 
 	let { dependencies = defaultDependencies }: { dependencies?: CLIAuthorizeDependencies } =
 		$props();
-	let pageStore = $derived(dependencies.page);
 	let authStore = $derived(dependencies.auth);
 
 	let authState = $derived($authStore);
-	let userCode = $derived($pageStore.url.searchParams.get('user_code') ?? '');
+	let userCode = $derived(dependencies.page.url.searchParams.get('user_code') ?? '');
 	let session = $state<CLIAuthSession | null>(null);
 	let tokenName = $state('Gestión de RRSS');
 	let selectedWorkspaceID = $state<string | null>(null);
@@ -74,6 +74,7 @@
 	let sessionRequestSequence = 0;
 	let decisionRequestSequence = 0;
 	const sessionPending = $derived(loading || (!session && !error && !completed));
+
 	const selectedWorkspaceLabel = $derived(
 		selectedWorkspaceID
 			? (dependencies.workspace.workspaces.find((workspace) => workspace.id === selectedWorkspaceID)
@@ -247,7 +248,7 @@
 </script>
 
 <svelte:head>
-	<title>{m.cli_authorize_title()}</title>
+	<title>{appBranding.title(m.cli_authorize_title())}</title>
 </svelte:head>
 
 {#snippet clientIcon()}
@@ -362,7 +363,7 @@
 					disabled={submitting || selectedWorkspaceID === null}
 				>
 					{#if pendingDecision === 'approved'}
-						<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+						<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
 					{:else}
 						<ThemeIcon role="security" class="h-4 w-4" />
 					{/if}
@@ -370,7 +371,7 @@
 				</Button>
 				<Button variant="outline" class="w-full gap-2" onclick={deny} disabled={submitting}>
 					{#if pendingDecision === 'denied'}
-						<ProtectedIcon icon="loading" class="size-4 animate-spin" />
+						<ProtectedIcon icon="loading" class="size-4 animate-spin motion-reduce:animate-none" />
 					{:else}
 						<ThemeIcon role="close" class="h-4 w-4" />
 					{/if}

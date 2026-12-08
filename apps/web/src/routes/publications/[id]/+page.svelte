@@ -1,33 +1,49 @@
 <script lang="ts">
-	import DestructiveConfirmDialog from '$lib/components/destructive-confirm-dialog.svelte';
-	import type { DestructiveActionOutcome } from '$lib/destructive-action-outcome';
-	import AsyncActionButton from '$lib/components/async-action-button.svelte';
+	import DestructiveConfirmDialog from '#lib/components/destructive-confirm-dialog.svelte';
+	import type { DestructiveActionOutcome } from '#lib/destructive-action-outcome.ts';
+	import OverflowMenu from '#lib/components/overflow-menu.svelte';
+	import ObjectMenuEntries, {
+		type ObjectMenuEntry
+	} from '#lib/components/object-menu-entries.svelte';
+	import {
+		copyPublicationLink,
+		duplicatePublicationAsDraft
+	} from '#lib/publications/post-actions.ts';
+	import { publicationDeleteKind, publicationMenuEntries } from '#lib/publications/post-menu.ts';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { writeClipboardText } from '#lib/clipboard.ts';
+	import { toUserMessage } from '#lib/errors.ts';
+	import { buildDeliveryReport } from '#lib/delivery-report.ts';
+	import { formatSocialAccountName } from '#lib/utils.ts';
 	import { goto } from '$app/navigation';
-	import { ThemeIcon, ProtectedIcon } from '$lib/themes/icons';
+	import { ThemeIcon, ProtectedIcon } from '#lib/themes/icons/index.ts';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { onDestroy } from 'svelte';
-	import { loadPublicationDetail } from '$lib/api/performance-cache';
-	import { client } from '$lib/api/client';
-	import type { components } from '$lib/api/types';
-	import { Button } from '$lib/components/ui/button';
-	import PageContainer from '$lib/components/page-container.svelte';
-	import InlineNotice from '$lib/components/inline-notice.svelte';
-	import PublicationDeliveryCard from '$lib/components/publication-delivery-card.svelte';
-	import PublicationHistory from '$lib/components/publication-history.svelte';
-	import ComposeTextPost from '$lib/components/compose-text-post.svelte';
-	import {
-		createComposerPublicationClient,
-		publicationDraftCopy
-	} from '$lib/composer/publication-client';
-	import * as Sheet from '$lib/components/ui/sheet';
-	import { ui } from '$lib/stores/ui.svelte';
-	import { m } from '$lib/paraglide/messages';
-	import { getLocaleTag } from '$lib/i18n';
-	import { workspaceCtx } from '$lib/stores/workspace.svelte';
-	import { auth, type AuthIdentityToken } from '$lib/stores/auth';
+	import { loadPublicationDetail } from '#lib/api/performance-cache.ts';
+	import { client } from '#lib/api/client.ts';
+	import type { components } from '#lib/api/types.js';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import PageContainer from '#lib/components/page-container.svelte';
+	import InlineNotice from '#lib/components/inline-notice.svelte';
+	import PublicationReviewControl from '#lib/components/publication-review-control.svelte';
+	import PublicationReviewPreview from '#lib/components/publication-review-preview.svelte';
+	import { createQuery } from '@tanstack/svelte-query';
+	import { workspaceAccountsQueryOptions } from '@openpost/query-catalog';
+	import { queryAPI } from '#lib/query/api.ts';
+	import PublicationDeliveryCard from '#lib/components/publication-delivery-card.svelte';
+	import PublicationHistory from '#lib/components/publication-history.svelte';
+	import ComposeTextPost from '#lib/components/compose-text-post.svelte';
+	import { createComposerPublicationClient } from '#lib/composer/publication-client.ts';
+	import * as Sheet from '#lib/components/ui/sheet/index.ts';
+	import { ui } from '#lib/stores/ui.svelte.ts';
+	import { m } from '#lib/paraglide/messages.js';
+	import { getLocaleTag } from '#lib/i18n.ts';
+	import { workspaceCtx } from '#lib/stores/workspace.svelte.ts';
+	import { auth, type AuthIdentityToken } from '#lib/stores/auth.ts';
 	import { openPostQueryKeys, seedPublicationDetail } from '@openpost/query-catalog';
-	import { queryClient } from '$lib/query/client';
+	import { publicationActivityOccurrence } from '#lib/publication-calendar.ts';
+	import { queryClient } from '#lib/query/client.ts';
 	import {
 		loadPublicationForWorkspace,
 		PublicationWorkspaceMismatchError
@@ -63,12 +79,69 @@
 	);
 	const initialMediaIds = $derived(page.url.searchParams.getAll('media_id'));
 	const readOnlyPublication = $derived(
-		publication?.status === 'published' ||
+		!workspaceCtx.currentWorkspace?.can_edit ||
+			publication?.status === 'published' ||
 			publication?.status === 'publishing' ||
 			publication?.status === 'failed' ||
 			publication?.renditions?.some((rendition) => rendition.delivery !== undefined)
 	);
 
+	const accountsQuery = createQuery(() => ({
+		...workspaceAccountsQueryOptions(queryAPI, publicationWorkspaceId),
+		enabled: Boolean(publicationWorkspaceId)
+	}));
+	const canEdit = $derived(Boolean(workspaceCtx.currentWorkspace?.can_edit));
+	type Rendition = NonNullable<Publication['renditions']>[number];
+	function renditionAccount(rendition: Rendition) {
+		return accountsQuery.data?.find((account) => account.id === rendition.social_account_id);
+	}
+	function renditionLabel(rendition: Rendition) {
+		const account = renditionAccount(rendition);
+
+		return (
+			account?.alias ||
+			formatSocialAccountName(account?.account_username, account?.platform ?? rendition.platform) ||
+			undefined
+		);
+	}
+	// Segments are canonical; the source text is only the fallback, so the same
+	// words never appear twice.
+	const postBlocks = $derived.by(() => {
+		const segments = (publication?.segments ?? []).filter(
+			(segment) => segment.body || segment.title
+		);
+		if (segments.length > 0)
+			return segments.map((segment) => ({
+				id: segment.id,
+				title: segment.title,
+				body: segment.body
+			}));
+		const source = publication?.source_text ?? '';
+		return source ? [{ id: 'source', title: '', body: source }] : [];
+	});
+
+	async function copyDiagnosticReport() {
+		const current = publication;
+		if (!current) return;
+		try {
+			await writeClipboardText(
+				buildDeliveryReport(
+					{
+						id: current.id,
+						created_at: current.created_at,
+						scheduled_at: current.scheduled_at,
+						destinations: current.renditions ?? []
+					},
+					(rendition) => renditionLabel(rendition) ?? rendition.platform
+				)
+			);
+			recoveryFailed = false;
+			recoveryMessage = m.activity_report_copied();
+		} catch {
+			recoveryFailed = true;
+			recoveryMessage = m.activity_report_copy_failed();
+		}
+	}
 	type DetailOperation = PublicationOperation<AuthIdentityToken | undefined>;
 
 	async function removeLocalRecord(): Promise<DestructiveActionOutcome> {
@@ -81,8 +154,14 @@
 			{ workspaceId: target.workspace_id, scopes: ['activity', 'calendar', 'drafts'] },
 			{ immediate: true }
 		);
-		await goto(resolve('/publications'));
-		return { ok: true, successMessage: m.publication_remove_success() };
+		await goto(resolve('publications'));
+		return {
+			ok: true,
+			successMessage:
+				publicationDeleteKind(target, true) === 'delete'
+					? m.day_posts_delete_success()
+					: m.publication_remove_success()
+		};
 	}
 
 	function captureDetailOperation(id: string, workspaceId: string): DetailOperation {
@@ -138,6 +217,13 @@
 		return m.activity_status_draft();
 	}
 
+	function statusTone(status: string) {
+		if (status === 'published') return 'success' as const;
+		if (status === 'failed') return 'destructive' as const;
+		if (status === 'publishing') return 'info' as const;
+		return 'neutral' as const;
+	}
+
 	function formatDateTime(value: string) {
 		return new Intl.DateTimeFormat(getLocaleTag(), {
 			dateStyle: 'medium',
@@ -158,7 +244,7 @@
 				force,
 				onWorkspaceMismatch: async () => {
 					if (requestSequence === publicationRequestSequence && detailViewIsCurrent(operation)) {
-						await goto(resolve('/publications'));
+						await goto(resolve('publications'));
 					}
 				}
 			});
@@ -169,9 +255,7 @@
 			error =
 				err instanceof PublicationWorkspaceMismatchError
 					? m.publication_edit_load_failed()
-					: err instanceof Error
-						? err.message
-						: m.publication_edit_load_failed();
+					: toUserMessage(err, m.publication_edit_load_failed());
 			publication = null;
 		} finally {
 			if (requestSequence === publicationRequestSequence && detailViewIsCurrent(operation))
@@ -278,45 +362,60 @@
 		// Reuse this key after an ambiguous response so a retry cannot create a second draft.
 		copyRequestKey ||= crypto.randomUUID();
 		try {
-			const { data, error: createError } = await client.POST('/publications', {
-				params: { header: { 'Idempotency-Key': copyRequestKey } },
-				body: publicationDraftCopy(currentPublication)
+			const outcome = await duplicatePublicationAsDraft(currentPublication, {
+				idempotencyKey: copyRequestKey,
+				isCurrent: () => actorIsCurrent(operation)
 			});
-			if (createError || !data) {
-				if (copyViewIsCurrent(operation, requestSequence)) {
-					copyError = createError?.detail || m.publication_copy_failed();
-				}
+			if (outcome.status === 'failed') {
+				if (copyViewIsCurrent(operation, requestSequence)) copyError = outcome.message;
 				return;
 			}
-			if (!actorIsCurrent(operation)) return;
-			await Promise.all([
-				queryClient.cancelQueries({
-					queryKey: openPostQueryKeys.publications.detail(operation.workspaceId, data.id),
-					exact: true
-				}),
-				queryClient.cancelQueries({
-					queryKey: openPostQueryKeys.publications.list(operation.workspaceId)
-				})
-			]);
-			if (!actorIsCurrent(operation)) return;
-			seedPublicationDetail(queryClient, data, operation.workspaceId);
-			ui.invalidatePublications(
-				{
-					workspaceId: operation.workspaceId,
-					scopes: ['drafts', 'activity']
-				},
-				{ immediate: true }
-			);
-			if (!copyViewIsCurrent(operation, requestSequence)) return;
-			await goto(resolve(`/publications/${data.id}`));
-		} catch {
-			if (copyViewIsCurrent(operation, requestSequence)) {
-				copyError = m.publication_copy_failed();
-			}
+			if (outcome.status === 'stale' || !copyViewIsCurrent(operation, requestSequence)) return;
+			await goto(resolve(`publications/${outcome.draft.id}`));
 		} finally {
 			if (copyViewIsCurrent(operation, requestSequence)) copying = false;
 		}
 	}
+
+	const removalKind = $derived(
+		pendingRemoval ? publicationDeleteKind(pendingRemoval, canEdit) : null
+	);
+	const menuEntries = $derived.by((): ObjectMenuEntry[] => {
+		const current = publication;
+		if (!current) return [];
+		const extra: ObjectMenuEntry[] = [];
+		if (current.status === 'failed') {
+			extra.push(
+				{
+					kind: 'item',
+					id: 'copy-report',
+					label: m.activity_copy_report(),
+					icon: 'copy',
+					run: () => void copyDiagnosticReport()
+				},
+				{
+					kind: 'item',
+					id: 'toggle-dismissal',
+					label: current.failure_dismissed_at
+						? m.activity_restore_failed()
+						: m.activity_dismiss_failed(),
+					icon: current.failure_dismissed_at ? 'refresh' : 'eye-off',
+					run: () => void toggleFailureDismissal()
+				}
+			);
+		}
+		return publicationMenuEntries(current, {
+			canEdit,
+			onDuplicate: () => void copyAsDraft(),
+			duplicating: copying,
+			onCopyLink: () => void copyPublicationLink(current),
+			onDelete: () => {
+				pendingRemoval = current;
+				removeDialogOpen = true;
+			},
+			extra
+		});
+	});
 
 	$effect(() => {
 		const requestKey = `${publicationWorkspaceId}:${publicationId}`;
@@ -353,134 +452,112 @@
 	>
 </svelte:head>
 
-{#snippet copyAsDraftButton()}
-	<AsyncActionButton
-		variant="outline"
-		onclick={copyAsDraft}
-		state={copying ? 'pending' : copyError ? 'error' : 'idle'}
-		label={m.publication_copy_as_draft()}
-		pendingLabel={m.publication_copying()}
-		errorLabel={m.common_retry()}
-		icon="copy"
-		announce={false}
-	/>
-{/snippet}
-
-{#if !hasLoaded}
+{#if !hasLoaded || (error && !publication) || (publication && readOnlyPublication)}
 	<PageContainer
-		title={m.publication_edit_loading_title()}
-		loading={true}
+		title={!hasLoaded
+			? m.publication_edit_loading_title()
+			: publication
+				? publication.title || m.publication_detail_title()
+				: m.publication_detail_title()}
+		loading={!hasLoaded}
 		loadingLayout="composer"
 		loadingMessage={m.publication_edit_loading()}
-	/>
-{:else if error && !publication}
-	<div class="mx-auto w-full max-w-3xl px-4 py-6 sm:px-6">
-		<InlineNotice tone="error" message={error}>
-			{#snippet actions()}
-				<Button
-					size="sm"
-					onclick={() =>
-						publicationId &&
-						publicationWorkspaceId &&
-						loadPublication(publicationId, publicationWorkspaceId)}
-				>
-					{m.common_retry()}
-				</Button>
-				<Button variant="outline" size="sm" onclick={() => goto(resolve('/'))}>
-					{m.common_back()}
-				</Button>
-			{/snippet}
-		</InlineNotice>
-	</div>
-{:else if publication && readOnlyPublication}
-	<PageContainer
-		title={publication.title || m.publication_detail_title()}
-		description={m.publication_detail_description({ status: statusLabel(publication.status) })}
 	>
 		{#snippet actions()}
-			{#if publication?.status === 'failed'}
-				<Button variant="outline" onclick={toggleFailureDismissal}>
-					{publication?.failure_dismissed_at
-						? m.activity_restore_failed()
-						: m.activity_dismiss_failed()}
-				</Button>
-			{/if}
-			{#if publication?.status === 'published' && workspaceCtx.currentWorkspace?.can_edit}
-				<Button
-					variant="outline"
-					onclick={() => {
-						if (!publication) return;
-						pendingRemoval = publication;
-						removeDialogOpen = true;
-					}}
-				>
-					<ThemeIcon role="delete" class="mr-1.5 size-4" />
-					{m.publication_remove_local()}
-				</Button>
-			{/if}
-			{@render copyAsDraftButton()}
-			<Button variant="outline" onclick={() => history.back()}>
-				<ThemeIcon role="arrow-left" class="mr-1.5 size-4" />
-				{m.common_back()}
+			<Button variant="ghost" size="sm" href={resolve('publications')} class="gap-1.5">
+				<ThemeIcon role="arrow-left" class="size-4" />
+				{m.activity_title()}
 			</Button>
+			{#if publication}
+				<OverflowMenu label={m.day_posts_actions()}>
+					{#snippet items()}
+						<ObjectMenuEntries kind="dropdown" entries={menuEntries} />
+					{/snippet}
+				</OverflowMenu>
+			{/if}
 		{/snippet}
 
-		<div class="space-y-6">
-			{#if publication.status !== 'failed'}
-				<InlineNotice tone="info" message={m.publication_published_editing_explanation()} />
-			{/if}
-			{#if recoveryMessage}
-				<InlineNotice tone={recoveryFailed ? 'error' : 'info'} message={recoveryMessage} />
-			{/if}
-			{#if copyError}
-				<InlineNotice tone="error" message={copyError} />
-			{/if}
+		{#if error && !publication}
+			<InlineNotice tone="error" message={error}>
+				{#snippet actions()}
+					<Button
+						size="sm"
+						onclick={() =>
+							publicationId &&
+							publicationWorkspaceId &&
+							loadPublication(publicationId, publicationWorkspaceId)}
+					>
+						{m.common_retry()}
+					</Button>
+					<Button variant="outline" size="sm" onclick={() => goto(resolve('/'))}>
+						{m.common_back()}
+					</Button>
+				{/snippet}
+			</InlineNotice>
+		{:else if publication}
+			<div class="space-y-6">
+				<PublicationReviewControl
+					workspaceId={publication.workspace_id}
+					publicationId={publication.id}
+					reviewState={publication.review_state ?? ''}
+					onChanged={(next) => {
+						publication = next;
+					}}
+				/>
 
-			<section class="rounded-xl border bg-card p-4 sm:p-6">
-				<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
-					<span class="font-medium text-foreground">{statusLabel(publication.status)}</span>
-					<span>·</span>
-					<span>{formatDateTime(publication.actual_run_at || publication.updated_at)}</span>
-				</div>
-				<div class="mt-4 space-y-4">
-					{#if publication.source_text}
-						<p class="max-w-3xl leading-7 whitespace-pre-wrap">{publication.source_text}</p>
-					{/if}
-					{#each publication.segments ?? [] as segment (segment.id)}
-						<div class="max-w-3xl border-t pt-4">
-							{#if segment.title}<h2 class="font-semibold">{segment.title}</h2>{/if}
-							{#if segment.body}<p class="mt-2 leading-7 whitespace-pre-wrap">
-									{segment.body}
-								</p>{/if}
-						</div>
-					{/each}
-				</div>
-			</section>
+				{#if !canEdit || (accountsQuery.data?.length ?? 0) > 0}
+					<PublicationReviewPreview {publication} accounts={accountsQuery.data ?? []} />{/if}
+				{#if recoveryMessage}
+					<InlineNotice tone={recoveryFailed ? 'error' : 'info'} message={recoveryMessage} />
+				{/if}
+				{#if copyError}
+					<InlineNotice tone="error" message={copyError} />
+				{/if}
 
-			<section aria-labelledby="publication-destinations-heading">
-				<h2 id="publication-destinations-heading" class="mb-3 text-base font-semibold">
-					{m.publication_destinations_heading()}
-				</h2>
-				<div class="grid gap-3 sm:grid-cols-2">
-					{#each publication.renditions ?? [] as rendition (rendition.id)}
-						<PublicationDeliveryCard
-							{rendition}
-							retrying={retryingRenditionID === rendition.id}
-							onRetry={retryRendition}
-							onManualResolution={reviewDestination}
-						/>
-					{/each}
-				</div>
-			</section>
+				<section class="rounded-xl border bg-card p-4 sm:p-6">
+					<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+						<Badge tone={statusTone(publication.status)}>{statusLabel(publication.status)}</Badge>
+						<span>{formatDateTime(publicationActivityOccurrence(publication))}</span>
+					</div>
+					<div class="mt-4 space-y-4">
+						{#each postBlocks as block, index (block.id)}
+							<div class={['max-w-3xl', index > 0 && 'border-t pt-4']}>
+								{#if block.title}<h2 class="font-semibold">{block.title}</h2>{/if}
+								{#if block.body}<p class="leading-7 whitespace-pre-wrap">{block.body}</p>{/if}
+							</div>
+						{/each}
+					</div>
+				</section>
 
-			<PublicationHistory
-				publicationId={publication.id}
-				workspaceId={publication.workspace_id}
-				{retryingRenditionID}
-				onRetry={retryRendition}
-				onManualResolution={reviewDestination}
-			/>
-		</div>
+				<section aria-labelledby="publication-destinations-heading">
+					<h2 id="publication-destinations-heading" class="mb-3 text-base font-semibold">
+						{m.publication_destinations_heading()}
+					</h2>
+					<div class="divide-y rounded-xl border bg-card px-4">
+						{#each publication.renditions ?? [] as rendition (rendition.id)}
+							<PublicationDeliveryCard
+								{rendition}
+								variant="compact"
+								destinationLabel={renditionLabel(rendition)}
+								accountAvatarUrl={renditionAccount(rendition)?.account_avatar_url}
+								retrying={retryingRenditionID === rendition.id}
+								onRetry={canEdit ? retryRendition : undefined}
+								onEdit={canEdit ? copyAsDraft : undefined}
+								onManualResolution={canEdit ? reviewDestination : undefined}
+							/>
+						{/each}
+					</div>
+				</section>
+
+				<PublicationHistory
+					publicationId={publication.id}
+					workspaceId={publication.workspace_id}
+					onManualResolution={workspaceCtx.currentWorkspace?.can_edit
+						? reviewDestination
+						: undefined}
+				/>
+			</div>
+		{/if}
 	</PageContainer>
 {:else if publication}
 	<div class="flex flex-1 flex-col overflow-hidden">
@@ -505,7 +582,7 @@
 				class="w-full! gap-0 overflow-hidden p-0 sm:max-w-lg!"
 				data-testid="publication-history-drawer"
 			>
-				<Sheet.Header class="shrink-0 border-b px-4 py-3 pr-14 text-left">
+				<Sheet.Header class="shrink-0 border-b px-4 py-3 pe-14 text-start">
 					<Sheet.Title>{m.image_editor_version_history()}</Sheet.Title>
 				</Sheet.Header>
 				<div
@@ -517,9 +594,9 @@
 						workspaceId={publication.workspace_id}
 						headingLevel={3}
 						showHeading={false}
-						{retryingRenditionID}
-						onRetry={retryRendition}
-						onManualResolution={reviewDestination}
+						onManualResolution={workspaceCtx.currentWorkspace?.can_edit
+							? reviewDestination
+							: undefined}
 					/>
 				</div>
 			</Sheet.Content>
@@ -529,8 +606,10 @@
 
 <DestructiveConfirmDialog
 	bind:open={removeDialogOpen}
-	title={m.publication_remove_local()}
-	description={m.publication_remove_description()}
-	confirmLabel={m.publication_remove_local()}
+	title={removalKind === 'delete' ? m.day_posts_delete_confirm() : m.publication_remove_local()}
+	description={removalKind === 'delete'
+		? m.day_posts_delete_body()
+		: m.publication_remove_description()}
+	confirmLabel={removalKind === 'delete' ? undefined : m.publication_remove_local()}
 	onConfirm={removeLocalRecord}
 />

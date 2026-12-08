@@ -12,50 +12,67 @@ type ToolArticle = {
 };
 
 // SAFETY: Every catalog entry contributes one article under its canonical preview-tool slug.
-const previewArticles = Object.fromEntries<ToolArticle>(
-	previewTools.map((tool) => [
-		tool.slug,
+// Preview-only entries (marked with `previewOnly` on the catalogue entry) get an
+// explicit no-publishing section derived from that marker, never a hardcoded string.
+function previewOnlySection(tool: PreviewTool): ToolArticle['sections'] {
+	if (!tool.previewOnly) return [];
+	const platformName = tool.name.replace(' post preview', '');
+	return [
 		{
-			title: tool.name,
-			description: tool.description,
-			privacy:
-				'Text and local files stay in your browser until you continue in OpenPost. Public image and video URLs load from their hosts.',
-			steps: [
-				'Write your post and choose a format.',
-				'Add your account details and media through Post details.',
-				'Compare the full page and post card at phone, tablet, or desktop widths.'
-			],
-			sections: [
-				{
-					title: `What to check on ${tool.name.replace(' post preview', '')}`,
-					paragraphs: tool.checks
-				},
-				{
-					title: 'Native layout and publishing availability',
-					paragraphs: [
-						'These previews illustrate native network layouts. They do not publish anything, fetch a live account, or certify that a format can be published through OpenPost. Network apps, account types, and server settings can change the final appearance and limits.'
-					]
-				}
-			],
-			questions: [
-				{
-					question: 'Do I need an account?',
-					answer: 'No. You can edit and preview a post without signing in.'
-				},
-				{
-					question: 'Can I preview the whole page?',
-					answer:
-						'Yes. Choose Full page for the surrounding feed, channel, or watch page. Choose Post card to focus on the content itself.'
-				},
-				{
-					question: 'Will my files upload?',
-					answer:
-						'Previewing does not upload local files. Schedule this post sends your draft to OpenPost, where selected files upload after sign-in. Closing or refreshing this tool clears its draft.'
-				}
+			title: `Preview only: OpenPost does not publish to ${platformName}`,
+			paragraphs: [
+				`This tool shows ${platformName}'s native layout so you can check your copy and media. OpenPost does not publish to ${platformName}; copy the finished text into ${platformName} to share it.`
 			]
 		}
-	])
-) as Record<PreviewTool['slug'], ToolArticle>;
+	];
+}
+
+function previewArticle(tool: PreviewTool): ToolArticle {
+	return {
+		title: tool.name,
+		description: tool.description,
+		privacy:
+			'Text and local files stay in your browser until you continue in OpenPost. Public image and video URLs load from their hosts.',
+		steps: [
+			'Write your post and choose a format.',
+			'Add your account details and media through Post details.',
+			'Compare the full page and post card at phone, tablet, or desktop widths.'
+		],
+		sections: [
+			{
+				title: `What to check on ${tool.name.replace(' post preview', '')}`,
+				paragraphs: tool.checks
+			},
+			...previewOnlySection(tool),
+			{
+				title: 'Native layout and publishing availability',
+				paragraphs: [
+					'These previews illustrate native network layouts. They do not publish anything, fetch a live account, or certify that a format can be published through OpenPost. Network apps, account types, and server settings can change the final appearance and limits.'
+				]
+			}
+		],
+		questions: [
+			{
+				question: 'Do I need an account?',
+				answer: 'No. You can edit and preview a post without signing in.'
+			},
+			{
+				question: 'Can I preview the whole page?',
+				answer:
+					'Yes. Choose Full page for the surrounding feed, channel, or watch page. Choose Post card to focus on the content itself.'
+			},
+			{
+				question: 'Will my files upload?',
+				answer:
+					'Previewing does not upload local files. Schedule this post sends your draft to OpenPost, where selected files upload after sign-in. Closing or refreshing this tool clears its draft.'
+			}
+		]
+	};
+}
+
+const previewArticles = Object.fromEntries(
+	previewTools.map((tool) => [tool.slug, previewArticle(tool)] satisfies [string, ToolArticle])
+);
 
 const authoredArticles = {
 	'multi-platform-character-counter': {
@@ -468,7 +485,7 @@ const authoredArticles = {
 				title: 'Turn a recording into a finished video',
 				paragraphs: [
 					'A product demo or a helpful explanation does not need a separate production setup. Record your screen, camera, or microphone, then edit the footage in your browser. Remove a pause, cut a mistake, and keep the part that explains the idea.',
-					'Use Quick Cut for a simple trim, or the full Video Editor when you need several tracks, captions, transitions, color adjustments, and audio. The editor is in beta. Desktop Chrome or Edge gives you the full editing experience.'
+					'Use Quick trim for a simple trim, or the full Video Editor when you need several tracks, captions, transitions, color adjustments, and audio. The editor is in beta. Desktop Chrome or Edge gives you the full editing experience.'
 				]
 			},
 			{
@@ -521,7 +538,7 @@ const extensionArticles = Object.fromEntries<ToolArticle>(
 			questions: []
 		}
 	])
-) as Record<'youtube-localizer' | 'x-timeline-blocker', ToolArticle>;
+) as Record<'youtube-localizer' | 'feed-limiter', ToolArticle>;
 
 export const toolArticles = Object.assign(
 	extensionArticles,

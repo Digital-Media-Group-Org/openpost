@@ -1,3 +1,4 @@
+import { throwIfAborted } from '#lib/errors.ts';
 import type { ProgressInfo } from '@huggingface/transformers';
 import { audioDurationSeconds, concatenateFloat32, createFloat32WavBlob } from '../audio';
 import { updateDownloadProgress, type DownloadProgressCache } from '../download-progress';
@@ -62,20 +63,12 @@ export const KOKORO_TTS_VOICE_OPTIONS = [
 
 export type KokoroTtsVoice = (typeof KOKORO_TTS_VOICE_OPTIONS)[number]['value'];
 
-export interface KokoroGenerateOptions {
+interface KokoroGenerateOptions {
 	text: string;
 	voice: KokoroTtsVoice;
 	speed: number;
 	signal?: AbortSignal;
 	onProgress?: (progress: LocalGenerationProgress) => void;
-}
-
-function abortError(): DOMException {
-	return new DOMException('Speech generation cancelled', 'AbortError');
-}
-
-function throwIfAborted(signal?: AbortSignal): void {
-	if (signal?.aborted) throw abortError();
 }
 
 function outputFileName(text: string, voice: KokoroTtsVoice): string {
@@ -139,6 +132,7 @@ class KokoroTtsService {
 	): Promise<KokoroRuntime> {
 		if (this.runtimePromise) return this.runtimePromise;
 		const downloads: DownloadProgressCache = new Map();
+		const unsized = new Map<string, number>();
 		this.runtimePromise = Promise.all([
 			this.getModule(),
 			this.resolveBackend(),
@@ -156,8 +150,21 @@ class KokoroTtsService {
 					device: backend,
 					dtype: backend === 'webgpu' ? 'fp32' : 'q8',
 					progress_callback: (info: ProgressInfo) => {
-						const progress = updateDownloadProgress(parseProgressInfo(info), downloads);
-						if (!progress) return;
+						const parsed = parseProgressInfo(info);
+						const progress = updateDownloadProgress(parsed, downloads);
+						if (!progress) {
+							// Some hosts send no content-length: report the bytes so far, never a stuck 0%.
+							if (!parsed.file || !parsed.loaded) return;
+							unsized.set(parsed.file, parsed.loaded);
+							onProgress?.({
+								stage: 'downloading',
+								message: 'Loading Kokoro voice model',
+								progress: null,
+								backend,
+								receivedBytes: [...unsized.values()].reduce((sum, value) => sum + value, 0)
+							});
+							return;
+						}
 						onProgress?.({
 							stage: 'downloading',
 							message: 'Loading Kokoro voice model',
@@ -210,15 +217,15 @@ class KokoroTtsService {
 			if (unloadGeneration !== this.unloadGeneration) {
 				throw new DOMException('Kokoro runtime was unloaded.', 'AbortError');
 			}
-			throwIfAborted(options.signal);
+			throwIfAborted(options.signal, 'Speech generation cancelled');
 			const runtime = await this.ensureRuntime(options.onProgress);
-			throwIfAborted(options.signal);
+			throwIfAborted(options.signal, 'Speech generation cancelled');
 			const segments = chunkTextForKokoro(text);
 			const chunks: Float32Array[] = [];
 			let sampleRate = 0;
 
 			for (const [index, segment] of segments.entries()) {
-				throwIfAborted(options.signal);
+				throwIfAborted(options.signal, 'Speech generation cancelled');
 				options.onProgress?.({
 					stage: 'generating',
 					message: `Generating speech ${index + 1} of ${segments.length}`,
@@ -229,7 +236,7 @@ class KokoroTtsService {
 					voice: options.voice,
 					speed: Math.min(2, Math.max(0.5, options.speed))
 				});
-				throwIfAborted(options.signal);
+				throwIfAborted(options.signal, 'Speech generation cancelled');
 				const segmentChunks = rawAudioChunks(audio);
 				if (!segmentChunks?.length) throw new Error('Kokoro returned an empty audio segment.');
 				if (!sampleRate) sampleRate = audio.sampling_rate;

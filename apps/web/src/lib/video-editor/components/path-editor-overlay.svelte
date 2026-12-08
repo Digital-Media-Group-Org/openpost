@@ -1,17 +1,19 @@
 <script lang="ts">
-	import { m } from '$lib/paraglide/messages';
-	import type { ShapePathVertex, TimelineItem } from '$lib/video-editor/project/types';
-	import { updateItemProperties } from '$lib/video-editor/timeline/actions/items';
+	import { mergeProps } from 'bits-ui';
+	import { m } from '#lib/paraglide/messages.js';
+	import { Tip } from '#lib/components/ui/tooltip/index.ts';
+	import type { ShapePathVertex, TimelineItem } from '#lib/video-editor/project/types.ts';
+	import { updateItemProperties } from '#lib/video-editor/timeline/actions/items.ts';
 	import {
 		clearPathVertexKeyframes,
 		commitPathGeometryAtFrame,
 		keyPathVerticesAtFrame
-	} from '$lib/video-editor/timeline/actions/path-vertex-keyframes';
-	import { hasPathVertexKeyframes } from '$lib/video-editor/timeline/path-vertex-keyframes';
-	import { pathVertexSelectionStore } from '$lib/video-editor/timeline/stores/path-vertex-selection-store.svelte';
-	import * as ContextMenu from '$lib/components/ui/context-menu';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import { ThemeIcon } from '$lib/themes/icons';
+	} from '#lib/video-editor/timeline/actions/path-vertex-keyframes.ts';
+	import { hasPathVertexKeyframes } from '#lib/video-editor/timeline/path-vertex-keyframes.ts';
+	import { pathVertexSelectionStore } from '#lib/video-editor/timeline/stores/path-vertex-selection-store.svelte.ts';
+	import * as ContextMenu from '#lib/components/ui/context-menu/index.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import { ThemeIcon } from '#lib/themes/icons/index.ts';
 	import {
 		closestPathSegment,
 		fitDrawnPath,
@@ -24,7 +26,7 @@
 		removePathVertex,
 		reversePathVertices,
 		rotateClosedPathStart
-	} from '$lib/video-editor/shapes/path-edit';
+	} from '#lib/video-editor/shapes/path-edit.ts';
 
 	let {
 		item,
@@ -516,7 +518,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -- application surface owns point drawing and keyboard editing -->
 <div
-	class="pointer-events-auto absolute border border-[oklch(0.72_0.16_45)] shadow-[0_0_0_1px_black]"
+	class="pointer-events-auto absolute border border-[var(--video-editor-guide-strong)] shadow-[0_0_0_1px_black]"
 	style={boxStyle}
 	data-path-editor
 	role="application"
@@ -547,7 +549,7 @@
 			<path
 				d={pathData}
 				fill="none"
-				stroke="oklch(0.78 0.16 45)"
+				style:stroke="var(--video-editor-guide)"
 				stroke-width="2"
 				stroke-linecap="round"
 				stroke-linejoin="round"
@@ -611,7 +613,7 @@
 							cx={point.x}
 							cy={point.y}
 							r={drawing && index === 0 ? 9 / screenScale : 7 / screenScale}
-							fill={selectedIndices.includes(index) ? 'white' : 'oklch(0.78 0.16 45)'}
+							style:fill={selectedIndices.includes(index) ? 'white' : 'var(--video-editor-guide)'}
 							stroke="black"
 							stroke-width="2"
 							vector-effect="non-scaling-stroke"
@@ -681,8 +683,8 @@
 </div>
 
 <div
-	class="pointer-events-auto absolute right-2 bottom-2 flex max-w-[calc(100%_-_1rem)] flex-col items-center gap-1"
-	class:left-2={toolbarContext === 'path'}
+	class="pointer-events-auto absolute end-2 bottom-2 flex max-w-[calc(100%_-_1rem)] flex-col items-center gap-1"
+	class:start-2={toolbarContext === 'path'}
 >
 	{#if topologyLocked || status}
 		<output
@@ -698,24 +700,35 @@
 		aria-label={toolbarContext === 'mask'
 			? m.image_editor_more_actions()
 			: m.video_editor_canvas_tool_path()}
-		title={drawing
-			? m.video_editor_path_draw_hint()
-			: `${m.video_editor_path_edit_hint()} ${m.video_editor_path_selection_hint()}`}
 	>
 		{#if toolbarContext === 'path'}
-			<button
-				type="button"
-				class="rounded px-2 py-1 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white aria-pressed:bg-[oklch(0.66_0.14_45_/_0.35)]"
-				aria-pressed={drawing}
-				disabled={!drawing && !canEnterPenMode}
-				onclick={() => setPathToolMode('pen')}>{m.video_editor_path_pen_mode()}</button
+			<Tip label={m.video_editor_path_pen_mode()} hint={m.video_editor_path_draw_hint()} side="top">
+				{#snippet trigger(props)}
+					<button
+						{...props}
+						type="button"
+						class="rounded px-2 py-1 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white aria-pressed:bg-[var(--video-editor-guide-soft)]"
+						aria-pressed={drawing}
+						disabled={!drawing && !canEnterPenMode}
+						onclick={() => setPathToolMode('pen')}>{m.video_editor_path_pen_mode()}</button
+					>
+				{/snippet}
+			</Tip>
+			<Tip
+				label={m.video_editor_path_edit_mode()}
+				hint={`${m.video_editor_path_edit_hint()} ${m.video_editor_path_selection_hint()}`}
+				side="top"
 			>
-			<button
-				type="button"
-				class="rounded px-2 py-1 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white aria-pressed:bg-[oklch(0.66_0.14_45_/_0.35)]"
-				aria-pressed={!drawing}
-				onclick={() => setPathToolMode('edit')}>{m.video_editor_path_edit_mode()}</button
-			>
+				{#snippet trigger(props)}
+					<button
+						{...props}
+						type="button"
+						class="rounded px-2 py-1 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white aria-pressed:bg-[var(--video-editor-guide-soft)]"
+						aria-pressed={!drawing}
+						onclick={() => setPathToolMode('edit')}>{m.video_editor_path_edit_mode()}</button
+					>
+				{/snippet}
+			</Tip>
 		{/if}
 		{#if drawing}
 			{#if !mustClose}<button
@@ -724,19 +737,44 @@
 					disabled={storedVertices.length < 2}
 					onclick={() => finishDrawing(false)}>{m.video_editor_path_finish_open()}</button
 				>{/if}
-			<button
-				type="button"
-				class="rounded px-2 py-1 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white disabled:opacity-40"
-				disabled={storedVertices.length < 3}
-				onclick={() => finishDrawing(true)}>{m.video_editor_path_finish_closed()}</button
+			<Tip
+				label={m.video_editor_path_finish_closed()}
+				hint={toolbarContext === 'mask' ? m.video_editor_path_draw_hint() : ''}
+				side="top"
 			>
+				{#snippet trigger(props)}
+					<button
+						{...props}
+						type="button"
+						class="rounded px-2 py-1 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white disabled:opacity-40"
+						disabled={storedVertices.length < 3}
+						onclick={() => finishDrawing(true)}>{m.video_editor_path_finish_closed()}</button
+					>
+				{/snippet}
+			</Tip>
 		{:else}
 			<DropdownMenu.Root>
-				<DropdownMenu.Trigger
-					class="flex size-7 items-center justify-center rounded hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white"
-					aria-label={m.image_editor_more_actions()}
-					><ThemeIcon role="more-horizontal" class="size-3.5" /></DropdownMenu.Trigger
-				>
+				<DropdownMenu.Trigger>
+					{#snippet child({ props: menuProps })}
+						<Tip
+							label={m.image_editor_more_actions()}
+							hint={toolbarContext === 'mask'
+								? `${m.video_editor_path_edit_hint()} ${m.video_editor_path_selection_hint()}`
+								: ''}
+							side="top"
+						>
+							{#snippet trigger(tipProps)}
+								<button
+									{...mergeProps(menuProps, tipProps)}
+									type="button"
+									class="flex size-7 items-center justify-center rounded hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white"
+									aria-label={m.image_editor_more_actions()}
+									><ThemeIcon role="more-horizontal" class="size-3.5" /></button
+								>
+							{/snippet}
+						</Tip>
+					{/snippet}
+				</DropdownMenu.Trigger>
 				<DropdownMenu.Content
 					side="top"
 					align="end"
