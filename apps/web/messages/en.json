@@ -9145,5 +9145,7 @@
 	"reauth_no_method": "Add a passkey or link a work sign-in service before continuing.",
 	"passkey_unsupported": "This browser does not support passkeys. Use another browser or another sign-in method.",
 	"passkey_register_cancelled": "Passkey registration was cancelled. Try again when you are ready.",
-	"passkey_verify_cancelled": "Passkey verification was cancelled. Try again when you are ready."
+	"passkey_verify_cancelled": "Passkey verification was cancelled. Try again when you are ready.",
+	"sidebar_source_link": "© 2026 OpenPost Contributors · Modified version by Digital Media Group, Dec 8, 2026 · AGPL-3.0-only",
+	"sidebar_source_notice": "Copyright 2026 OpenPost Contributors. AGPL-3.0-only license, no warranty. This is a MODIFIED VERSION of OpenPost, prepared by Digital Media Group on October 9, 2026 (Spanish translation and own branding). Source code of this version: https://github.com/Digital-Media-Group-Org/openpost"
 }
